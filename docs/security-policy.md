@@ -1,0 +1,58 @@
+# Aegis Security Policy
+
+Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
+
+## 1. Prinsip
+
+- Semua konten web adalah input tidak tepercaya.
+- Renderer tidak memiliki akses ambient ke filesystem, network, device, atau storage persisten.
+- Browser process adalah satu-satunya penerbit capability dan policy decision point.
+- Jika kontrol keamanan tidak tersedia, sistem gagal tertutup (fail closed).
+- Tidak ada telemetry, analytics, atau remote configuration tersembunyi.
+
+## 2. Unsafe Rust
+
+- Workspace menetapkan `unsafe_code = "deny"`.
+- Crate engine umum memakai `#![forbid(unsafe_code)]`.
+- Pengecualian hanya untuk modul platform sandbox, shared memory/compositor, atau FFI yang disetujui melalui review.
+- Setiap blok `unsafe` wajib memiliki komentar `SAFETY:` yang menjelaskan invariant, pemanggil, dan alasan keamanan.
+- Perubahan pada blok `unsafe` memerlukan review kedua dan, bila relevan, test atau fuzz tambahan.
+
+## 3. Dependency
+
+- `Cargo.lock` di-commit.
+- Dependency baru harus lolos `cargo-deny` (advisory, license, source) dan `cargo-audit`.
+- Hindari dependency dengan maintenance rendah, riwayat advisory berulang, atau kebutuhan `unsafe` yang tidak jelas.
+- Library eksternal hanya untuk fungsi pendukung non-diferensiasi (TLS, kriptografi, GPU, window, JavaScript runtime, text shaping).
+- Versi dependency di-pin melalui workspace; wildcard dilarang.
+
+## 4. IPC
+
+- Semua pesan memakai tipe dari `aegis-ipc`; tidak ada byte bebas antar-proses.
+- Frame memiliki batas ukuran (`MAX_FRAME_BYTES`) dan panjang divalidasi sebelum decode.
+- Identitas pengirim diambil dari channel, bukan dari field pesan; handshake memeriksa versi dan `renderer_id`/`site_instance`.
+- Payload tidak boleh berisi path, pointer, atau file descriptor mentah.
+- Pesan yang gagal validasi menutup channel dan dicatat sebagai security event lokal.
+
+## 5. Sandbox
+
+- Profil minimum: renderer tanpa network/profile FS; network tanpa profile FS; GPU tanpa network/profile FS.
+- Implementasi sandbox berada di balik `aegis_security::sandbox::SandboxEnforcer`.
+- `UnsupportedSandbox` selalu mengembalikan error. Caller tidak boleh mengabaikan error tersebut.
+- Build release tidak boleh menyediakan opsi untuk menonaktifkan sandbox.
+- Mode `--no-sandbox` hanya untuk debug dan harus menampilkan peringatan.
+
+## 6. Logging dan data sensitif
+
+- Jangan mencatat cookie, token, password, isi clipboard, query string, body response, atau isi storage.
+- Error yang dikirim ke renderer memakai kode terstruktur, bukan detail internal atau path filesystem.
+- Crash dump dan diagnostic bundle bersifat lokal; upload hanya opt-in eksplisit dengan preview dan sanitasi.
+
+## 7. Review checklist
+
+- [ ] Input tidak tepercaya divalidasi sebelum alokasi atau dipakai.
+- [ ] Tidak ada `unsafe` baru tanpa `SAFETY:` dan review.
+- [ ] Tidak ada capability baru tanpa batas origin/site dan expiry.
+- [ ] Tidak ada koneksi jaringan baru tanpa dokumentasi di `docs/network-endpoints.md`.
+- [ ] Tidak ada telemetry atau logging data sensitif.
+- [ ] Test/fuzz untuk jalur baru ditambahkan.

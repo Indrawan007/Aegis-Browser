@@ -1,0 +1,17 @@
+[package]
+name = "aegis-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Typed, bounded IPC contracts between Aegis processes"
+
+[dependencies]
+aegis-core.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

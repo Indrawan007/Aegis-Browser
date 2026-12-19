@@ -1,0 +1,13 @@
+[package]
+name = "aegis-dom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Arena-backed DOM for the Aegis browser engine"
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true
