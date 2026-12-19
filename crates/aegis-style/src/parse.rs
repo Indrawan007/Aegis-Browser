@@ -1,0 +1,1324 @@
+//! Specified CSS values and declaration/shorthand parsing for the style layer.
+
+use aegis_css::parser::trim_whitespace as trim;
+use aegis_css::{
+    Color, ComponentValue, Length, LengthPercentage, Token, parse_ident, parse_integer,
+    parse_number,
+};
+
+use crate::computed::{
+    AlignItems, AlignSelf, BorderStyle, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow,
+    JustifyContent, Overflow, Position, TextAlign,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Longhand {
+    Color,
+    BackgroundColor,
+    Display,
+    Position,
+    Width,
+    Height,
+    MarginTop,
+    MarginRight,
+    MarginBottom,
+    MarginLeft,
+    PaddingTop,
+    PaddingRight,
+    PaddingBottom,
+    PaddingLeft,
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderTopStyle,
+    BorderRightStyle,
+    BorderBottomStyle,
+    BorderLeftStyle,
+    BorderTopColor,
+    BorderRightColor,
+    BorderBottomColor,
+    BorderLeftColor,
+    FontFamily,
+    FontSize,
+    FontWeight,
+    FontStyle,
+    LineHeight,
+    TextAlign,
+    OverflowX,
+    OverflowY,
+    FlexDirection,
+    FlexWrap,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    JustifyContent,
+    AlignItems,
+    AlignSelf,
+    Order,
+    GridTemplateColumns,
+    GridTemplateRows,
+    GridAutoFlow,
+    RowGap,
+    ColumnGap,
+}
+
+pub const ALL_LONGHANDS: &[Longhand] = &[
+    Longhand::Color,
+    Longhand::BackgroundColor,
+    Longhand::Display,
+    Longhand::Position,
+    Longhand::Width,
+    Longhand::Height,
+    Longhand::MarginTop,
+    Longhand::MarginRight,
+    Longhand::MarginBottom,
+    Longhand::MarginLeft,
+    Longhand::PaddingTop,
+    Longhand::PaddingRight,
+    Longhand::PaddingBottom,
+    Longhand::PaddingLeft,
+    Longhand::BorderTopWidth,
+    Longhand::BorderRightWidth,
+    Longhand::BorderBottomWidth,
+    Longhand::BorderLeftWidth,
+    Longhand::BorderTopStyle,
+    Longhand::BorderRightStyle,
+    Longhand::BorderBottomStyle,
+    Longhand::BorderLeftStyle,
+    Longhand::BorderTopColor,
+    Longhand::BorderRightColor,
+    Longhand::BorderBottomColor,
+    Longhand::BorderLeftColor,
+    Longhand::FontFamily,
+    Longhand::FontSize,
+    Longhand::FontWeight,
+    Longhand::FontStyle,
+    Longhand::LineHeight,
+    Longhand::TextAlign,
+    Longhand::OverflowX,
+    Longhand::OverflowY,
+    Longhand::FlexDirection,
+    Longhand::FlexWrap,
+    Longhand::FlexGrow,
+    Longhand::FlexShrink,
+    Longhand::FlexBasis,
+    Longhand::JustifyContent,
+    Longhand::AlignItems,
+    Longhand::AlignSelf,
+    Longhand::Order,
+    Longhand::GridTemplateColumns,
+    Longhand::GridTemplateRows,
+    Longhand::GridAutoFlow,
+    Longhand::RowGap,
+    Longhand::ColumnGap,
+];
+
+impl Longhand {
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "color" => Self::Color,
+            "background-color" => Self::BackgroundColor,
+            "display" => Self::Display,
+            "position" => Self::Position,
+            "width" => Self::Width,
+            "height" => Self::Height,
+            "margin-top" => Self::MarginTop,
+            "margin-right" => Self::MarginRight,
+            "margin-bottom" => Self::MarginBottom,
+            "margin-left" => Self::MarginLeft,
+            "padding-top" => Self::PaddingTop,
+            "padding-right" => Self::PaddingRight,
+            "padding-bottom" => Self::PaddingBottom,
+            "padding-left" => Self::PaddingLeft,
+            "border-top-width" => Self::BorderTopWidth,
+            "border-right-width" => Self::BorderRightWidth,
+            "border-bottom-width" => Self::BorderBottomWidth,
+            "border-left-width" => Self::BorderLeftWidth,
+            "border-top-style" => Self::BorderTopStyle,
+            "border-right-style" => Self::BorderRightStyle,
+            "border-bottom-style" => Self::BorderBottomStyle,
+            "border-left-style" => Self::BorderLeftStyle,
+            "border-top-color" => Self::BorderTopColor,
+            "border-right-color" => Self::BorderRightColor,
+            "border-bottom-color" => Self::BorderBottomColor,
+            "border-left-color" => Self::BorderLeftColor,
+            "font-family" => Self::FontFamily,
+            "font-size" => Self::FontSize,
+            "font-weight" => Self::FontWeight,
+            "font-style" => Self::FontStyle,
+            "line-height" => Self::LineHeight,
+            "text-align" => Self::TextAlign,
+            "overflow-x" => Self::OverflowX,
+            "overflow-y" => Self::OverflowY,
+            "flex-direction" => Self::FlexDirection,
+            "flex-wrap" => Self::FlexWrap,
+            "flex-grow" => Self::FlexGrow,
+            "flex-shrink" => Self::FlexShrink,
+            "flex-basis" => Self::FlexBasis,
+            "justify-content" => Self::JustifyContent,
+            "align-items" => Self::AlignItems,
+            "align-self" => Self::AlignSelf,
+            "order" => Self::Order,
+            "grid-template-columns" => Self::GridTemplateColumns,
+            "grid-template-rows" => Self::GridTemplateRows,
+            "grid-auto-flow" => Self::GridAutoFlow,
+            "row-gap" => Self::RowGap,
+            "column-gap" => Self::ColumnGap,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn is_inherited(self) -> bool {
+        matches!(
+            self,
+            Self::Color
+                | Self::FontFamily
+                | Self::FontSize
+                | Self::FontWeight
+                | Self::FontStyle
+                | Self::LineHeight
+                | Self::TextAlign
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssWideKeyword {
+    Inherit,
+    Initial,
+    Unset,
+    Revert,
+}
+
+impl CssWideKeyword {
+    #[must_use]
+    pub fn parse(values: &[ComponentValue]) -> Option<Self> {
+        let ident = parse_ident(values)?;
+        Some(match ident.to_ascii_lowercase().as_str() {
+            "inherit" => Self::Inherit,
+            "initial" => Self::Initial,
+            "unset" => Self::Unset,
+            "revert" => Self::Revert,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedColor {
+    Color(Color),
+    CurrentColor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontSizeKeyword {
+    XxSmall,
+    XSmall,
+    Small,
+    Medium,
+    Large,
+    XLarge,
+    XxLarge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedFontSize {
+    Keyword(FontSizeKeyword),
+    Length(LengthPercentage),
+    Smaller,
+    Larger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedFontWeight {
+    Number(f32),
+    Bolder,
+    Lighter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedLineHeight {
+    Normal,
+    Number(f32),
+    Length(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedSize {
+    Auto,
+    Length(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedMargin {
+    Auto,
+    Length(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedBorderWidth {
+    Thin,
+    Medium,
+    Thick,
+    Length(Length),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedFlexBasis {
+    Auto,
+    Content,
+    Length(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecifiedTrackSize {
+    Length(LengthPercentage),
+    Fr(f32),
+    Auto,
+    MinContent,
+    MaxContent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpecifiedGridTemplate {
+    None,
+    Tracks(Vec<SpecifiedTrackSize>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpecifiedValue {
+    CssWide(CssWideKeyword),
+    Color(SpecifiedColor),
+    Display(Display),
+    Position(Position),
+    Size(SpecifiedSize),
+    Margin(SpecifiedMargin),
+    Padding(LengthPercentage),
+    BorderWidth(SpecifiedBorderWidth),
+    BorderStyle(BorderStyle),
+    FontFamily(Vec<String>),
+    FontSize(SpecifiedFontSize),
+    FontWeight(SpecifiedFontWeight),
+    FontStyle(FontStyle),
+    LineHeight(SpecifiedLineHeight),
+    TextAlign(TextAlign),
+    Overflow(Overflow),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    FlexGrow(f32),
+    FlexShrink(f32),
+    FlexBasis(SpecifiedFlexBasis),
+    JustifyContent(JustifyContent),
+    AlignItems(AlignItems),
+    AlignSelf(AlignSelf),
+    Order(i32),
+    GridTemplate(SpecifiedGridTemplate),
+    GridAutoFlow(GridAutoFlow),
+    Gap(LengthPercentage),
+}
+
+fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
+    let ident = parse_ident(values)?;
+    Some(match ident.to_ascii_lowercase().as_str() {
+        "left" => TextAlign::Left,
+        "right" => TextAlign::Right,
+        "center" => TextAlign::Center,
+        "justify" => TextAlign::Justify,
+        "start" => TextAlign::Start,
+        "end" => TextAlign::End,
+        _ => return None,
+    })
+}
+
+fn whitespace_parts(values: &[ComponentValue]) -> Vec<&[ComponentValue]> {
+    let mut parts = Vec::new();
+    let mut start = None;
+    for (index, value) in values.iter().enumerate() {
+        if value.is_whitespace() {
+            if let Some(begin) = start.take() {
+                parts.push(&values[begin..index]);
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(begin) = start {
+        parts.push(&values[begin..]);
+    }
+    parts
+}
+
+fn parse_non_negative_length_percentage(values: &[ComponentValue]) -> Option<LengthPercentage> {
+    let value = LengthPercentage::parse(values)?;
+    match value {
+        LengthPercentage::Length(length) if length.value < 0.0 => None,
+        LengthPercentage::Percent(percent) if percent < 0.0 => None,
+        other => Some(other),
+    }
+}
+
+fn parse_color_spec(values: &[ComponentValue]) -> Option<SpecifiedColor> {
+    let trimmed = trim(values);
+    if trimmed.len() == 1 {
+        if let Some(ComponentValue::Token(Token::Ident(name))) = trimmed.first() {
+            if name.eq_ignore_ascii_case("currentcolor") {
+                return Some(SpecifiedColor::CurrentColor);
+            }
+        }
+    }
+    Color::parse(trimmed).map(SpecifiedColor::Color)
+}
+
+fn parse_size_spec(values: &[ComponentValue]) -> Option<SpecifiedSize> {
+    if parse_ident(values).is_some_and(|name| name.eq_ignore_ascii_case("auto")) {
+        return Some(SpecifiedSize::Auto);
+    }
+    parse_non_negative_length_percentage(values).map(SpecifiedSize::Length)
+}
+
+fn parse_margin_spec(values: &[ComponentValue]) -> Option<SpecifiedMargin> {
+    if parse_ident(values).is_some_and(|name| name.eq_ignore_ascii_case("auto")) {
+        return Some(SpecifiedMargin::Auto);
+    }
+    LengthPercentage::parse(values).map(SpecifiedMargin::Length)
+}
+
+fn parse_border_width_spec(values: &[ComponentValue]) -> Option<SpecifiedBorderWidth> {
+    if let Some(ident) = parse_ident(values) {
+        match ident.to_ascii_lowercase().as_str() {
+            "thin" => return Some(SpecifiedBorderWidth::Thin),
+            "medium" => return Some(SpecifiedBorderWidth::Medium),
+            "thick" => return Some(SpecifiedBorderWidth::Thick),
+            _ => {}
+        }
+    }
+    let length = Length::parse(values)?;
+    if length.value < 0.0 {
+        return None;
+    }
+    Some(SpecifiedBorderWidth::Length(length))
+}
+
+fn parse_font_family(values: &[ComponentValue]) -> Option<Vec<String>> {
+    let values = trim(values);
+    if values.is_empty() {
+        return None;
+    }
+    let mut families = Vec::new();
+    let mut start = 0;
+    for index in 0..=values.len() {
+        let separator =
+            index == values.len() || matches!(values[index].as_token(), Some(Token::Comma));
+        if !separator {
+            continue;
+        }
+        let segment = trim(&values[start..index]);
+        if segment.is_empty() {
+            return None;
+        }
+        if segment.len() == 1 {
+            if let Some(ComponentValue::Token(Token::String(name))) = segment.first() {
+                if name.is_empty() {
+                    return None;
+                }
+                families.push(name.clone());
+                start = index + 1;
+                continue;
+            }
+        }
+        let mut words = Vec::new();
+        for value in segment {
+            match value {
+                ComponentValue::Token(Token::Ident(word)) => words.push(word.clone()),
+                ComponentValue::Token(Token::Whitespace) => {}
+                _ => return None,
+            }
+        }
+        if words.is_empty() {
+            return None;
+        }
+        families.push(words.join(" "));
+        start = index + 1;
+    }
+    if families.is_empty() {
+        None
+    } else {
+        Some(families)
+    }
+}
+
+fn parse_font_size_spec(values: &[ComponentValue]) -> Option<SpecifiedFontSize> {
+    if let Some(ident) = parse_ident(values) {
+        match ident.to_ascii_lowercase().as_str() {
+            "xx-small" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::XxSmall)),
+            "x-small" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::XSmall)),
+            "small" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::Small)),
+            "medium" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::Medium)),
+            "large" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::Large)),
+            "x-large" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::XLarge)),
+            "xx-large" => return Some(SpecifiedFontSize::Keyword(FontSizeKeyword::XxLarge)),
+            "smaller" => return Some(SpecifiedFontSize::Smaller),
+            "larger" => return Some(SpecifiedFontSize::Larger),
+            _ => return None,
+        }
+    }
+    parse_non_negative_length_percentage(values).map(SpecifiedFontSize::Length)
+}
+
+fn parse_font_weight_spec(values: &[ComponentValue]) -> Option<SpecifiedFontWeight> {
+    if let Some(ident) = parse_ident(values) {
+        return Some(match ident.to_ascii_lowercase().as_str() {
+            "normal" => SpecifiedFontWeight::Number(400.0),
+            "bold" => SpecifiedFontWeight::Number(700.0),
+            "bolder" => SpecifiedFontWeight::Bolder,
+            "lighter" => SpecifiedFontWeight::Lighter,
+            _ => return None,
+        });
+    }
+    let value = parse_number(values)?;
+    if !(1.0..=1000.0).contains(&value) {
+        return None;
+    }
+    Some(SpecifiedFontWeight::Number(value as f32))
+}
+
+fn parse_line_height_spec(values: &[ComponentValue]) -> Option<SpecifiedLineHeight> {
+    if parse_ident(values).is_some_and(|ident| ident.eq_ignore_ascii_case("normal")) {
+        return Some(SpecifiedLineHeight::Normal);
+    }
+    if let Some(number) = parse_number(values) {
+        if number < 0.0 {
+            return None;
+        }
+        return Some(SpecifiedLineHeight::Number(number as f32));
+    }
+    parse_non_negative_length_percentage(values).map(SpecifiedLineHeight::Length)
+}
+
+fn parse_flex_basis_spec(values: &[ComponentValue]) -> Option<SpecifiedFlexBasis> {
+    if let Some(ident) = parse_ident(values) {
+        match ident.to_ascii_lowercase().as_str() {
+            "auto" => return Some(SpecifiedFlexBasis::Auto),
+            "content" => return Some(SpecifiedFlexBasis::Content),
+            _ => {}
+        }
+    }
+    parse_non_negative_length_percentage(values).map(SpecifiedFlexBasis::Length)
+}
+
+fn parse_grid_template_spec(values: &[ComponentValue]) -> Option<SpecifiedGridTemplate> {
+    let trimmed = trim(values);
+    if trimmed.len() == 1
+        && parse_ident(trimmed).is_some_and(|ident| ident.eq_ignore_ascii_case("none"))
+    {
+        return Some(SpecifiedGridTemplate::None);
+    }
+    let parts = whitespace_parts(trimmed);
+    if parts.is_empty() {
+        return None;
+    }
+    let mut tracks = Vec::new();
+    for part in parts {
+        if part.len() != 1 {
+            return None;
+        }
+        match &part[0] {
+            ComponentValue::Token(Token::Dimension { value, unit, .. })
+                if unit.eq_ignore_ascii_case("fr") =>
+            {
+                if *value < 0.0 || !value.is_finite() {
+                    return None;
+                }
+                tracks.push(SpecifiedTrackSize::Fr(*value as f32));
+            }
+            _ => {
+                if let Some(ident) = parse_ident(part) {
+                    match ident.to_ascii_lowercase().as_str() {
+                        "auto" => {
+                            tracks.push(SpecifiedTrackSize::Auto);
+                            continue;
+                        }
+                        "min-content" => {
+                            tracks.push(SpecifiedTrackSize::MinContent);
+                            continue;
+                        }
+                        "max-content" => {
+                            tracks.push(SpecifiedTrackSize::MaxContent);
+                            continue;
+                        }
+                        _ => return None,
+                    }
+                }
+                let length = parse_non_negative_length_percentage(part)?;
+                tracks.push(SpecifiedTrackSize::Length(length));
+            }
+        }
+    }
+    Some(SpecifiedGridTemplate::Tracks(tracks))
+}
+
+fn parse_grid_auto_flow(values: &[ComponentValue]) -> Option<GridAutoFlow> {
+    let parts = whitespace_parts(trim(values));
+    if parts.is_empty() {
+        return None;
+    }
+    let mut axis = None;
+    let mut dense = false;
+    for part in parts {
+        let ident = parse_ident(part)?.to_ascii_lowercase();
+        match ident.as_str() {
+            "row" => {
+                if axis.replace(AutoFlowAxis::Row).is_some() {
+                    return None;
+                }
+            }
+            "column" => {
+                if axis.replace(AutoFlowAxis::Column).is_some() {
+                    return None;
+                }
+            }
+            "dense" => dense = true,
+            _ => return None,
+        }
+    }
+    let axis = axis.unwrap_or(AutoFlowAxis::Row);
+    Some(match (axis, dense) {
+        (AutoFlowAxis::Row, false) => GridAutoFlow::Row,
+        (AutoFlowAxis::Row, true) => GridAutoFlow::RowDense,
+        (AutoFlowAxis::Column, false) => GridAutoFlow::Column,
+        (AutoFlowAxis::Column, true) => GridAutoFlow::ColumnDense,
+    })
+}
+
+enum AutoFlowAxis {
+    Row,
+    Column,
+}
+
+fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<SpecifiedValue> {
+    let values = trim(values);
+    Some(match longhand {
+        Longhand::Color | Longhand::BackgroundColor => {
+            return parse_color_spec(values).map(SpecifiedValue::Color);
+        }
+        Longhand::Display => SpecifiedValue::Display(Display::parse(parse_ident(values)?)?),
+        Longhand::Position => SpecifiedValue::Position(Position::parse(parse_ident(values)?)?),
+        Longhand::Width | Longhand::Height => SpecifiedValue::Size(parse_size_spec(values)?),
+        Longhand::MarginTop
+        | Longhand::MarginRight
+        | Longhand::MarginBottom
+        | Longhand::MarginLeft => SpecifiedValue::Margin(parse_margin_spec(values)?),
+        Longhand::PaddingTop
+        | Longhand::PaddingRight
+        | Longhand::PaddingBottom
+        | Longhand::PaddingLeft => {
+            SpecifiedValue::Padding(parse_non_negative_length_percentage(values)?)
+        }
+        Longhand::BorderTopWidth
+        | Longhand::BorderRightWidth
+        | Longhand::BorderBottomWidth
+        | Longhand::BorderLeftWidth => {
+            SpecifiedValue::BorderWidth(parse_border_width_spec(values)?)
+        }
+        Longhand::BorderTopStyle
+        | Longhand::BorderRightStyle
+        | Longhand::BorderBottomStyle
+        | Longhand::BorderLeftStyle => {
+            SpecifiedValue::BorderStyle(BorderStyle::parse(parse_ident(values)?)?)
+        }
+        Longhand::BorderTopColor
+        | Longhand::BorderRightColor
+        | Longhand::BorderBottomColor
+        | Longhand::BorderLeftColor => {
+            return parse_color_spec(values).map(SpecifiedValue::Color);
+        }
+        Longhand::FontFamily => SpecifiedValue::FontFamily(parse_font_family(values)?),
+        Longhand::FontSize => SpecifiedValue::FontSize(parse_font_size_spec(values)?),
+        Longhand::FontWeight => SpecifiedValue::FontWeight(parse_font_weight_spec(values)?),
+        Longhand::FontStyle => {
+            let ident = parse_ident(values)?.to_ascii_lowercase();
+            let style = match ident.as_str() {
+                "normal" => FontStyle::Normal,
+                "italic" => FontStyle::Italic,
+                "oblique" => FontStyle::Oblique,
+                _ => return None,
+            };
+            SpecifiedValue::FontStyle(style)
+        }
+        Longhand::LineHeight => SpecifiedValue::LineHeight(parse_line_height_spec(values)?),
+        Longhand::TextAlign => SpecifiedValue::TextAlign(parse_text_align(values)?),
+        Longhand::OverflowX | Longhand::OverflowY => {
+            SpecifiedValue::Overflow(Overflow::parse(parse_ident(values)?)?)
+        }
+        Longhand::FlexDirection => {
+            SpecifiedValue::FlexDirection(FlexDirection::parse(parse_ident(values)?)?)
+        }
+        Longhand::FlexWrap => SpecifiedValue::FlexWrap(FlexWrap::parse(parse_ident(values)?)?),
+        Longhand::FlexGrow | Longhand::FlexShrink => {
+            let number = parse_number(values)?;
+            if number < 0.0 {
+                return None;
+            }
+            if longhand == Longhand::FlexGrow {
+                SpecifiedValue::FlexGrow(number as f32)
+            } else {
+                SpecifiedValue::FlexShrink(number as f32)
+            }
+        }
+        Longhand::FlexBasis => SpecifiedValue::FlexBasis(parse_flex_basis_spec(values)?),
+        Longhand::JustifyContent => {
+            SpecifiedValue::JustifyContent(JustifyContent::parse(parse_ident(values)?)?)
+        }
+        Longhand::AlignItems => {
+            SpecifiedValue::AlignItems(AlignItems::parse(parse_ident(values)?)?)
+        }
+        Longhand::AlignSelf => SpecifiedValue::AlignSelf(AlignSelf::parse(parse_ident(values)?)?),
+        Longhand::Order => SpecifiedValue::Order(parse_integer(values)?),
+        Longhand::GridTemplateColumns | Longhand::GridTemplateRows => {
+            SpecifiedValue::GridTemplate(parse_grid_template_spec(values)?)
+        }
+        Longhand::GridAutoFlow => SpecifiedValue::GridAutoFlow(parse_grid_auto_flow(values)?),
+        Longhand::RowGap | Longhand::ColumnGap => {
+            SpecifiedValue::Gap(parse_non_negative_length_percentage(values)?)
+        }
+    })
+}
+
+const MARGIN_LONGHANDS: &[Longhand] = &[
+    Longhand::MarginTop,
+    Longhand::MarginRight,
+    Longhand::MarginBottom,
+    Longhand::MarginLeft,
+];
+const PADDING_LONGHANDS: &[Longhand] = &[
+    Longhand::PaddingTop,
+    Longhand::PaddingRight,
+    Longhand::PaddingBottom,
+    Longhand::PaddingLeft,
+];
+const BORDER_WIDTH_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderTopWidth,
+    Longhand::BorderRightWidth,
+    Longhand::BorderBottomWidth,
+    Longhand::BorderLeftWidth,
+];
+const BORDER_STYLE_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderTopStyle,
+    Longhand::BorderRightStyle,
+    Longhand::BorderBottomStyle,
+    Longhand::BorderLeftStyle,
+];
+const BORDER_COLOR_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderTopColor,
+    Longhand::BorderRightColor,
+    Longhand::BorderBottomColor,
+    Longhand::BorderLeftColor,
+];
+const BORDER_ALL_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderTopWidth,
+    Longhand::BorderRightWidth,
+    Longhand::BorderBottomWidth,
+    Longhand::BorderLeftWidth,
+    Longhand::BorderTopStyle,
+    Longhand::BorderRightStyle,
+    Longhand::BorderBottomStyle,
+    Longhand::BorderLeftStyle,
+    Longhand::BorderTopColor,
+    Longhand::BorderRightColor,
+    Longhand::BorderBottomColor,
+    Longhand::BorderLeftColor,
+];
+const BORDER_TOP_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderTopWidth,
+    Longhand::BorderTopStyle,
+    Longhand::BorderTopColor,
+];
+const BORDER_RIGHT_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderRightWidth,
+    Longhand::BorderRightStyle,
+    Longhand::BorderRightColor,
+];
+const BORDER_BOTTOM_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderBottomWidth,
+    Longhand::BorderBottomStyle,
+    Longhand::BorderBottomColor,
+];
+const BORDER_LEFT_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderLeftWidth,
+    Longhand::BorderLeftStyle,
+    Longhand::BorderLeftColor,
+];
+const BACKGROUND_LONGHANDS: &[Longhand] = &[Longhand::BackgroundColor];
+const OVERFLOW_LONGHANDS: &[Longhand] = &[Longhand::OverflowX, Longhand::OverflowY];
+const FLEX_LONGHANDS: &[Longhand] = &[
+    Longhand::FlexGrow,
+    Longhand::FlexShrink,
+    Longhand::FlexBasis,
+];
+const FLEX_FLOW_LONGHANDS: &[Longhand] = &[Longhand::FlexDirection, Longhand::FlexWrap];
+const FONT_LONGHANDS: &[Longhand] = &[
+    Longhand::FontStyle,
+    Longhand::FontWeight,
+    Longhand::FontSize,
+    Longhand::LineHeight,
+    Longhand::FontFamily,
+];
+const GAP_LONGHANDS: &[Longhand] = &[Longhand::RowGap, Longhand::ColumnGap];
+
+fn shorthand_longhands(name: &str) -> Option<&'static [Longhand]> {
+    Some(match name {
+        "margin" => MARGIN_LONGHANDS,
+        "padding" => PADDING_LONGHANDS,
+        "border" => BORDER_ALL_LONGHANDS,
+        "border-top" => BORDER_TOP_LONGHANDS,
+        "border-right" => BORDER_RIGHT_LONGHANDS,
+        "border-bottom" => BORDER_BOTTOM_LONGHANDS,
+        "border-left" => BORDER_LEFT_LONGHANDS,
+        "border-width" => BORDER_WIDTH_LONGHANDS,
+        "border-style" => BORDER_STYLE_LONGHANDS,
+        "border-color" => BORDER_COLOR_LONGHANDS,
+        "background" => BACKGROUND_LONGHANDS,
+        "overflow" => OVERFLOW_LONGHANDS,
+        "flex" => FLEX_LONGHANDS,
+        "flex-flow" => FLEX_FLOW_LONGHANDS,
+        "font" => FONT_LONGHANDS,
+        "gap" | "grid-gap" => GAP_LONGHANDS,
+        _ => return None,
+    })
+}
+
+fn expand_four<T: Clone>(values: Vec<T>) -> Option<[T; 4]> {
+    match values.as_slice() {
+        [a] => Some([a.clone(), a.clone(), a.clone(), a.clone()]),
+        [a, b] => Some([a.clone(), b.clone(), a.clone(), b.clone()]),
+        [a, b, c] => Some([a.clone(), b.clone(), c.clone(), b.clone()]),
+        [a, b, c, d] => Some([a.clone(), b.clone(), c.clone(), d.clone()]),
+        _ => None,
+    }
+}
+
+fn four_values(values: &[ComponentValue]) -> Option<Vec<&[ComponentValue]>> {
+    let parts = whitespace_parts(trim(values));
+    if (1..=4).contains(&parts.len()) {
+        Some(parts)
+    } else {
+        None
+    }
+}
+
+fn parse_margin_or_padding(
+    values: &[ComponentValue],
+    longhands: &'static [Longhand],
+    margin: bool,
+) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let parts = four_values(values)?;
+    let mut parsed = Vec::with_capacity(parts.len());
+    for part in parts {
+        if margin {
+            parsed.push(SpecifiedValue::Margin(parse_margin_spec(part)?));
+        } else {
+            parsed.push(SpecifiedValue::Padding(
+                parse_non_negative_length_percentage(part)?,
+            ));
+        }
+    }
+    let expanded = expand_four(parsed)?;
+    Some(longhands.iter().copied().zip(expanded).collect::<Vec<_>>())
+}
+
+struct BorderParts {
+    width: SpecifiedBorderWidth,
+    style: BorderStyle,
+    color: SpecifiedColor,
+}
+
+fn parse_border_parts(values: &[ComponentValue]) -> Option<BorderParts> {
+    let parts = whitespace_parts(trim(values));
+    if parts.is_empty() {
+        return None;
+    }
+    let mut width = None;
+    let mut style = None;
+    let mut color = None;
+    for part in parts {
+        if width.is_none() {
+            if let Some(parsed) = parse_border_width_spec(part) {
+                width = Some(parsed);
+                continue;
+            }
+        }
+        if style.is_none() {
+            if let Some(ident) = parse_ident(part) {
+                if let Some(parsed) = BorderStyle::parse(ident) {
+                    style = Some(parsed);
+                    continue;
+                }
+            }
+        }
+        if color.is_none() {
+            if let Some(parsed) = parse_color_spec(part) {
+                color = Some(parsed);
+                continue;
+            }
+        }
+        return None;
+    }
+    Some(BorderParts {
+        width: width.unwrap_or(SpecifiedBorderWidth::Medium),
+        style: style.unwrap_or(BorderStyle::None),
+        color: color.unwrap_or(SpecifiedColor::CurrentColor),
+    })
+}
+
+fn border_entries(
+    longhands: &'static [Longhand],
+    parts: &BorderParts,
+) -> Vec<(Longhand, SpecifiedValue)> {
+    let mut entries = Vec::new();
+    for &longhand in longhands {
+        let value = match longhand {
+            Longhand::BorderTopWidth
+            | Longhand::BorderRightWidth
+            | Longhand::BorderBottomWidth
+            | Longhand::BorderLeftWidth => SpecifiedValue::BorderWidth(parts.width),
+            Longhand::BorderTopStyle
+            | Longhand::BorderRightStyle
+            | Longhand::BorderBottomStyle
+            | Longhand::BorderLeftStyle => SpecifiedValue::BorderStyle(parts.style),
+            _ => SpecifiedValue::Color(parts.color),
+        };
+        entries.push((longhand, value));
+    }
+    entries
+}
+
+fn parse_border_shorthand(
+    name: &str,
+    values: &[ComponentValue],
+) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    match name {
+        "border" => {
+            let parts = parse_border_parts(values)?;
+            Some(border_entries(BORDER_ALL_LONGHANDS, &parts))
+        }
+        "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let parts = parse_border_parts(values)?;
+            let longhands = match name {
+                "border-top" => BORDER_TOP_LONGHANDS,
+                "border-right" => BORDER_RIGHT_LONGHANDS,
+                "border-bottom" => BORDER_BOTTOM_LONGHANDS,
+                _ => BORDER_LEFT_LONGHANDS,
+            };
+            Some(border_entries(longhands, &parts))
+        }
+        "border-width" => {
+            let parts = four_values(values)?;
+            let mut values = Vec::with_capacity(parts.len());
+            for part in parts {
+                values.push(SpecifiedValue::BorderWidth(parse_border_width_spec(part)?));
+            }
+            let expanded = expand_four(values)?;
+            Some(
+                BORDER_WIDTH_LONGHANDS
+                    .iter()
+                    .copied()
+                    .zip(expanded)
+                    .collect(),
+            )
+        }
+        "border-style" => {
+            let parts = four_values(values)?;
+            let mut values = Vec::with_capacity(parts.len());
+            for part in parts {
+                values.push(SpecifiedValue::BorderStyle(BorderStyle::parse(
+                    parse_ident(part)?,
+                )?));
+            }
+            let expanded = expand_four(values)?;
+            Some(
+                BORDER_STYLE_LONGHANDS
+                    .iter()
+                    .copied()
+                    .zip(expanded)
+                    .collect(),
+            )
+        }
+        "border-color" => {
+            let parts = four_values(values)?;
+            let mut values = Vec::with_capacity(parts.len());
+            for part in parts {
+                values.push(SpecifiedValue::Color(parse_color_spec(part)?));
+            }
+            let expanded = expand_four(values)?;
+            Some(
+                BORDER_COLOR_LONGHANDS
+                    .iter()
+                    .copied()
+                    .zip(expanded)
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn parse_overflow_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let parts = whitespace_parts(trim(values));
+    if !(1..=2).contains(&parts.len()) {
+        return None;
+    }
+    let x = Overflow::parse(parse_ident(parts[0])?)?;
+    let y = if parts.len() == 2 {
+        Overflow::parse(parse_ident(parts[1])?)?
+    } else {
+        x
+    };
+    Some(
+        OVERFLOW_LONGHANDS
+            .iter()
+            .copied()
+            .zip([SpecifiedValue::Overflow(x), SpecifiedValue::Overflow(y)])
+            .collect(),
+    )
+}
+
+fn parse_flex_flow_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let parts = whitespace_parts(trim(values));
+    if !(1..=2).contains(&parts.len()) {
+        return None;
+    }
+    let mut direction = None;
+    let mut wrap = None;
+    for part in parts {
+        let ident = parse_ident(part)?;
+        if let Some(parsed) = FlexDirection::parse(ident) {
+            if direction.replace(parsed).is_some() {
+                return None;
+            }
+        } else {
+            let parsed = FlexWrap::parse(ident)?;
+            if wrap.replace(parsed).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(
+        FLEX_FLOW_LONGHANDS
+            .iter()
+            .copied()
+            .zip([
+                SpecifiedValue::FlexDirection(direction.unwrap_or(FlexDirection::Row)),
+                SpecifiedValue::FlexWrap(wrap.unwrap_or(FlexWrap::NoWrap)),
+            ])
+            .collect(),
+    )
+}
+
+fn parse_flex_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let trimmed = trim(values);
+    let parts = whitespace_parts(trimmed);
+    if parts.is_empty() {
+        return None;
+    }
+    if parts.len() == 1 {
+        if let Some(ident) = parse_ident(parts[0]) {
+            if ident.eq_ignore_ascii_case("none") {
+                return Some(flex_entries(
+                    SpecifiedValue::FlexGrow(0.0),
+                    SpecifiedValue::FlexShrink(0.0),
+                    SpecifiedValue::FlexBasis(SpecifiedFlexBasis::Auto),
+                ));
+            }
+            if ident.eq_ignore_ascii_case("auto") {
+                return Some(flex_entries(
+                    SpecifiedValue::FlexGrow(1.0),
+                    SpecifiedValue::FlexShrink(1.0),
+                    SpecifiedValue::FlexBasis(SpecifiedFlexBasis::Auto),
+                ));
+            }
+        }
+    }
+    let zero_basis =
+        SpecifiedValue::FlexBasis(SpecifiedFlexBasis::Length(LengthPercentage::Percent(0.0)));
+    let number_at = |part: &[ComponentValue]| -> Option<f32> {
+        let number = parse_number(part)?;
+        if number < 0.0 || !number.is_finite() {
+            return None;
+        }
+        Some(number as f32)
+    };
+    match parts.as_slice() {
+        [first] => {
+            if let Some(grow) = number_at(first) {
+                return Some(flex_entries(
+                    SpecifiedValue::FlexGrow(grow),
+                    SpecifiedValue::FlexShrink(1.0),
+                    zero_basis,
+                ));
+            }
+            let basis = parse_flex_basis_spec(first)?;
+            Some(flex_entries(
+                SpecifiedValue::FlexGrow(1.0),
+                SpecifiedValue::FlexShrink(1.0),
+                SpecifiedValue::FlexBasis(basis),
+            ))
+        }
+        [first, second] => {
+            let grow = number_at(first)?;
+            if let Some(shrink) = number_at(second) {
+                return Some(flex_entries(
+                    SpecifiedValue::FlexGrow(grow),
+                    SpecifiedValue::FlexShrink(shrink),
+                    zero_basis,
+                ));
+            }
+            let basis = parse_flex_basis_spec(second)?;
+            Some(flex_entries(
+                SpecifiedValue::FlexGrow(grow),
+                SpecifiedValue::FlexShrink(1.0),
+                SpecifiedValue::FlexBasis(basis),
+            ))
+        }
+        [first, second, third] => {
+            let grow = number_at(first)?;
+            let shrink = number_at(second)?;
+            let basis = parse_flex_basis_spec(third)?;
+            Some(flex_entries(
+                SpecifiedValue::FlexGrow(grow),
+                SpecifiedValue::FlexShrink(shrink),
+                SpecifiedValue::FlexBasis(basis),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn flex_entries(
+    grow: SpecifiedValue,
+    shrink: SpecifiedValue,
+    basis: SpecifiedValue,
+) -> Vec<(Longhand, SpecifiedValue)> {
+    FLEX_LONGHANDS
+        .iter()
+        .copied()
+        .zip([grow, shrink, basis])
+        .collect()
+}
+
+fn is_background_keyword(part: &[ComponentValue]) -> bool {
+    if part.len() == 1 && matches!(part[0].as_token(), Some(Token::Delim('/'))) {
+        return true;
+    }
+    if part.len() == 1 {
+        match &part[0] {
+            ComponentValue::Token(Token::Url(_) | Token::String(_)) => return true,
+            ComponentValue::Function { name, .. }
+                if name.eq_ignore_ascii_case("url")
+                    || name.eq_ignore_ascii_case("image-set")
+                    || name.eq_ignore_ascii_case("linear-gradient")
+                    || name.eq_ignore_ascii_case("radial-gradient")
+                    || name.eq_ignore_ascii_case("conic-gradient")
+                    || name.eq_ignore_ascii_case("repeating-linear-gradient")
+                    || name.eq_ignore_ascii_case("repeating-radial-gradient") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    let Some(ident) = parse_ident(part) else {
+        return false;
+    };
+    matches!(
+        ident.to_ascii_lowercase().as_str(),
+        "none"
+            | "repeat"
+            | "repeat-x"
+            | "repeat-y"
+            | "no-repeat"
+            | "space"
+            | "round"
+            | "scroll"
+            | "fixed"
+            | "local"
+            | "center"
+            | "top"
+            | "bottom"
+            | "left"
+            | "right"
+            | "cover"
+            | "contain"
+            | "border-box"
+            | "padding-box"
+            | "content-box"
+            | "text"
+    )
+}
+
+fn parse_background_shorthand(
+    values: &[ComponentValue],
+) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let parts = whitespace_parts(trim(values));
+    if parts.is_empty() {
+        return None;
+    }
+    let mut color = None;
+    for part in parts {
+        if color.is_none() {
+            if let Some(parsed) = parse_color_spec(part) {
+                color = Some(parsed);
+                continue;
+            }
+        }
+        if is_background_keyword(part) || LengthPercentage::parse(part).is_some() {
+            continue;
+        }
+        return None;
+    }
+    let color = color.unwrap_or(SpecifiedColor::Color(Color::TRANSPARENT));
+    Some(vec![(
+        Longhand::BackgroundColor,
+        SpecifiedValue::Color(color),
+    )])
+}
+
+fn parse_font_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let values = trim(values);
+    if values.is_empty() {
+        return None;
+    }
+    let mut size_index = None;
+    for (index, value) in values.iter().enumerate() {
+        if value.is_whitespace() {
+            continue;
+        }
+        if let Some(size) = parse_font_size_spec(std::slice::from_ref(value)) {
+            size_index = Some((index, size));
+            break;
+        }
+    }
+    let (size_index, font_size) = size_index?;
+
+    let mut font_style = FontStyle::Normal;
+    let mut font_weight = SpecifiedFontWeight::Number(400.0);
+    for part in whitespace_parts(&values[..size_index]) {
+        if let Some(ident) = parse_ident(part) {
+            match ident.to_ascii_lowercase().as_str() {
+                "normal" => {}
+                "italic" => font_style = FontStyle::Italic,
+                "oblique" => font_style = FontStyle::Oblique,
+                "bold" => font_weight = SpecifiedFontWeight::Number(700.0),
+                "bolder" => font_weight = SpecifiedFontWeight::Bolder,
+                "lighter" => font_weight = SpecifiedFontWeight::Lighter,
+                _ => return None,
+            }
+        } else {
+            let number = parse_number(part)?;
+            if !(1.0..=1000.0).contains(&number) {
+                return None;
+            }
+            font_weight = SpecifiedFontWeight::Number(number as f32);
+        }
+    }
+
+    let mut cursor = size_index + 1;
+    let mut line_height = SpecifiedLineHeight::Normal;
+    while cursor < values.len() && values[cursor].is_whitespace() {
+        cursor += 1;
+    }
+    if cursor < values.len() && matches!(values[cursor].as_token(), Some(Token::Delim('/'))) {
+        cursor += 1;
+        while cursor < values.len() && values[cursor].is_whitespace() {
+            cursor += 1;
+        }
+        let component = values.get(cursor)?;
+        line_height = parse_line_height_spec(std::slice::from_ref(component))?;
+        cursor += 1;
+        if cursor < values.len() && !values[cursor].is_whitespace() {
+            return None;
+        }
+    }
+    let family = parse_font_family(&values[cursor..])?;
+    Some(vec![
+        (Longhand::FontStyle, SpecifiedValue::FontStyle(font_style)),
+        (
+            Longhand::FontWeight,
+            SpecifiedValue::FontWeight(font_weight),
+        ),
+        (Longhand::FontSize, SpecifiedValue::FontSize(font_size)),
+        (
+            Longhand::LineHeight,
+            SpecifiedValue::LineHeight(line_height),
+        ),
+        (Longhand::FontFamily, SpecifiedValue::FontFamily(family)),
+    ])
+}
+
+fn parse_gap_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let parts = whitespace_parts(trim(values));
+    if !(1..=2).contains(&parts.len()) {
+        return None;
+    }
+    let row = SpecifiedValue::Gap(parse_non_negative_length_percentage(parts[0])?);
+    let column = if parts.len() == 2 {
+        SpecifiedValue::Gap(parse_non_negative_length_percentage(parts[1])?)
+    } else {
+        row.clone()
+    };
+    Some(GAP_LONGHANDS.iter().copied().zip([row, column]).collect())
+}
+
+/// Parse a declaration into longhand specified values.
+///
+/// Returns `None` for unsupported or invalid declarations, and for custom
+/// properties (which are handled by the cascade separately).
+#[must_use]
+pub fn parse_declaration_value(
+    name: &str,
+    values: &[ComponentValue],
+) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    if name.starts_with("--") {
+        return None;
+    }
+    let values = trim(values);
+    if let Some(keyword) = CssWideKeyword::parse(values) {
+        if let Some(longhand) = Longhand::from_name(name) {
+            return Some(vec![(longhand, SpecifiedValue::CssWide(keyword))]);
+        }
+        if let Some(longhands) = shorthand_longhands(name) {
+            return Some(
+                longhands
+                    .iter()
+                    .map(|&longhand| (longhand, SpecifiedValue::CssWide(keyword)))
+                    .collect(),
+            );
+        }
+        return None;
+    }
+    if let Some(longhand) = Longhand::from_name(name) {
+        return parse_longhand(longhand, values).map(|value| vec![(longhand, value)]);
+    }
+    match name {
+        "margin" => parse_margin_or_padding(values, MARGIN_LONGHANDS, true),
+        "padding" => parse_margin_or_padding(values, PADDING_LONGHANDS, false),
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
+        | "border-width" | "border-style" | "border-color" => parse_border_shorthand(name, values),
+        "overflow" => parse_overflow_shorthand(values),
+        "flex" => parse_flex_shorthand(values),
+        "flex-flow" => parse_flex_flow_shorthand(values),
+        "background" => parse_background_shorthand(values),
+        "font" => parse_font_shorthand(values),
+        "gap" | "grid-gap" => parse_gap_shorthand(values),
+        _ => None,
+    }
+}
+
+/// Longhands affected by a shorthand, for CSS-wide and invalid-at-computed-time
+/// handling.
+#[must_use]
+pub fn shorthand_longhands_for(name: &str) -> Option<&'static [Longhand]> {
+    shorthand_longhands(name)
+}

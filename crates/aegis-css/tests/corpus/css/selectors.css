@@ -1,0 +1,9 @@
+/* Selector corpus: combinators, attributes, pseudo-classes, specificity. */
+html, body { margin: 0; }
+#main .card > h2 + p { color: #123; font-weight: bold; }
+a[href^="https"][target=_blank]::after { content: " ↗"; }
+li:nth-child(2n+1), li:nth-last-child(even) { background-color: rgb(240 240 245 / 50%); }
+li:not(.disabled):is(:first-child, :last-child) { border-left: 2px solid currentColor; }
+:where(#main, .layout) .card:empty { display: none; }
+input:checked + label, input:disabled ~ .hint { opacity: 0.5; }
+a:any-link { color: rebeccapurple; }

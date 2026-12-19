@@ -1,0 +1,474 @@
+//! Computed style data model for the M2 style engine.
+
+use std::collections::BTreeMap;
+
+use aegis_css::Color;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    None,
+    Block,
+    Inline,
+    InlineBlock,
+    Flex,
+    InlineFlex,
+    Grid,
+    InlineGrid,
+    FlowRoot,
+    ListItem,
+    Contents,
+    Table,
+    InlineTable,
+    TableRowGroup,
+    TableHeaderGroup,
+    TableFooterGroup,
+    TableRow,
+    TableCell,
+    TableColumnGroup,
+    TableColumn,
+    TableCaption,
+}
+
+impl Display {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "block" => Self::Block,
+            "inline" => Self::Inline,
+            "inline-block" => Self::InlineBlock,
+            "flex" => Self::Flex,
+            "inline-flex" => Self::InlineFlex,
+            "grid" => Self::Grid,
+            "inline-grid" => Self::InlineGrid,
+            "flow-root" => Self::FlowRoot,
+            "list-item" => Self::ListItem,
+            "contents" => Self::Contents,
+            "table" => Self::Table,
+            "inline-table" => Self::InlineTable,
+            "table-row-group" => Self::TableRowGroup,
+            "table-header-group" => Self::TableHeaderGroup,
+            "table-footer-group" => Self::TableFooterGroup,
+            "table-row" => Self::TableRow,
+            "table-cell" => Self::TableCell,
+            "table-column-group" => Self::TableColumnGroup,
+            "table-column" => Self::TableColumn,
+            "table-caption" => Self::TableCaption,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+impl Position {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "static" => Self::Static,
+            "relative" => Self::Relative,
+            "absolute" => Self::Absolute,
+            "fixed" => Self::Fixed,
+            "sticky" => Self::Sticky,
+            _ => return None,
+        })
+    }
+}
+
+/// Computed width/height value. Percentages are preserved until layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Size {
+    Auto,
+    Px(f32),
+    Percent(f32),
+}
+
+/// Computed margin value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarginValue {
+    Auto,
+    Px(f32),
+    Percent(f32),
+}
+
+/// Computed padding/gap value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaddingValue {
+    Px(f32),
+    Percent(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderStyle {
+    None,
+    Hidden,
+    Dotted,
+    Dashed,
+    Solid,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+impl BorderStyle {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "hidden" => Self::Hidden,
+            "dotted" => Self::Dotted,
+            "dashed" => Self::Dashed,
+            "solid" => Self::Solid,
+            "double" => Self::Double,
+            "groove" => Self::Groove,
+            "ridge" => Self::Ridge,
+            "inset" => Self::Inset,
+            "outset" => Self::Outset,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn suppresses_width(self) -> bool {
+        matches!(self, Self::None | Self::Hidden)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+    Oblique,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    Number(f32),
+    Px(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Right,
+    Center,
+    Justify,
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+    Auto,
+}
+
+impl Overflow {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "visible" => Self::Visible,
+            "hidden" => Self::Hidden,
+            "clip" => Self::Clip,
+            "scroll" => Self::Scroll,
+            "auto" => Self::Auto,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+impl FlexDirection {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "row" => Self::Row,
+            "row-reverse" => Self::RowReverse,
+            "column" => Self::Column,
+            "column-reverse" => Self::ColumnReverse,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+impl FlexWrap {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "nowrap" => Self::NoWrap,
+            "wrap" => Self::Wrap,
+            "wrap-reverse" => Self::WrapReverse,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustifyContent {
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Start,
+    End,
+    Left,
+    Right,
+    Stretch,
+}
+
+impl JustifyContent {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "flex-start" => Self::FlexStart,
+            "flex-end" => Self::FlexEnd,
+            "center" => Self::Center,
+            "space-between" => Self::SpaceBetween,
+            "space-around" => Self::SpaceAround,
+            "space-evenly" => Self::SpaceEvenly,
+            "start" => Self::Start,
+            "end" => Self::End,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "stretch" => Self::Stretch,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignItems {
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Baseline,
+    Start,
+    End,
+}
+
+impl AlignItems {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "stretch" => Self::Stretch,
+            "flex-start" => Self::FlexStart,
+            "flex-end" => Self::FlexEnd,
+            "center" => Self::Center,
+            "baseline" => Self::Baseline,
+            "start" => Self::Start,
+            "end" => Self::End,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignSelf {
+    Auto,
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Baseline,
+    Start,
+    End,
+}
+
+impl AlignSelf {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("auto") {
+            return Some(Self::Auto);
+        }
+        Some(match AlignItems::parse(name)? {
+            AlignItems::Stretch => Self::Stretch,
+            AlignItems::FlexStart => Self::FlexStart,
+            AlignItems::FlexEnd => Self::FlexEnd,
+            AlignItems::Center => Self::Center,
+            AlignItems::Baseline => Self::Baseline,
+            AlignItems::Start => Self::Start,
+            AlignItems::End => Self::End,
+        })
+    }
+}
+
+/// Computed flex-basis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FlexBasis {
+    Auto,
+    Content,
+    Px(f32),
+    Percent(f32),
+}
+
+/// A single grid track size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackSize {
+    Px(f32),
+    Percent(f32),
+    Fr(f32),
+    Auto,
+    MinContent,
+    MaxContent,
+}
+
+/// `grid-template-columns` / `grid-template-rows`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GridTemplate {
+    None,
+    Tracks(Vec<TrackSize>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridAutoFlow {
+    Row,
+    Column,
+    RowDense,
+    ColumnDense,
+}
+
+/// Computed style of a single element.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedStyle {
+    pub display: Display,
+    pub position: Position,
+    pub color: Color,
+    pub background_color: Color,
+    pub width: Size,
+    pub height: Size,
+    pub margin_top: MarginValue,
+    pub margin_right: MarginValue,
+    pub margin_bottom: MarginValue,
+    pub margin_left: MarginValue,
+    pub padding_top: PaddingValue,
+    pub padding_right: PaddingValue,
+    pub padding_bottom: PaddingValue,
+    pub padding_left: PaddingValue,
+    pub border_top_width: f32,
+    pub border_right_width: f32,
+    pub border_bottom_width: f32,
+    pub border_left_width: f32,
+    pub border_top_style: BorderStyle,
+    pub border_right_style: BorderStyle,
+    pub border_bottom_style: BorderStyle,
+    pub border_left_style: BorderStyle,
+    pub border_top_color: Color,
+    pub border_right_color: Color,
+    pub border_bottom_color: Color,
+    pub border_left_color: Color,
+    pub font_family: Vec<String>,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub font_style: FontStyle,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: FlexBasis,
+    pub justify_content: JustifyContent,
+    pub align_items: AlignItems,
+    pub align_self: AlignSelf,
+    pub order: i32,
+    pub grid_template_columns: GridTemplate,
+    pub grid_template_rows: GridTemplate,
+    pub grid_auto_flow: GridAutoFlow,
+    pub row_gap: PaddingValue,
+    pub column_gap: PaddingValue,
+    /// Resolved custom properties inherited from ancestors plus own values.
+    pub custom_properties: BTreeMap<String, String>,
+}
+
+impl ComputedStyle {
+    /// Initial style values before cascade resolution (HTML's default `display`
+    /// is `inline`; the user-agent stylesheet applies block defaults). Border
+    /// widths start at the CSS initial `medium` (3px) and are normalized to
+    /// zero when the resolved border style is `none`/`hidden`.
+    #[must_use]
+    pub fn initial() -> Self {
+        Self {
+            display: Display::Inline,
+            position: Position::Static,
+            color: Color::BLACK,
+            background_color: Color::TRANSPARENT,
+            width: Size::Auto,
+            height: Size::Auto,
+            margin_top: MarginValue::Px(0.0),
+            margin_right: MarginValue::Px(0.0),
+            margin_bottom: MarginValue::Px(0.0),
+            margin_left: MarginValue::Px(0.0),
+            padding_top: PaddingValue::Px(0.0),
+            padding_right: PaddingValue::Px(0.0),
+            padding_bottom: PaddingValue::Px(0.0),
+            padding_left: PaddingValue::Px(0.0),
+            border_top_width: 3.0,
+            border_right_width: 3.0,
+            border_bottom_width: 3.0,
+            border_left_width: 3.0,
+            border_top_style: BorderStyle::None,
+            border_right_style: BorderStyle::None,
+            border_bottom_style: BorderStyle::None,
+            border_left_style: BorderStyle::None,
+            border_top_color: Color::BLACK,
+            border_right_color: Color::BLACK,
+            border_bottom_color: Color::BLACK,
+            border_left_color: Color::BLACK,
+            font_family: vec!["serif".to_owned()],
+            font_size: 16.0,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Start,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: FlexBasis::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
+            order: 0,
+            grid_template_columns: GridTemplate::None,
+            grid_template_rows: GridTemplate::None,
+            grid_auto_flow: GridAutoFlow::Row,
+            row_gap: PaddingValue::Px(0.0),
+            column_gap: PaddingValue::Px(0.0),
+            custom_properties: BTreeMap::new(),
+        }
+    }
+}

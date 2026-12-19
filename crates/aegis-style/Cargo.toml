@@ -1,0 +1,18 @@
+[package]
+name = "aegis-style"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Selector matching, cascade, inheritance, and computed style for the Aegis browser engine"
+
+[dependencies]
+aegis-css.workspace = true
+aegis-dom.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aegis-html.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+/* Media query corpus. */
+@media screen and (min-width: 600px) {
+  .layout { display: flex; flex-flow: row wrap; gap: 8px 16px; }
+  .sidebar { flex: 0 0 240px; }
+}
+@media (width >= 900px) and (height < 1200px) {
+  .grid { display: grid; grid-template-columns: 1fr 2fr auto; }
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111; --fg: #eee; }
+  body { background: var(--bg); color: var(--fg); }
+}
+@media print, (orientation: portrait) {
+  .toolbar { display: none !important; }
+}

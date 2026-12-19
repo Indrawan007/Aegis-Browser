@@ -1,0 +1,13 @@
+[package]
+name = "aegis-css"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "CSS tokenizer, parser, selector AST, and media queries for the Aegis browser engine"
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

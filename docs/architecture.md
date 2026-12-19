@@ -70,21 +70,30 @@ Batas MVP yang direkomendasikan (lebih sempit dari seluruh FR):
 
 ## 2. Current State
 
-Fakta yang terverifikasi (update Phase 1/M1):
+Fakta yang terverifikasi (update Phase 2/M2):
 
 - Workspace Rust edition 2024 berisi crate library `aegis-core`, `aegis-ipc`,
-  `aegis-security`, `aegis-dom`, dan `aegis-html`; belum ada binary browser,
-  CSS, layout, JavaScript, networking, atau storage.
+  `aegis-security`, `aegis-dom`, `aegis-html`, `aegis-css`, dan `aegis-style`;
+  belum ada binary browser, layout, JavaScript, networking, atau storage.
 - `aegis-dom` mengimplementasikan arena DOM generasional, constraint
   hierarki, dirty flags, lifecycle, dan event target dasar.
 - `aegis-html` mengimplementasikan tokenizer dan tree builder HTML
   inkremental dengan batas resource, test corpus malformed, uji ekivalensi
   chunk, dan harness fuzz `fuzz/`.
+- `aegis-css` (tanpa dependency DOM) mengimplementasikan tokenizer, parser
+  stylesheet/declaration/selector/media, tipe warna/panjang/persentase, serta
+  corpus CSS malformed.
+- `aegis-style` mengimplementasikan selector matching pada DOM, cascade
+  origin/importance/specificity/source order, inheritance, CSS variables,
+  media query evaluation, shorthand expansion, dan `ComputedStyle` bertipe
+  untuk properti M2; test golden/integration dan fuzz smoke tersedia.
 - `scripts/check_deps.py` memeriksa allowlist dependency antar-crate Aegis
-  dan acyclicity; CI menjalankan fmt, clippy `-D warnings`, test, cek
-  dependency, dan `cargo-deny`.
-- Cakupan dan deviasi parser M1 didokumentasikan di `docs/html-support.md`
-  (bukan klaim konformansi WHATWG penuh).
+  (`aegis-css` tanpa Aegis deps; `aegis-style` hanya `aegis-css` dan
+  `aegis-dom`) dan acyclicity; CI menjalankan fmt, clippy `-D warnings`, test,
+  cek dependency, dan `cargo-deny`.
+- Cakupan dan deviasi parser M1 didokumentasikan di `docs/html-support.md`;
+  cakupan CSS/style M2 didokumentasikan di `docs/css-support.md` (bukan klaim
+  konformansi WHATWG/WPT penuh).
 - Semua target performa, keamanan, dan privasi di PRD belum tervalidasi oleh
   implementasi atau benchmark.
 

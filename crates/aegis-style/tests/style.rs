@@ -1,0 +1,757 @@
+use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
+use aegis_dom::{Document, NodeId};
+use aegis_html::parse_document;
+use aegis_style::{
+    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
+    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, MarginValue, Overflow,
+    PaddingValue, Size, StyleEngine, TextAlign, TrackSize,
+};
+
+fn parse(html: &str) -> Document {
+    let document = parse_document(html).expect("HTML should parse");
+    document.check_invariants().expect("DOM invariants");
+    document
+}
+
+fn by_id(document: &Document, id: &str) -> NodeId {
+    document.get_element_by_id(id).expect("element id exists")
+}
+
+fn computed_for_with_engine(engine: &StyleEngine, document: &Document, id: &str) -> ComputedStyle {
+    let id = by_id(document, id);
+    engine.compute_style(document, id).expect("style computes")
+}
+
+fn computed(html: &str, css: &str, id: &str) -> ComputedStyle {
+    let document = parse(html);
+    let mut engine = StyleEngine::new();
+    engine.add_author_css(css);
+    computed_for_with_engine(&engine, &document, id)
+}
+
+fn computed_with_media(html: &str, css: &str, id: &str, media: MediaContext) -> ComputedStyle {
+    let document = parse(html);
+    let mut engine = StyleEngine::with_media(media);
+    engine.add_author_css(css);
+    computed_for_with_engine(&engine, &document, id)
+}
+
+#[test]
+fn user_agent_defaults_apply() {
+    let document = parse(
+        "<!doctype html><html id=root><head><style id=s></style></head>\
+         <body id=body><h1 id=h>Title</h1><p id=p>text <strong id=b>bold</strong>\
+         <em id=i>em</em></p><div id=d></div><custom id=c></custom>\
+         <table id=t><tr id=tr><td id=td>cell</td></tr></table></body></html>",
+    );
+    let engine = StyleEngine::new();
+    let styles = engine.compute_styles(&document).expect("styles");
+
+    let html = styles.get(by_id(&document, "root")).expect("html style");
+    assert_eq!(html.display, Display::Block);
+    let body = styles.get(by_id(&document, "body")).expect("body style");
+    assert_eq!(body.display, Display::Block);
+    assert_eq!(body.margin_top, MarginValue::Px(8.0));
+    assert_eq!(body.margin_right, MarginValue::Px(8.0));
+    assert_eq!(body.margin_bottom, MarginValue::Px(8.0));
+    assert_eq!(body.margin_left, MarginValue::Px(8.0));
+
+    let style_el = styles.get(by_id(&document, "s")).expect("style style");
+    assert_eq!(style_el.display, Display::None);
+    let h1 = styles.get(by_id(&document, "h")).expect("h1 style");
+    assert_eq!(h1.display, Display::Block);
+    assert_eq!(h1.font_size, 32.0);
+    assert_eq!(h1.font_weight, 700);
+    let p = styles.get(by_id(&document, "p")).expect("p style");
+    assert_eq!(p.display, Display::Block);
+    let b = styles.get(by_id(&document, "b")).expect("strong style");
+    assert_eq!(b.font_weight, 700);
+    let i = styles.get(by_id(&document, "i")).expect("em style");
+    assert_eq!(i.font_style, FontStyle::Italic);
+    let div = styles.get(by_id(&document, "d")).expect("div style");
+    assert_eq!(div.display, Display::Block);
+    let custom = styles.get(by_id(&document, "c")).expect("custom style");
+    assert_eq!(custom.display, Display::Inline);
+    let table = styles.get(by_id(&document, "t")).expect("table style");
+    assert_eq!(table.display, Display::Table);
+    let tr = styles.get(by_id(&document, "tr")).expect("tr style");
+    assert_eq!(tr.display, Display::TableRow);
+    let td = styles.get(by_id(&document, "td")).expect("td style");
+    assert_eq!(td.display, Display::TableCell);
+}
+
+#[test]
+fn cascade_origins_importance_specificity_and_source_order() {
+    let html = "<div id=x class='a b' style='color: navy'><span id=y class=a>text</span></div>";
+
+    // Inline beats ID specificity for normal declarations.
+    let s = computed(html, "#x { color: red; } .a { color: green; }", "x");
+    assert_eq!(s.color, Color::rgb(0, 0, 128));
+
+    // Author !important beats inline normal.
+    let s = computed(
+        "<div id=x style='color: navy'>x</div>",
+        "#x { color: red !important; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+
+    // Inline !important beats author !important.
+    let s = computed(
+        "<div id=x style='color: navy !important'>x</div>",
+        "#x { color: red !important; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 0, 128));
+
+    // Specificity ordering: ID > class/attribute/pseudo-class > type.
+    let s = computed(
+        "<div id=x class=a data-k=v>x</div>",
+        "div { color: red; } [data-k] { color: green; } .a { color: blue; } #x { color: purple; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(128, 0, 128));
+
+    // Source order resolves ties and later !important wins within an origin.
+    let s = computed(
+        "<div id=x class=a>x</div>",
+        ".a { color: red; } .a { color: blue; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 0, 255));
+    let s = computed(
+        "<div id=x class=a>x</div>",
+        ".a { color: red !important; } .a { color: blue !important; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 0, 255));
+
+    // User normal beats UA normal; user important beats author important; UA
+    // important beats user important.
+    let document = parse("<p id=p>x</p>");
+    let mut engine = StyleEngine::new();
+    engine.add_user_css("p { color: green; }");
+    let s = computed_for_with_engine(&engine, &document, "p");
+    assert_eq!(s.color, Color::rgb(0, 128, 0));
+
+    let document = parse("<p id=p>x</p>");
+    let mut engine = StyleEngine::new();
+    engine.add_user_css("p { color: green !important; }");
+    engine.add_author_css("p { color: red !important; }");
+    let s = computed_for_with_engine(&engine, &document, "p");
+    assert_eq!(s.color, Color::rgb(0, 128, 0));
+}
+
+#[test]
+fn invalid_and_unsupported_declarations_are_ignored_safely() {
+    let s = computed(
+        "<div id=x class=a>x</div>",
+        ".a { color: red; } #x { color: definitely-not-a-color; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+
+    // Invalid higher-priority shorthand must not erase a valid longhand.
+    let s = computed(
+        "<div id=x class=a>x</div>",
+        ".a { margin-top: 4px; padding-left: 7px; } #x { margin: 1px bogus; padding: -2px; }",
+        "x",
+    );
+    assert_eq!(s.margin_top, MarginValue::Px(4.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(7.0));
+
+    // Unknown property and malformed declaration block do not panic.
+    let s = computed(
+        "<div id=x style='unknown-prop: 10px; color: teal; broken; width: 5px !important'>x</div>",
+        "totally-unknown: value; @media (min-width: 1px) { #x { height: 3px } }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 128, 128));
+    assert_eq!(s.width, Size::Px(5.0));
+    assert_eq!(s.height, Size::Px(3.0));
+}
+
+#[test]
+fn shorthand_expansion_and_component_values() {
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { margin: 1px 2px 3px 4px; padding: 10px 20px; \
+         border: 2px solid rgb(1, 2, 3); overflow: hidden auto; }",
+        "x",
+    );
+    assert_eq!(s.margin_top, MarginValue::Px(1.0));
+    assert_eq!(s.margin_right, MarginValue::Px(2.0));
+    assert_eq!(s.margin_bottom, MarginValue::Px(3.0));
+    assert_eq!(s.margin_left, MarginValue::Px(4.0));
+    assert_eq!(s.padding_top, PaddingValue::Px(10.0));
+    assert_eq!(s.padding_right, PaddingValue::Px(20.0));
+    assert_eq!(s.padding_bottom, PaddingValue::Px(10.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(20.0));
+    assert_eq!(s.border_top_width, 2.0);
+    assert_eq!(s.border_bottom_width, 2.0);
+    assert_eq!(s.border_left_style, BorderStyle::Solid);
+    assert_eq!(s.border_top_color, Color::rgb(1, 2, 3));
+    assert_eq!(s.overflow_x, Overflow::Hidden);
+    assert_eq!(s.overflow_y, Overflow::Auto);
+
+    // Later longhand overrides earlier shorthand and vice versa by source order.
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { border: 1px solid red; border-left-width: 9px; border-color: blue; }",
+        "x",
+    );
+    assert_eq!(s.border_top_width, 1.0);
+    assert_eq!(s.border_left_width, 9.0);
+    assert_eq!(s.border_top_color, Color::rgb(0, 0, 255));
+    assert_eq!(s.border_left_color, Color::rgb(0, 0, 255));
+
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { border-width: 1px 2px; border-style: solid dashed; border-color: red green blue; }",
+        "x",
+    );
+    assert_eq!(s.border_top_width, 1.0);
+    assert_eq!(s.border_right_width, 2.0);
+    assert_eq!(s.border_bottom_width, 1.0);
+    assert_eq!(s.border_left_width, 2.0);
+    assert_eq!(s.border_top_style, BorderStyle::Solid);
+    assert_eq!(s.border_right_style, BorderStyle::Dashed);
+    assert_eq!(s.border_bottom_style, BorderStyle::Solid);
+    assert_eq!(s.border_left_style, BorderStyle::Dashed);
+    assert_eq!(s.border_top_color, Color::rgb(255, 0, 0));
+    assert_eq!(s.border_right_color, Color::rgb(0, 128, 0));
+    assert_eq!(s.border_bottom_color, Color::rgb(0, 0, 255));
+    assert_eq!(s.border_left_color, Color::rgb(0, 128, 0));
+
+    // Shorthand with auto/none resets all its longhands.
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { margin: 5px; margin: auto 2px; border: 3px solid red; border: none; }",
+        "x",
+    );
+    assert_eq!(s.margin_top, MarginValue::Auto);
+    assert_eq!(s.margin_right, MarginValue::Px(2.0));
+    assert_eq!(s.margin_bottom, MarginValue::Auto);
+    assert_eq!(s.margin_left, MarginValue::Px(2.0));
+    assert_eq!(s.border_top_style, BorderStyle::None);
+    assert_eq!(s.border_top_width, 0.0);
+    assert_eq!(s.border_top_color, s.color);
+}
+
+#[test]
+fn background_font_overflow_flow_and_grid_properties() {
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { background: #112233; display: flex; flex-flow: column wrap; \
+              flex: 2 0 30px; justify-content: space-between; align-items: center; \
+              align-self: flex-end; order: -3; overflow: auto; }",
+        "x",
+    );
+    assert_eq!(s.background_color, Color::rgb(0x11, 0x22, 0x33));
+    assert_eq!(s.display, Display::Flex);
+    assert_eq!(s.flex_direction, FlexDirection::Column);
+    assert_eq!(s.flex_wrap, FlexWrap::Wrap);
+    assert_eq!(s.flex_grow, 2.0);
+    assert_eq!(s.flex_shrink, 0.0);
+    assert_eq!(s.flex_basis, FlexBasis::Px(30.0));
+    assert_eq!(s.justify_content, JustifyContent::SpaceBetween);
+    assert_eq!(s.align_items, AlignItems::Center);
+    assert_eq!(s.align_self, AlignSelf::FlexEnd);
+    assert_eq!(s.order, -3);
+    assert_eq!(s.overflow_x, Overflow::Auto);
+    assert_eq!(s.overflow_y, Overflow::Auto);
+
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { font: italic bold 20px/1.5 'Open Sans', serif; text-align: center; \
+              display: grid; grid-template-columns: 80px 1fr auto; \
+              grid-template-rows: minmax unsupported; grid-auto-flow: column dense; \
+              gap: 4px 8px; }",
+        "x",
+    );
+    assert_eq!(s.font_style, FontStyle::Italic);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(s.line_height, LineHeight::Number(1.5));
+    assert_eq!(
+        s.font_family,
+        vec!["Open Sans".to_owned(), "serif".to_owned()]
+    );
+    assert_eq!(s.text_align, TextAlign::Center);
+    assert_eq!(s.display, Display::Grid);
+    assert_eq!(
+        s.grid_template_columns,
+        GridTemplate::Tracks(vec![
+            TrackSize::Px(80.0),
+            TrackSize::Fr(1.0),
+            TrackSize::Auto
+        ])
+    );
+    // Invalid value for grid-template-rows is ignored while other declarations apply.
+    assert_eq!(s.grid_template_rows, GridTemplate::None);
+    assert_eq!(s.grid_auto_flow, GridAutoFlow::ColumnDense);
+    assert_eq!(s.row_gap, PaddingValue::Px(4.0));
+    assert_eq!(s.column_gap, PaddingValue::Px(8.0));
+
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { background: red url(bg.png) no-repeat center / cover; font: normal 400 12px/2 Arial; }",
+        "x",
+    );
+    assert_eq!(s.background_color, Color::rgb(255, 0, 0));
+    assert_eq!(s.font_family, vec!["Arial".to_owned()]);
+    assert_eq!(s.font_weight, 400);
+    assert_eq!(s.font_size, 12.0);
+    assert_eq!(s.line_height, LineHeight::Number(2.0));
+}
+
+#[test]
+fn inheritance_and_css_wide_keywords() {
+    let s = computed(
+        "<div id=p><span id=c>text</span></div>",
+        "#p { color: red; font-size: 20px; font-family: Arial, sans-serif; \
+              text-align: right; line-height: 1.5; border: 2px solid blue; \
+              background-color: yellow; padding: 5px; margin: 6px; } \
+         #c { }",
+        "c",
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(
+        s.font_family,
+        vec!["Arial".to_owned(), "sans-serif".to_owned()]
+    );
+    assert_eq!(s.text_align, TextAlign::Right);
+    assert_eq!(s.line_height, LineHeight::Number(1.5));
+    // Non-inherited properties keep initial values on the child.
+    assert_eq!(s.border_top_width, 0.0);
+    assert_eq!(s.border_top_style, BorderStyle::None);
+    assert_eq!(s.border_top_color, s.color);
+    assert_eq!(s.background_color, Color::TRANSPARENT);
+    assert_eq!(s.padding_top, PaddingValue::Px(0.0));
+    assert_eq!(s.margin_top, MarginValue::Px(0.0));
+
+    // Explicit inherit/initial/unset.
+    let s = computed(
+        "<div id=p><span id=c>x</span></div>",
+        "#p { color: red; border-color: lime; width: 100px; } \
+         #c { color: inherit; border-color: inherit; width: unset; padding: initial; }",
+        "c",
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.border_top_color, Color::rgb(0, 255, 0));
+    assert_eq!(s.width, Size::Auto);
+    assert_eq!(s.padding_top, PaddingValue::Px(0.0));
+
+    let s = computed(
+        "<div id=p><span id=c>x</span></div>",
+        "#p { color: red; } #c { color: initial; width: 10px; } \
+         #p2 { width: 50px; } span { width: 2px; }",
+        "c",
+    );
+    assert_eq!(s.color, Color::BLACK);
+    assert_eq!(s.width, Size::Px(10.0));
+}
+
+#[test]
+fn relative_lengths_font_size_and_percentages_resolve() {
+    let html = "<html id=root><body id=body><div id=p><span id=c>x</span></div></body></html>";
+    let s = computed(
+        html,
+        "html { font-size: 20px; } \
+         #p { font-size: 2em; width: 3em; margin-left: 2rem; padding-top: 10vh; \
+              border: 0.5em solid; height: 50%; } \
+         #c { font-size: 50%; margin-top: 10%; padding-left: 1vw; }",
+        "p",
+    );
+    // Root 20px, #p 2em = 40px, width 3em = 120px, rem 2 * 20 = 40px, 10vh of 768 = 76.8px.
+    assert_eq!(s.font_size, 40.0);
+    assert_eq!(s.width, Size::Px(120.0));
+    assert_eq!(s.margin_left, MarginValue::Px(40.0));
+    assert_eq!(s.padding_top, PaddingValue::Px(76.8));
+    assert_eq!(s.border_top_width, 20.0);
+    assert_eq!(s.height, Size::Percent(50.0));
+
+    let document = parse(html);
+    let mut engine = StyleEngine::with_media(MediaContext {
+        width: 1000.0,
+        height: 500.0,
+        ..MediaContext::default()
+    });
+    engine.add_author_css(
+        "html { font-size: 20px; } #p { font-size: 2em; } #c { font-size: 50%; margin-top: 10%; padding-left: 1vw; }",
+    );
+    let s = computed_for_with_engine(&engine, &document, "c");
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(s.margin_top, MarginValue::Percent(10.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(10.0));
+
+    // Absolute units: 1in = 96px, 1pt = 4/3px, 1pc = 16px, 1cm = 96/2.54px.
+    let s = computed(
+        "<div id=x>x</div>",
+        "#x { width: 1in; height: 12pt; margin-top: 1pc; padding-left: 2.54cm; }",
+        "x",
+    );
+    assert_eq!(s.width, Size::Px(96.0));
+    assert_eq!(s.height, Size::Px(16.0));
+    assert_eq!(s.margin_top, MarginValue::Px(16.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(96.0));
+}
+
+#[test]
+fn css_variables_substitute_inherit_and_fallback() {
+    let s = computed(
+        "<div id=p><span id=c>x</span></div>",
+        ":root { --brand: #123456; --space: 12px; --pad: var(--space); } \
+         #p { --brand: rgb(10, 20, 30); --border: 1px solid var(--brand); } \
+         #c { --local: 4px; color: var(--brand, red); padding-top: var(--pad, 99px); \
+              margin-top: var(--missing, 7px); border: var(--border); \
+              width: var(--local); }",
+        "c",
+    );
+    assert_eq!(s.color, Color::rgb(10, 20, 30));
+    assert_eq!(s.padding_top, PaddingValue::Px(12.0));
+    assert_eq!(s.margin_top, MarginValue::Px(7.0));
+    assert_eq!(s.border_top_width, 1.0);
+    assert_eq!(s.border_top_style, BorderStyle::Solid);
+    assert_eq!(s.border_top_color, Color::rgb(10, 20, 30));
+    assert_eq!(s.width, Size::Px(4.0));
+    assert_eq!(
+        s.custom_properties.get("--pad").map(String::as_str),
+        Some("12px")
+    );
+    assert_eq!(
+        s.custom_properties.get("--brand").map(String::as_str),
+        Some("rgb(10, 20, 30)")
+    );
+
+    // Missing variable without fallback is invalid at computed-value time:
+    // non-inherited property becomes initial, inherited property inherits.
+    let s = computed(
+        "<div id=p><span id=c>x</span></div>",
+        "#p { color: red; width: 80px; margin-top: 5px; } \
+         #c { color: var(--none); width: var(--none); margin-top: var(--none); }",
+        "c",
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.width, Size::Auto);
+    assert_eq!(s.margin_top, MarginValue::Px(0.0));
+
+    // Cycles resolve to invalid, allowing outer fallback.
+    let s = computed(
+        "<div id=p><span id=c>x</span></div>",
+        "#p { --a: var(--b); --b: var(--a); } \
+         #c { color: var(--a, teal); width: var(--missing); height: 12px; }",
+        "c",
+    );
+    assert_eq!(s.color, Color::rgb(0, 128, 128));
+    assert_eq!(s.width, Size::Auto);
+    assert_eq!(s.height, Size::Px(12.0));
+}
+
+#[test]
+fn inline_style_attribute_is_cascaded() {
+    let s = computed(
+        "<div id=x style='color: red; margin: 1px 2px; width: 30px !important'>x</div>",
+        "#x { color: blue !important; width: 99px; margin-left: 9px; }",
+        "x",
+    );
+    // Author !important beats inline normal; inline !important beats author normal.
+    assert_eq!(s.color, Color::rgb(0, 0, 255));
+    assert_eq!(s.width, Size::Px(30.0));
+    // Inline shorthand beats author normal longhand.
+    assert_eq!(s.margin_left, MarginValue::Px(2.0));
+
+    // Malformed inline style is ignored safely.
+    let s = computed(
+        "<div id=x style='color: ; margin: 1px bogus; height: 7px'>x</div>",
+        "#x { color: green; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 128, 0));
+    assert_eq!(s.height, Size::Px(7.0));
+}
+
+#[test]
+fn selector_matching_integration() {
+    let html = "<div id=wrap class=wrap>\
+        <p id=first class='item a' data-x='Hello world' lang=en-US>one</p>\
+        <p id=second class=item>two</p>\
+        <span id=third class=item>three</span>\
+        <ul id=list><li id=li1>a</li><li id=li2>b</li><li id=li3>c</li><li id=li4>d</li></ul>\
+        <div id=empty></div><div id=space> </div>\
+        <a id=link href='https://example.test'>link</a>\
+        <input id=checked type=checkbox checked><input id=disabled disabled>\
+        <button id=enabled>ok</button>\
+        <div id=parent><span id=only>only</span></div>\
+        <span id=clickable>pseudo</span>\
+        </div>";
+    let css = "\
+        .wrap > .item.a { color: red; } \
+        p + p { color: green; } \
+        p ~ span { color: blue; } \
+        p[data-x='hello world' i] { background-color: yellow; } \
+        p[lang|=en] { margin-top: 1px; } \
+        [class~=a] { padding-top: 2px; } \
+        [data-x^='Hello'] { margin-left: 3px; } \
+        [data-x$='world'] { margin-right: 4px; } \
+        [data-x*='lo wo'] { padding-left: 5px; } \
+        p:first-child { width: 11px; } \
+        p:last-of-type { width: 12px; } \
+        li:nth-child(2n+1) { height: 20px; } \
+        li:nth-last-child(2) { width: 21px; } \
+        li:first-of-type { margin-top: 6px; } \
+        li:last-of-type { margin-bottom: 7px; } \
+        #only:only-child { order: 5; } \
+        div:empty { border-top-style: solid; } \
+        #space:empty { border-bottom-style: solid; } \
+        #link:any-link { color: purple; } \
+        #checked:checked { width: 31px; } \
+        #disabled:disabled { width: 32px; } \
+        #enabled:enabled { width: 33px; } \
+        #clickable:hover { width: 99px; } \
+        #clickable:focus { width: 98px; } \
+        #clickable:not(.missing) { width: 34px; } \
+        #clickable:is(.missing, span) { height: 35px; } \
+        #clickable:where(span) { padding-top: 9px; } \
+        #clickable::before { width: 77px; } \
+        :root { height: 500px; }";
+    let document = parse(html);
+    let mut engine = StyleEngine::new();
+    engine.add_author_css(css);
+    let styles = engine.compute_styles(&document).expect("styles");
+    let get = |id: &str| styles.get(by_id(&document, id)).expect("style").clone();
+
+    let first = get("first");
+    assert_eq!(first.color, Color::rgb(255, 0, 0));
+    assert_eq!(first.background_color, Color::rgb(255, 255, 0));
+    assert_eq!(first.margin_top, MarginValue::Px(1.0));
+    assert_eq!(first.margin_left, MarginValue::Px(3.0));
+    assert_eq!(first.margin_right, MarginValue::Px(4.0));
+    assert_eq!(first.padding_top, PaddingValue::Px(2.0));
+    assert_eq!(first.padding_left, PaddingValue::Px(5.0));
+    assert_eq!(first.width, Size::Px(11.0));
+
+    let second = get("second");
+    assert_eq!(second.color, Color::rgb(0, 128, 0));
+    assert_eq!(second.width, Size::Px(12.0));
+
+    let third = get("third");
+    assert_eq!(third.color, Color::rgb(0, 0, 255));
+
+    let li1 = get("li1");
+    assert_eq!(li1.height, Size::Px(20.0));
+    assert_eq!(li1.margin_top, MarginValue::Px(6.0));
+    let li2 = get("li2");
+    assert_eq!(li2.height, Size::Auto);
+    let li3 = get("li3");
+    assert_eq!(li3.height, Size::Px(20.0));
+    assert_eq!(li3.width, Size::Px(21.0));
+    let li4 = get("li4");
+    assert_eq!(li4.height, Size::Auto);
+    assert_eq!(li4.margin_bottom, MarginValue::Px(7.0));
+
+    assert_eq!(get("only").order, 5);
+    assert_eq!(get("empty").border_top_style, BorderStyle::Solid);
+    // Whitespace text content prevents :empty.
+    assert_eq!(get("space").border_top_style, BorderStyle::None);
+    assert_eq!(get("link").color, Color::rgb(128, 0, 128));
+    assert_eq!(get("checked").width, Size::Px(31.0));
+    assert_eq!(get("disabled").width, Size::Px(32.0));
+    assert_eq!(get("enabled").width, Size::Px(33.0));
+
+    let clickable = get("clickable");
+    // Dynamic pseudo-classes do not match static computed style.
+    assert_eq!(clickable.width, Size::Px(34.0));
+    assert_eq!(clickable.height, Size::Px(35.0));
+    // :where contributes zero specificity, so the earlier padding rule from
+    // `.item`? Here there is no competing rule; the value still applies.
+    assert_eq!(clickable.padding_top, PaddingValue::Px(9.0));
+    let document_element = document.document_element().expect("html element");
+    assert_eq!(
+        styles.get(document_element).expect("html style").height,
+        Size::Px(500.0)
+    );
+}
+
+#[test]
+fn where_and_not_specificity_follow_selector_rules() {
+    let html = "<div id=x class=a>x</div>";
+    // :where() is zero specificity, so a type selector later/earlier with
+    // higher specificity wins over it even if :where appears later.
+    let s = computed(html, "div { color: red; } :where(#x) { color: blue; }", "x");
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    let s = computed(
+        html,
+        "#x:where(.missing) { color: red; } .a { color: blue; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 0, 255));
+    // :is() takes the highest specificity of its arguments.
+    let s = computed(
+        html,
+        ":is(#nope, .a) { color: red; } #x { color: blue; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(0, 0, 255));
+    // :not() counts its argument specificity.
+    let s = computed(
+        html,
+        "#x:not(.missing) { color: red; } .a { color: blue; }",
+        "x",
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+}
+
+#[test]
+fn media_queries_filter_rules() {
+    let html = "<div id=x>x</div>";
+    let css = "\
+        #x { color: red; } \
+        @media (min-width: 600px) { #x { color: green; } } \
+        @media (max-width: 500px) { #x { height: 10px; } } \
+        @media screen and (orientation: portrait) { #x { width: 20px; } } \
+        @media print { #x { margin-top: 5px; } } \
+        @media (prefers-color-scheme: dark) { #x { background-color: black; } } \
+        @media (width >= 800px) { #x { padding-top: 3px; } } \
+        @media (height < 700px) { #x { padding-left: 4px; } }";
+
+    let s = computed_with_media(
+        html,
+        css,
+        "x",
+        MediaContext {
+            width: 800.0,
+            height: 768.0,
+            ..MediaContext::default()
+        },
+    );
+    assert_eq!(s.color, Color::rgb(0, 128, 0));
+    assert_eq!(s.height, Size::Auto);
+    assert_eq!(s.width, Size::Auto);
+    assert_eq!(s.margin_top, MarginValue::Px(0.0));
+    assert_eq!(s.background_color, Color::TRANSPARENT);
+    assert_eq!(s.padding_top, PaddingValue::Px(3.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(0.0));
+
+    let s = computed_with_media(
+        html,
+        css,
+        "x",
+        MediaContext {
+            width: 500.0,
+            height: 600.0,
+            media_type: MediaType::Print,
+            color_scheme: ColorScheme::Dark,
+        },
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.height, Size::Px(10.0));
+    assert_eq!(s.width, Size::Auto);
+    assert_eq!(s.margin_top, MarginValue::Px(5.0));
+    assert_eq!(s.background_color, Color::BLACK);
+    assert_eq!(s.padding_top, PaddingValue::Px(0.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(4.0));
+
+    // Portrait screen viewport applies orientation but not print rules.
+    let s = computed_with_media(
+        html,
+        css,
+        "x",
+        MediaContext {
+            width: 500.0,
+            height: 600.0,
+            media_type: MediaType::Screen,
+            color_scheme: ColorScheme::Dark,
+        },
+    );
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.height, Size::Px(10.0));
+    assert_eq!(s.width, Size::Px(20.0));
+    assert_eq!(s.margin_top, MarginValue::Px(0.0));
+    assert_eq!(s.background_color, Color::BLACK);
+    assert_eq!(s.padding_top, PaddingValue::Px(0.0));
+    assert_eq!(s.padding_left, PaddingValue::Px(4.0));
+}
+
+#[test]
+fn engine_api_reports_errors_and_manages_stylesheets_and_media() {
+    let document = parse("<div id=x>x</div>");
+    let engine = StyleEngine::new();
+    let root = document.root();
+    let error = engine
+        .compute_style(&document, root)
+        .expect_err("root not element");
+    assert!(matches!(error, aegis_style::StyleError::NotElement(_)));
+    let text = document
+        .node(by_id(&document, "x"))
+        .expect("node")
+        .children()[0];
+    assert!(matches!(
+        engine.compute_style(&document, text),
+        Err(aegis_style::StyleError::NotElement(_))
+    ));
+
+    let mut engine = StyleEngine::new();
+    engine.add_author_css("#x { color: red; }");
+    let styled = engine.compute_styles(&document).expect("styles");
+    assert_eq!(styled.len(), 4); // html, head, body, div
+    assert!(styled.get(root).is_none());
+    let _ = engine.media();
+    engine.set_media(MediaContext {
+        width: 320.0,
+        ..MediaContext::default()
+    });
+    engine.clear_author_stylesheets();
+    let cleared = engine.compute_styles(&document).expect("styles");
+    assert_eq!(
+        cleared.get(by_id(&document, "x")).expect("x").color,
+        Color::BLACK
+    );
+}
+
+#[test]
+fn malformed_css_and_html_fuzz_smoke_is_deterministic_and_panic_free() {
+    let css_alphabet = b"abc0123#.-:;,{}[]()@!%'\"\\/* \n\t<>+-=~|$^";
+    let html_alphabet = b"<>/=\"' abc0123#.-:;\n";
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..400 {
+        let css_len = (next() as usize) % 120;
+        let mut css = String::with_capacity(css_len);
+        for _ in 0..css_len {
+            css.push(css_alphabet[(next() as usize) % css_alphabet.len()] as char);
+        }
+        let html_len = (next() as usize) % 80;
+        let mut html = String::from("<div id='x' style='");
+        for _ in 0..html_len {
+            html.push(html_alphabet[(next() as usize) % html_alphabet.len()] as char);
+        }
+        html.push_str("'>");
+        html.push_str(&format!("<span id='y' class='{}'>", css_len % 5));
+        html.push_str("</span></div>");
+        let Ok(document) = parse_document(&html) else {
+            continue;
+        };
+        document.check_invariants().expect("invariants");
+        let mut engine = StyleEngine::new();
+        engine.add_author_css(&css);
+        engine.add_user_css(&css);
+        let Ok(styles) = engine.compute_styles(&document) else {
+            continue;
+        };
+        for (_, style) in styles.iter() {
+            assert!(style.font_size.is_finite());
+            let _ = (
+                style.display,
+                style.padding_top,
+                style.grid_template_columns.clone(),
+            );
+        }
+    }
+}

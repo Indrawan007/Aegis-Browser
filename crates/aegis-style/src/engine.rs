@@ -1,0 +1,1261 @@
+//! Style engine: stylesheet matching, cascade, inheritance, CSS variables, and
+//! computed style resolution.
+
+use std::collections::{BTreeMap, HashMap};
+
+use aegis_css::parser::trim_whitespace;
+use aegis_css::{
+    BlockKind, Color, ComponentValue, Declaration, LengthContext, LengthPercentage, MediaContext,
+    Rule, Specificity, Stylesheet, Token, parse_component_values, parse_declarations,
+};
+use aegis_dom::{Document, NodeId};
+
+use crate::StyleError;
+use crate::computed::{
+    ComputedStyle, FlexBasis, GridTemplate, LineHeight, MarginValue, PaddingValue, Size, TrackSize,
+};
+use crate::matching::matches_selector;
+use crate::parse::{
+    ALL_LONGHANDS, CssWideKeyword, FontSizeKeyword, Longhand, SpecifiedBorderWidth, SpecifiedColor,
+    SpecifiedFlexBasis, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGridTemplate,
+    SpecifiedLineHeight, SpecifiedMargin, SpecifiedSize, SpecifiedTrackSize, SpecifiedValue,
+    parse_declaration_value, shorthand_longhands_for,
+};
+
+const MAX_VAR_DEPTH: usize = 32;
+
+const USER_AGENT_CSS: &str = r#"
+html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, dl, dt, dd, li, section,
+article, header, footer, nav, main, aside, figure, figcaption, blockquote, pre,
+form, fieldset, address, hr {
+    display: block;
+}
+head, style, script, meta, link, title, base, template { display: none; }
+li { display: list-item; }
+table { display: table; }
+thead { display: table-header-group; }
+tbody { display: table-row-group; }
+tfoot { display: table-footer-group; }
+tr { display: table-row; }
+td, th { display: table-cell; }
+caption { display: table-caption; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+body { margin: 8px; }
+strong, b { font-weight: bold; }
+em, i, cite, dfn { font-style: italic; }
+h1 { font-size: 2em; font-weight: bold; }
+h2 { font-size: 1.5em; font-weight: bold; }
+h3 { font-size: 1.17em; font-weight: bold; }
+h4 { font-weight: bold; }
+h5 { font-size: 0.83em; font-weight: bold; }
+h6 { font-size: 0.67em; font-weight: bold; }
+pre, code, kbd, samp { font-family: monospace; }
+small { font-size: smaller; }
+big { font-size: larger; }
+a:any-link { color: #0000ee; }
+"#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    UserAgent,
+    User,
+    Author,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Priority {
+    rank: u8,
+    specificity: Specificity,
+    order: u32,
+}
+
+#[derive(Clone, Debug)]
+struct MatchedDeclaration {
+    priority: Priority,
+    declaration: Declaration,
+}
+
+fn cascade_rank(origin: Origin, important: bool, inline: bool) -> u8 {
+    match (origin, important, inline) {
+        (Origin::UserAgent, false, _) => 0,
+        (Origin::User, false, _) => 1,
+        (Origin::Author, false, false) => 2,
+        (Origin::Author, false, true) => 3,
+        (Origin::Author, true, false) => 4,
+        (Origin::Author, true, true) => 5,
+        (Origin::User, true, _) => 6,
+        (Origin::UserAgent, true, _) => 7,
+    }
+}
+
+/// Computed styles for every element in a document.
+#[derive(Clone, Debug, Default)]
+pub struct StyledDocument {
+    styles: HashMap<NodeId, ComputedStyle>,
+}
+
+impl StyledDocument {
+    #[must_use]
+    pub fn get(&self, node: NodeId) -> Option<&ComputedStyle> {
+        self.styles.get(&node)
+    }
+
+    #[must_use]
+    pub fn contains(&self, node: NodeId) -> bool {
+        self.styles.contains_key(&node)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.styles.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, &ComputedStyle)> {
+        self.styles.iter().map(|(&node, style)| (node, style))
+    }
+}
+
+/// Style engine holding the UA, user, and author stylesheets plus media state.
+#[derive(Clone, Debug)]
+pub struct StyleEngine {
+    user_agent: Stylesheet,
+    user_sheets: Vec<Stylesheet>,
+    author_sheets: Vec<Stylesheet>,
+    media: MediaContext,
+}
+
+impl Default for StyleEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StyleEngine {
+    /// Create an engine with the built-in minimal user-agent stylesheet and
+    /// default media context (1024x768 screen, light color scheme).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            user_agent: Stylesheet::parse(USER_AGENT_CSS),
+            user_sheets: Vec::new(),
+            author_sheets: Vec::new(),
+            media: MediaContext::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_media(media: MediaContext) -> Self {
+        let mut engine = Self::new();
+        engine.media = media;
+        engine
+    }
+
+    #[must_use]
+    pub fn media(&self) -> &MediaContext {
+        &self.media
+    }
+
+    pub fn set_media(&mut self, media: MediaContext) {
+        self.media = media;
+    }
+
+    #[must_use]
+    pub fn user_agent_stylesheet(&self) -> &Stylesheet {
+        &self.user_agent
+    }
+
+    pub fn add_user_stylesheet(&mut self, stylesheet: Stylesheet) {
+        self.user_sheets.push(stylesheet);
+    }
+
+    pub fn add_author_stylesheet(&mut self, stylesheet: Stylesheet) {
+        self.author_sheets.push(stylesheet);
+    }
+
+    pub fn add_user_css(&mut self, css: &str) {
+        self.user_sheets.push(Stylesheet::parse(css));
+    }
+
+    pub fn add_author_css(&mut self, css: &str) {
+        self.author_sheets.push(Stylesheet::parse(css));
+    }
+
+    pub fn clear_author_stylesheets(&mut self) {
+        self.author_sheets.clear();
+    }
+
+    /// Compute the style of a single element, resolving ancestors as needed.
+    pub fn compute_style(
+        &self,
+        document: &Document,
+        element: NodeId,
+    ) -> Result<ComputedStyle, StyleError> {
+        let node = document.node(element)?;
+        if !node.is_element() {
+            return Err(StyleError::NotElement(element));
+        }
+        // Walk ancestors from the topmost element down to `element`.
+        let mut chain = Vec::new();
+        let mut current = Some(element);
+        while let Some(id) = current {
+            chain.push(id);
+            let node = document.node(id)?;
+            current = node
+                .parent()
+                .filter(|&parent| document.node(parent).is_ok_and(|node| node.is_element()));
+        }
+        chain.reverse();
+        let mut parent_style: Option<ComputedStyle> = None;
+        let mut root_font: Option<f32> = None;
+        for id in chain {
+            let (style, root) =
+                self.compute_element_style(document, id, parent_style.as_ref(), root_font)?;
+            root_font = Some(root);
+            parent_style = Some(style);
+        }
+        parent_style.ok_or(StyleError::NotElement(element))
+    }
+
+    /// Compute styles for all elements connected to the document root.
+    pub fn compute_styles(&self, document: &Document) -> Result<StyledDocument, StyleError> {
+        let mut styled = StyledDocument::default();
+        let root = document.root();
+        let children: Vec<NodeId> = document.node(root)?.children().to_vec();
+        for child in children {
+            if document.node(child)?.is_element() {
+                self.compute_subtree(document, child, None, None, &mut styled)?;
+            }
+        }
+        Ok(styled)
+    }
+
+    fn compute_subtree(
+        &self,
+        document: &Document,
+        element: NodeId,
+        parent_style: Option<&ComputedStyle>,
+        root_font: Option<f32>,
+        styled: &mut StyledDocument,
+    ) -> Result<(), StyleError> {
+        let (style, root) =
+            self.compute_element_style(document, element, parent_style, root_font)?;
+        let children: Vec<NodeId> = document.node(element)?.children().to_vec();
+        let child_parent = style.clone();
+        styled.styles.insert(element, style);
+        for child in children {
+            if document.node(child)?.is_element() {
+                self.compute_subtree(document, child, Some(&child_parent), Some(root), styled)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_declarations(
+        &self,
+        document: &Document,
+        element: NodeId,
+    ) -> Result<Vec<MatchedDeclaration>, StyleError> {
+        let mut matched = Vec::new();
+        let mut order = 0_u32;
+        self.collect_from_stylesheet(
+            document,
+            element,
+            &self.user_agent,
+            Origin::UserAgent,
+            &mut order,
+            &mut matched,
+        )?;
+        for sheet in &self.user_sheets {
+            self.collect_from_stylesheet(
+                document,
+                element,
+                sheet,
+                Origin::User,
+                &mut order,
+                &mut matched,
+            )?;
+        }
+        for sheet in &self.author_sheets {
+            self.collect_from_stylesheet(
+                document,
+                element,
+                sheet,
+                Origin::Author,
+                &mut order,
+                &mut matched,
+            )?;
+        }
+        if let Some(inline) = document.attribute(element, "style")? {
+            for declaration in parse_declarations(inline) {
+                let priority = Priority {
+                    rank: cascade_rank(Origin::Author, declaration.important, true),
+                    specificity: Specificity::default(),
+                    order,
+                };
+                order = order.wrapping_add(1);
+                matched.push(MatchedDeclaration {
+                    priority,
+                    declaration,
+                });
+            }
+        }
+        matched.sort_by_key(|item| item.priority);
+        Ok(matched)
+    }
+
+    fn collect_from_stylesheet(
+        &self,
+        document: &Document,
+        element: NodeId,
+        stylesheet: &Stylesheet,
+        origin: Origin,
+        order: &mut u32,
+        matched: &mut Vec<MatchedDeclaration>,
+    ) -> Result<(), StyleError> {
+        for rule in &stylesheet.rules {
+            self.collect_rule(document, element, rule, origin, order, matched)?;
+        }
+        Ok(())
+    }
+
+    fn collect_rule(
+        &self,
+        document: &Document,
+        element: NodeId,
+        rule: &Rule,
+        origin: Origin,
+        order: &mut u32,
+        matched: &mut Vec<MatchedDeclaration>,
+    ) -> Result<(), StyleError> {
+        match rule {
+            Rule::Style(style) => {
+                let mut best_specificity: Option<Specificity> = None;
+                for selector in &style.selectors.0 {
+                    if selector.has_pseudo_element() {
+                        continue;
+                    }
+                    if matches_selector(document, element, selector)? {
+                        best_specificity = Some(match best_specificity {
+                            Some(current) => current.max(selector.specificity),
+                            None => selector.specificity,
+                        });
+                    }
+                }
+                let Some(specificity) = best_specificity else {
+                    return Ok(());
+                };
+                for declaration in &style.declarations {
+                    let priority = Priority {
+                        rank: cascade_rank(origin, declaration.important, false),
+                        specificity,
+                        order: *order,
+                    };
+                    *order = order.wrapping_add(1);
+                    matched.push(MatchedDeclaration {
+                        priority,
+                        declaration: declaration.clone(),
+                    });
+                }
+            }
+            Rule::Media(media) => {
+                if media.query.matches(&self.media) {
+                    for rule in &media.rules {
+                        self.collect_rule(document, element, rule, origin, order, matched)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compute_element_style(
+        &self,
+        document: &Document,
+        element: NodeId,
+        parent: Option<&ComputedStyle>,
+        parent_root_font: Option<f32>,
+    ) -> Result<(ComputedStyle, f32), StyleError> {
+        let matched = self.collect_declarations(document, element)?;
+
+        // Cascade custom properties first, then resolve var() references.
+        let mut custom_winners: BTreeMap<String, Vec<ComponentValue>> = BTreeMap::new();
+        for item in &matched {
+            if item.declaration.name.starts_with("--") {
+                custom_winners.insert(
+                    item.declaration.name.clone(),
+                    item.declaration.value.clone(),
+                );
+            }
+        }
+        let custom_properties = resolve_custom_properties(parent, &custom_winners);
+
+        // Cascade standard longhands in ascending priority order.
+        let mut winners: HashMap<Longhand, SpecifiedValue> = HashMap::new();
+        for item in &matched {
+            let name = &item.declaration.name;
+            if name.starts_with("--") {
+                continue;
+            }
+            let contains_var = contains_var_function(&item.declaration.value);
+            let values = substitute_vars(
+                &item.declaration.value,
+                &custom_properties,
+                &mut Vec::new(),
+                0,
+            );
+            let Some(values) = values else {
+                apply_unset(name, &mut winners);
+                continue;
+            };
+            match parse_declaration_value(name, &values) {
+                Some(entries) => {
+                    for (longhand, value) in entries {
+                        winners.insert(longhand, value);
+                    }
+                }
+                None => {
+                    if contains_var {
+                        apply_unset(name, &mut winners);
+                    }
+                }
+            }
+        }
+
+        let mut style = ComputedStyle::initial();
+        if let Some(parent) = parent {
+            for &longhand in ALL_LONGHANDS {
+                if longhand.is_inherited() {
+                    copy_field(&mut style, parent, longhand);
+                }
+            }
+        }
+        let parent_font_size = parent.map_or(16.0, |style| style.font_size);
+        let root_font_basis = parent_root_font.unwrap_or(16.0);
+        style.font_size = resolve_font_size(
+            winners.get(&Longhand::FontSize),
+            parent,
+            parent_font_size,
+            root_font_basis,
+            &self.media,
+        );
+        let root_font_size = if parent.is_none() {
+            style.font_size
+        } else {
+            parent_root_font.unwrap_or(16.0)
+        };
+        let length_context = LengthContext {
+            font_size: style.font_size,
+            root_font_size,
+            viewport_width: self.media.width,
+            viewport_height: self.media.height,
+        };
+
+        for &longhand in ALL_LONGHANDS {
+            if longhand == Longhand::FontSize {
+                continue;
+            }
+            apply_longhand(
+                &mut style,
+                longhand,
+                winners.get(&longhand),
+                parent,
+                &length_context,
+            );
+        }
+        normalize_border_widths(&mut style);
+        default_border_colors(&mut style, &winners);
+        style.custom_properties = custom_properties;
+
+        Ok((style, root_font_size))
+    }
+}
+
+fn apply_unset(name: &str, winners: &mut HashMap<Longhand, SpecifiedValue>) {
+    if let Some(longhand) = Longhand::from_name(name) {
+        winners.insert(longhand, SpecifiedValue::CssWide(CssWideKeyword::Unset));
+    } else if let Some(longhands) = shorthand_longhands_for(name) {
+        for &longhand in longhands {
+            winners.insert(longhand, SpecifiedValue::CssWide(CssWideKeyword::Unset));
+        }
+    }
+}
+
+fn contains_var_function(values: &[ComponentValue]) -> bool {
+    values.iter().any(|value| match value {
+        ComponentValue::Function { name, arguments } => {
+            name.eq_ignore_ascii_case("var") || contains_var_function(arguments)
+        }
+        ComponentValue::Block { values, .. } => contains_var_function(values),
+        ComponentValue::Token(_) => false,
+    })
+}
+
+fn parse_var_arguments(
+    arguments: &[ComponentValue],
+) -> Option<(String, Option<&[ComponentValue]>)> {
+    let comma = arguments
+        .iter()
+        .position(|value| matches!(value.as_token(), Some(Token::Comma)));
+    let (name_part, fallback) = match comma {
+        Some(index) => (&arguments[..index], Some(&arguments[index + 1..])),
+        None => (arguments, None),
+    };
+    let name_part = trim_whitespace(name_part);
+    if name_part.len() != 1 {
+        return None;
+    }
+    let name = name_part[0].as_ident()?;
+    if !name.starts_with("--") {
+        return None;
+    }
+    Some((name.to_owned(), fallback))
+}
+
+fn substitute_vars(
+    values: &[ComponentValue],
+    custom: &BTreeMap<String, String>,
+    stack: &mut Vec<String>,
+    depth: usize,
+) -> Option<Vec<ComponentValue>> {
+    if depth > MAX_VAR_DEPTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        match value {
+            ComponentValue::Function { name, arguments } if name.eq_ignore_ascii_case("var") => {
+                let (var_name, fallback) = parse_var_arguments(arguments)?;
+                if depth >= MAX_VAR_DEPTH {
+                    return None;
+                }
+                if stack.iter().any(|entry| entry == &var_name) {
+                    let fallback = fallback?;
+                    out.extend(substitute_vars(fallback, custom, stack, depth + 1)?);
+                } else if let Some(resolved) = custom.get(&var_name) {
+                    let parsed = parse_component_values(resolved);
+                    stack.push(var_name);
+                    let substituted = substitute_vars(&parsed, custom, stack, depth + 1)?;
+                    stack.pop();
+                    out.extend(substituted);
+                } else {
+                    let fallback = fallback?;
+                    let substituted = substitute_vars(fallback, custom, stack, depth + 1)?;
+                    out.extend(substituted);
+                }
+            }
+            ComponentValue::Function { name, arguments } => {
+                let substituted = substitute_vars(arguments, custom, stack, depth + 1)?;
+                out.push(ComponentValue::Function {
+                    name: name.clone(),
+                    arguments: substituted,
+                });
+            }
+            ComponentValue::Block { kind, values } => {
+                let substituted = substitute_vars(values, custom, stack, depth + 1)?;
+                out.push(ComponentValue::Block {
+                    kind: *kind,
+                    values: substituted,
+                });
+            }
+            ComponentValue::Token(token) => out.push(ComponentValue::Token(token.clone())),
+        }
+    }
+    Some(out)
+}
+
+fn resolve_custom_properties(
+    parent: Option<&ComputedStyle>,
+    winners: &BTreeMap<String, Vec<ComponentValue>>,
+) -> BTreeMap<String, String> {
+    let mut raw: BTreeMap<String, Vec<ComponentValue>> = BTreeMap::new();
+    if let Some(parent) = parent {
+        for (name, text) in &parent.custom_properties {
+            raw.insert(name.clone(), parse_component_values(text));
+        }
+    }
+    for (name, values) in winners {
+        if let Some(keyword) = CssWideKeyword::parse(values) {
+            match keyword {
+                CssWideKeyword::Initial => {
+                    raw.remove(name);
+                }
+                CssWideKeyword::Inherit | CssWideKeyword::Unset | CssWideKeyword::Revert => {
+                    if let Some(parent) = parent {
+                        if let Some(text) = parent.custom_properties.get(name) {
+                            raw.insert(name.clone(), parse_component_values(text));
+                        } else {
+                            raw.remove(name);
+                        }
+                    } else {
+                        raw.remove(name);
+                    }
+                }
+            }
+        } else {
+            raw.insert(name.clone(), values.clone());
+        }
+    }
+
+    let mut cache: BTreeMap<String, String> = BTreeMap::new();
+    let keys: Vec<String> = raw.keys().cloned().collect();
+    for key in keys {
+        let mut stack = Vec::new();
+        let _ = resolve_custom_key(&key, &raw, &mut cache, &mut stack, 0);
+    }
+    let mut resolved = BTreeMap::new();
+    for (name, text) in cache {
+        if raw.contains_key(&name) {
+            resolved.insert(name, text);
+        }
+    }
+    resolved
+}
+
+fn resolve_custom_key(
+    name: &str,
+    raw: &BTreeMap<String, Vec<ComponentValue>>,
+    cache: &mut BTreeMap<String, String>,
+    stack: &mut Vec<String>,
+    depth: usize,
+) -> Option<String> {
+    if let Some(value) = cache.get(name) {
+        return Some(value.clone());
+    }
+    if depth > MAX_VAR_DEPTH || stack.iter().any(|entry| entry == name) {
+        return None;
+    }
+    let values = raw.get(name)?;
+    stack.push(name.to_owned());
+    let substituted = substitute_vars_raw(values, raw, cache, stack, depth + 1)?;
+    stack.pop();
+    let text = stringify_component_values(&substituted);
+    cache.insert(name.to_owned(), text.clone());
+    Some(text)
+}
+
+fn substitute_vars_raw(
+    values: &[ComponentValue],
+    raw: &BTreeMap<String, Vec<ComponentValue>>,
+    cache: &mut BTreeMap<String, String>,
+    stack: &mut Vec<String>,
+    depth: usize,
+) -> Option<Vec<ComponentValue>> {
+    if depth > MAX_VAR_DEPTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        match value {
+            ComponentValue::Function { name, arguments } if name.eq_ignore_ascii_case("var") => {
+                let (var_name, fallback) = parse_var_arguments(arguments)?;
+                if depth >= MAX_VAR_DEPTH {
+                    return None;
+                }
+                if stack.iter().any(|entry| entry == &var_name) {
+                    let fallback = fallback?;
+                    out.extend(substitute_vars_raw(fallback, raw, cache, stack, depth + 1)?);
+                } else if raw.contains_key(&var_name) {
+                    let resolved = resolve_custom_key(&var_name, raw, cache, stack, depth + 1)?;
+                    out.extend(parse_component_values(&resolved));
+                } else {
+                    let fallback = fallback?;
+                    out.extend(substitute_vars_raw(fallback, raw, cache, stack, depth + 1)?);
+                }
+            }
+            ComponentValue::Function { name, arguments } => {
+                let substituted = substitute_vars_raw(arguments, raw, cache, stack, depth + 1)?;
+                out.push(ComponentValue::Function {
+                    name: name.clone(),
+                    arguments: substituted,
+                });
+            }
+            ComponentValue::Block { kind, values } => {
+                let substituted = substitute_vars_raw(values, raw, cache, stack, depth + 1)?;
+                out.push(ComponentValue::Block {
+                    kind: *kind,
+                    values: substituted,
+                });
+            }
+            ComponentValue::Token(token) => out.push(ComponentValue::Token(token.clone())),
+        }
+    }
+    Some(out)
+}
+
+fn format_number(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.0}")
+    } else {
+        let mut text = format!("{value}");
+        if text.contains('e') || text.contains('E') {
+            text = format!("{value:.6}");
+            while text.ends_with('0') {
+                text.pop();
+            }
+            if text.ends_with('.') {
+                text.pop();
+            }
+        }
+        text
+    }
+}
+
+fn escape_string(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\a "),
+            '\r' | '\u{000C}' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn stringify_component_values(values: &[ComponentValue]) -> String {
+    let mut out = String::new();
+    for value in values {
+        match value {
+            ComponentValue::Function { name, arguments } => {
+                out.push_str(name);
+                out.push('(');
+                out.push_str(&stringify_component_values(arguments));
+                out.push(')');
+            }
+            ComponentValue::Block { kind, values } => {
+                let (open, close) = match kind {
+                    BlockKind::Square => ('[', ']'),
+                    BlockKind::Paren => ('(', ')'),
+                    BlockKind::Brace => ('{', '}'),
+                };
+                out.push(open);
+                out.push_str(&stringify_component_values(values));
+                out.push(close);
+            }
+            ComponentValue::Token(token) => match token {
+                Token::Ident(value) => out.push_str(value),
+                Token::Function(name) => {
+                    out.push_str(name);
+                    out.push('(');
+                }
+                Token::AtKeyword(name) => {
+                    out.push('@');
+                    out.push_str(name);
+                }
+                Token::Hash { value, .. } => {
+                    out.push('#');
+                    out.push_str(value);
+                }
+                Token::String(value) => {
+                    out.push('"');
+                    out.push_str(&escape_string(value));
+                    out.push('"');
+                }
+                Token::BadString => out.push_str("\"\""),
+                Token::Url(value) => {
+                    out.push_str("url(\"");
+                    out.push_str(&escape_string(value));
+                    out.push_str("\")");
+                }
+                Token::BadUrl => out.push_str("url()"),
+                Token::Delim(ch) => out.push(*ch),
+                Token::Number { value, .. } => out.push_str(&format_number(*value)),
+                Token::Percentage(value) => {
+                    out.push_str(&format_number(*value));
+                    out.push('%');
+                }
+                Token::Dimension { value, unit, .. } => {
+                    out.push_str(&format_number(*value));
+                    out.push_str(unit);
+                }
+                Token::Whitespace => out.push(' '),
+                Token::Colon => out.push(':'),
+                Token::Semicolon => out.push(';'),
+                Token::Comma => out.push(','),
+                Token::LeftBracket => out.push('['),
+                Token::RightBracket => out.push(']'),
+                Token::LeftParen => out.push('('),
+                Token::RightParen => out.push(')'),
+                Token::LeftBrace => out.push('{'),
+                Token::RightBrace => out.push('}'),
+                Token::Cdo => out.push_str("<!--"),
+                Token::Cdc => out.push_str("-->"),
+            },
+        }
+    }
+    out
+}
+
+fn resolve_font_size(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    parent_font_size: f32,
+    root_font_size: f32,
+    media: &MediaContext,
+) -> f32 {
+    let initial = 16.0;
+    let inherited = parent.map_or(initial, |style| style.font_size);
+    match specified {
+        None => inherited,
+        Some(SpecifiedValue::CssWide(keyword)) => match keyword {
+            CssWideKeyword::Initial => initial,
+            CssWideKeyword::Inherit | CssWideKeyword::Unset | CssWideKeyword::Revert => {
+                if parent.is_some() { inherited } else { initial }
+            }
+        },
+        Some(SpecifiedValue::FontSize(size)) => {
+            let resolved = match size {
+                SpecifiedFontSize::Keyword(keyword) => match keyword {
+                    FontSizeKeyword::XxSmall => 9.0,
+                    FontSizeKeyword::XSmall => 10.0,
+                    FontSizeKeyword::Small => 13.0,
+                    FontSizeKeyword::Medium => 16.0,
+                    FontSizeKeyword::Large => 18.0,
+                    FontSizeKeyword::XLarge => 24.0,
+                    FontSizeKeyword::XxLarge => 32.0,
+                },
+                SpecifiedFontSize::Smaller => parent_font_size / 1.2,
+                SpecifiedFontSize::Larger => parent_font_size * 1.2,
+                SpecifiedFontSize::Length(LengthPercentage::Percent(percent)) => {
+                    parent_font_size * percent / 100.0
+                }
+                SpecifiedFontSize::Length(LengthPercentage::Length(length)) => length
+                    .to_px(&LengthContext {
+                        font_size: parent_font_size,
+                        root_font_size,
+                        viewport_width: media.width,
+                        viewport_height: media.height,
+                    })
+                    .unwrap_or(parent_font_size),
+            };
+            if resolved.is_finite() && resolved >= 0.0 {
+                resolved
+            } else {
+                inherited
+            }
+        }
+        Some(_) => inherited,
+    }
+}
+
+fn apply_longhand(
+    style: &mut ComputedStyle,
+    longhand: Longhand,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    context: &LengthContext,
+) {
+    let Some(specified) = specified else {
+        return;
+    };
+    if let SpecifiedValue::CssWide(keyword) = specified {
+        match keyword {
+            CssWideKeyword::Initial => {
+                let initial = ComputedStyle::initial();
+                copy_field(style, &initial, longhand);
+                if is_border_color(longhand) {
+                    set_border_color(style, longhand, style.color);
+                }
+            }
+            CssWideKeyword::Inherit => {
+                if let Some(parent) = parent {
+                    copy_field(style, parent, longhand);
+                } else {
+                    let initial = ComputedStyle::initial();
+                    copy_field(style, &initial, longhand);
+                    if is_border_color(longhand) {
+                        set_border_color(style, longhand, style.color);
+                    }
+                }
+            }
+            CssWideKeyword::Unset | CssWideKeyword::Revert => {
+                if longhand.is_inherited() {
+                    if let Some(parent) = parent {
+                        copy_field(style, parent, longhand);
+                    } else {
+                        let initial = ComputedStyle::initial();
+                        copy_field(style, &initial, longhand);
+                    }
+                } else {
+                    let initial = ComputedStyle::initial();
+                    copy_field(style, &initial, longhand);
+                    if is_border_color(longhand) {
+                        set_border_color(style, longhand, style.color);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    match (longhand, specified) {
+        (Longhand::Color, SpecifiedValue::Color(spec)) => {
+            let current = parent.map_or(Color::BLACK, |style| style.color);
+            style.color = match spec {
+                SpecifiedColor::Color(color) => *color,
+                SpecifiedColor::CurrentColor => current,
+            };
+        }
+        (Longhand::BackgroundColor, SpecifiedValue::Color(spec)) => {
+            style.background_color = resolve_color(*spec, style.color);
+        }
+        (Longhand::Display, SpecifiedValue::Display(value)) => style.display = *value,
+        (Longhand::Position, SpecifiedValue::Position(value)) => style.position = *value,
+        (Longhand::Width, SpecifiedValue::Size(value)) => {
+            style.width = resolve_size(*value, context)
+        }
+        (Longhand::Height, SpecifiedValue::Size(value)) => {
+            style.height = resolve_size(*value, context);
+        }
+        (Longhand::MarginTop, SpecifiedValue::Margin(value)) => {
+            style.margin_top = resolve_margin(*value, context);
+        }
+        (Longhand::MarginRight, SpecifiedValue::Margin(value)) => {
+            style.margin_right = resolve_margin(*value, context);
+        }
+        (Longhand::MarginBottom, SpecifiedValue::Margin(value)) => {
+            style.margin_bottom = resolve_margin(*value, context);
+        }
+        (Longhand::MarginLeft, SpecifiedValue::Margin(value)) => {
+            style.margin_left = resolve_margin(*value, context);
+        }
+        (Longhand::PaddingTop, SpecifiedValue::Padding(value)) => {
+            style.padding_top = resolve_padding(*value, context);
+        }
+        (Longhand::PaddingRight, SpecifiedValue::Padding(value)) => {
+            style.padding_right = resolve_padding(*value, context);
+        }
+        (Longhand::PaddingBottom, SpecifiedValue::Padding(value)) => {
+            style.padding_bottom = resolve_padding(*value, context);
+        }
+        (Longhand::PaddingLeft, SpecifiedValue::Padding(value)) => {
+            style.padding_left = resolve_padding(*value, context);
+        }
+        (
+            Longhand::BorderTopWidth
+            | Longhand::BorderRightWidth
+            | Longhand::BorderBottomWidth
+            | Longhand::BorderLeftWidth,
+            SpecifiedValue::BorderWidth(value),
+        ) => {
+            let width = resolve_border_width(*value, context);
+            match longhand {
+                Longhand::BorderTopWidth => style.border_top_width = width,
+                Longhand::BorderRightWidth => style.border_right_width = width,
+                Longhand::BorderBottomWidth => style.border_bottom_width = width,
+                _ => style.border_left_width = width,
+            }
+        }
+        (
+            Longhand::BorderTopStyle
+            | Longhand::BorderRightStyle
+            | Longhand::BorderBottomStyle
+            | Longhand::BorderLeftStyle,
+            SpecifiedValue::BorderStyle(value),
+        ) => match longhand {
+            Longhand::BorderTopStyle => style.border_top_style = *value,
+            Longhand::BorderRightStyle => style.border_right_style = *value,
+            Longhand::BorderBottomStyle => style.border_bottom_style = *value,
+            _ => style.border_left_style = *value,
+        },
+        (
+            Longhand::BorderTopColor
+            | Longhand::BorderRightColor
+            | Longhand::BorderBottomColor
+            | Longhand::BorderLeftColor,
+            SpecifiedValue::Color(value),
+        ) => {
+            let color = resolve_color(*value, style.color);
+            match longhand {
+                Longhand::BorderTopColor => style.border_top_color = color,
+                Longhand::BorderRightColor => style.border_right_color = color,
+                Longhand::BorderBottomColor => style.border_bottom_color = color,
+                _ => style.border_left_color = color,
+            }
+        }
+        (Longhand::FontFamily, SpecifiedValue::FontFamily(value)) => {
+            style.font_family = value.clone();
+        }
+        (Longhand::FontWeight, SpecifiedValue::FontWeight(value)) => {
+            let parent_weight = parent.map_or(400, |style| style.font_weight);
+            style.font_weight = match value {
+                SpecifiedFontWeight::Number(weight) => weight.round().clamp(1.0, 1000.0) as u16,
+                SpecifiedFontWeight::Bolder => bolder_weight(parent_weight),
+                SpecifiedFontWeight::Lighter => lighter_weight(parent_weight),
+            };
+        }
+        (Longhand::FontStyle, SpecifiedValue::FontStyle(value)) => style.font_style = *value,
+        (Longhand::LineHeight, SpecifiedValue::LineHeight(value)) => {
+            style.line_height = match value {
+                SpecifiedLineHeight::Normal => LineHeight::Normal,
+                SpecifiedLineHeight::Number(number) => LineHeight::Number(number.max(0.0)),
+                SpecifiedLineHeight::Length(LengthPercentage::Percent(percent)) => {
+                    LineHeight::Px((style.font_size * percent / 100.0).max(0.0))
+                }
+                SpecifiedLineHeight::Length(LengthPercentage::Length(length)) => {
+                    LineHeight::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
+                }
+            };
+        }
+        (Longhand::TextAlign, SpecifiedValue::TextAlign(value)) => style.text_align = *value,
+        (Longhand::OverflowX, SpecifiedValue::Overflow(value)) => style.overflow_x = *value,
+        (Longhand::OverflowY, SpecifiedValue::Overflow(value)) => style.overflow_y = *value,
+        (Longhand::FlexDirection, SpecifiedValue::FlexDirection(value)) => {
+            style.flex_direction = *value;
+        }
+        (Longhand::FlexWrap, SpecifiedValue::FlexWrap(value)) => style.flex_wrap = *value,
+        (Longhand::FlexGrow, SpecifiedValue::FlexGrow(value)) => style.flex_grow = *value,
+        (Longhand::FlexShrink, SpecifiedValue::FlexShrink(value)) => style.flex_shrink = *value,
+        (Longhand::FlexBasis, SpecifiedValue::FlexBasis(value)) => {
+            style.flex_basis = match value {
+                SpecifiedFlexBasis::Auto => FlexBasis::Auto,
+                SpecifiedFlexBasis::Content => FlexBasis::Content,
+                SpecifiedFlexBasis::Length(LengthPercentage::Percent(percent)) => {
+                    FlexBasis::Percent(percent.max(0.0))
+                }
+                SpecifiedFlexBasis::Length(LengthPercentage::Length(length)) => {
+                    FlexBasis::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
+                }
+            };
+        }
+        (Longhand::JustifyContent, SpecifiedValue::JustifyContent(value)) => {
+            style.justify_content = *value;
+        }
+        (Longhand::AlignItems, SpecifiedValue::AlignItems(value)) => {
+            style.align_items = *value;
+        }
+        (Longhand::AlignSelf, SpecifiedValue::AlignSelf(value)) => style.align_self = *value,
+        (Longhand::Order, SpecifiedValue::Order(value)) => style.order = *value,
+        (
+            Longhand::GridTemplateColumns | Longhand::GridTemplateRows,
+            SpecifiedValue::GridTemplate(value),
+        ) => {
+            let resolved = resolve_grid_template(value, context);
+            if longhand == Longhand::GridTemplateColumns {
+                style.grid_template_columns = resolved;
+            } else {
+                style.grid_template_rows = resolved;
+            }
+        }
+        (Longhand::GridAutoFlow, SpecifiedValue::GridAutoFlow(value)) => {
+            style.grid_auto_flow = *value;
+        }
+        (Longhand::RowGap, SpecifiedValue::Gap(value)) => {
+            style.row_gap = resolve_padding(*value, context);
+        }
+        (Longhand::ColumnGap, SpecifiedValue::Gap(value)) => {
+            style.column_gap = resolve_padding(*value, context);
+        }
+        _ => {}
+    }
+}
+
+fn is_border_color(longhand: Longhand) -> bool {
+    matches!(
+        longhand,
+        Longhand::BorderTopColor
+            | Longhand::BorderRightColor
+            | Longhand::BorderBottomColor
+            | Longhand::BorderLeftColor
+    )
+}
+
+fn set_border_color(style: &mut ComputedStyle, longhand: Longhand, color: Color) {
+    match longhand {
+        Longhand::BorderTopColor => style.border_top_color = color,
+        Longhand::BorderRightColor => style.border_right_color = color,
+        Longhand::BorderBottomColor => style.border_bottom_color = color,
+        Longhand::BorderLeftColor => style.border_left_color = color,
+        _ => {}
+    }
+}
+
+/// Border colors default to `currentColor`; resolve omitted declarations
+/// against the element's computed `color` after the whole cascade is applied.
+fn default_border_colors(style: &mut ComputedStyle, winners: &HashMap<Longhand, SpecifiedValue>) {
+    for longhand in [
+        Longhand::BorderTopColor,
+        Longhand::BorderRightColor,
+        Longhand::BorderBottomColor,
+        Longhand::BorderLeftColor,
+    ] {
+        if !winners.contains_key(&longhand) {
+            set_border_color(style, longhand, style.color);
+        }
+    }
+}
+
+fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
+    match spec {
+        SpecifiedColor::Color(color) => color,
+        SpecifiedColor::CurrentColor => current,
+    }
+}
+
+fn resolve_size(value: SpecifiedSize, context: &LengthContext) -> Size {
+    match value {
+        SpecifiedSize::Auto => Size::Auto,
+        SpecifiedSize::Length(LengthPercentage::Percent(percent)) => {
+            Size::Percent(percent.max(0.0))
+        }
+        SpecifiedSize::Length(LengthPercentage::Length(length)) => {
+            Size::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
+        }
+    }
+}
+
+fn resolve_margin(value: SpecifiedMargin, context: &LengthContext) -> MarginValue {
+    match value {
+        SpecifiedMargin::Auto => MarginValue::Auto,
+        SpecifiedMargin::Length(LengthPercentage::Percent(percent)) => {
+            MarginValue::Percent(percent)
+        }
+        SpecifiedMargin::Length(LengthPercentage::Length(length)) => {
+            MarginValue::Px(length.to_px(context).unwrap_or(0.0))
+        }
+    }
+}
+
+fn resolve_padding(value: LengthPercentage, context: &LengthContext) -> PaddingValue {
+    match value {
+        LengthPercentage::Percent(percent) => PaddingValue::Percent(percent.max(0.0)),
+        LengthPercentage::Length(length) => {
+            PaddingValue::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
+        }
+    }
+}
+
+fn resolve_border_width(value: SpecifiedBorderWidth, context: &LengthContext) -> f32 {
+    match value {
+        SpecifiedBorderWidth::Thin => 1.0,
+        SpecifiedBorderWidth::Medium => 3.0,
+        SpecifiedBorderWidth::Thick => 5.0,
+        SpecifiedBorderWidth::Length(length) => length.to_px(context).unwrap_or(0.0).max(0.0),
+    }
+}
+
+fn resolve_grid_template(value: &SpecifiedGridTemplate, context: &LengthContext) -> GridTemplate {
+    match value {
+        SpecifiedGridTemplate::None => GridTemplate::None,
+        SpecifiedGridTemplate::Tracks(tracks) => GridTemplate::Tracks(
+            tracks
+                .iter()
+                .map(|track| match track {
+                    SpecifiedTrackSize::Length(LengthPercentage::Percent(percent)) => {
+                        TrackSize::Percent(percent.max(0.0))
+                    }
+                    SpecifiedTrackSize::Length(LengthPercentage::Length(length)) => {
+                        TrackSize::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
+                    }
+                    SpecifiedTrackSize::Fr(value) => TrackSize::Fr(value.max(0.0)),
+                    SpecifiedTrackSize::Auto => TrackSize::Auto,
+                    SpecifiedTrackSize::MinContent => TrackSize::MinContent,
+                    SpecifiedTrackSize::MaxContent => TrackSize::MaxContent,
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn bolder_weight(parent: u16) -> u16 {
+    if parent < 350 {
+        400
+    } else if parent < 550 {
+        700
+    } else {
+        900
+    }
+}
+
+fn lighter_weight(parent: u16) -> u16 {
+    if parent < 550 {
+        100
+    } else if parent < 750 {
+        400
+    } else {
+        700
+    }
+}
+
+fn normalize_border_widths(style: &mut ComputedStyle) {
+    if style.border_top_style.suppresses_width() {
+        style.border_top_width = 0.0;
+    }
+    if style.border_right_style.suppresses_width() {
+        style.border_right_width = 0.0;
+    }
+    if style.border_bottom_style.suppresses_width() {
+        style.border_bottom_width = 0.0;
+    }
+    if style.border_left_style.suppresses_width() {
+        style.border_left_width = 0.0;
+    }
+}
+
+fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Longhand) {
+    match longhand {
+        Longhand::Color => target.color = source.color,
+        Longhand::BackgroundColor => target.background_color = source.background_color,
+        Longhand::Display => target.display = source.display,
+        Longhand::Position => target.position = source.position,
+        Longhand::Width => target.width = source.width,
+        Longhand::Height => target.height = source.height,
+        Longhand::MarginTop => target.margin_top = source.margin_top,
+        Longhand::MarginRight => target.margin_right = source.margin_right,
+        Longhand::MarginBottom => target.margin_bottom = source.margin_bottom,
+        Longhand::MarginLeft => target.margin_left = source.margin_left,
+        Longhand::PaddingTop => target.padding_top = source.padding_top,
+        Longhand::PaddingRight => target.padding_right = source.padding_right,
+        Longhand::PaddingBottom => target.padding_bottom = source.padding_bottom,
+        Longhand::PaddingLeft => target.padding_left = source.padding_left,
+        Longhand::BorderTopWidth => target.border_top_width = source.border_top_width,
+        Longhand::BorderRightWidth => target.border_right_width = source.border_right_width,
+        Longhand::BorderBottomWidth => target.border_bottom_width = source.border_bottom_width,
+        Longhand::BorderLeftWidth => target.border_left_width = source.border_left_width,
+        Longhand::BorderTopStyle => target.border_top_style = source.border_top_style,
+        Longhand::BorderRightStyle => target.border_right_style = source.border_right_style,
+        Longhand::BorderBottomStyle => target.border_bottom_style = source.border_bottom_style,
+        Longhand::BorderLeftStyle => target.border_left_style = source.border_left_style,
+        Longhand::BorderTopColor => target.border_top_color = source.border_top_color,
+        Longhand::BorderRightColor => target.border_right_color = source.border_right_color,
+        Longhand::BorderBottomColor => target.border_bottom_color = source.border_bottom_color,
+        Longhand::BorderLeftColor => target.border_left_color = source.border_left_color,
+        Longhand::FontFamily => target.font_family = source.font_family.clone(),
+        Longhand::FontSize => target.font_size = source.font_size,
+        Longhand::FontWeight => target.font_weight = source.font_weight,
+        Longhand::FontStyle => target.font_style = source.font_style,
+        Longhand::LineHeight => target.line_height = source.line_height,
+        Longhand::TextAlign => target.text_align = source.text_align,
+        Longhand::OverflowX => target.overflow_x = source.overflow_x,
+        Longhand::OverflowY => target.overflow_y = source.overflow_y,
+        Longhand::FlexDirection => target.flex_direction = source.flex_direction,
+        Longhand::FlexWrap => target.flex_wrap = source.flex_wrap,
+        Longhand::FlexGrow => target.flex_grow = source.flex_grow,
+        Longhand::FlexShrink => target.flex_shrink = source.flex_shrink,
+        Longhand::FlexBasis => target.flex_basis = source.flex_basis,
+        Longhand::JustifyContent => target.justify_content = source.justify_content,
+        Longhand::AlignItems => target.align_items = source.align_items,
+        Longhand::AlignSelf => target.align_self = source.align_self,
+        Longhand::Order => target.order = source.order,
+        Longhand::GridTemplateColumns => {
+            target.grid_template_columns = source.grid_template_columns.clone();
+        }
+        Longhand::GridTemplateRows => {
+            target.grid_template_rows = source.grid_template_rows.clone();
+        }
+        Longhand::GridAutoFlow => target.grid_auto_flow = source.grid_auto_flow,
+        Longhand::RowGap => target.row_gap = source.row_gap,
+        Longhand::ColumnGap => target.column_gap = source.column_gap,
+    }
+}

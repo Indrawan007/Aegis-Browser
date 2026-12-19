@@ -14,6 +14,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aegis-css"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "aegis-dom"
 version = "0.1.0"
 dependencies = [
@@ -45,6 +52,16 @@ version = "0.1.0"
 dependencies = [
  "aegis-core",
  "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "aegis-style"
+version = "0.1.0"
+dependencies = [
+ "aegis-css",
+ "aegis-dom",
+ "aegis-html",
  "thiserror",
 ]
 

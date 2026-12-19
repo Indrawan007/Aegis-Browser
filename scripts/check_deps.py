@@ -20,6 +20,14 @@ ALLOWED_AEGIS_DEPENDENCIES = {
     "aegis-security": {"aegis-core"},
     "aegis-dom": {"aegis-core"},
     "aegis-html": {"aegis-core", "aegis-dom"},
+    "aegis-css": set(),
+    "aegis-style": {"aegis-css", "aegis-dom"},
+}
+
+# Test-only dependencies (cargo metadata kind == "dev"). They still must be
+# known workspace crates and acyclic, but normal crate boundaries stay strict.
+ALLOWED_AEGIS_DEV_DEPENDENCIES = {
+    "aegis-style": {"aegis-html"},
 }
 
 
@@ -43,15 +51,18 @@ def main() -> int:
         errors.append(f"workspace crate `{name}` is not listed in scripts/check_deps.py")
 
     graph: dict[str, set[str]] = defaultdict(set)
+    dev_graph: dict[str, set[str]] = defaultdict(set)
     for package in sorted(packages, key=lambda item: item["name"]):
         name = package["name"]
         if name not in ALLOWED_AEGIS_DEPENDENCIES:
             continue
         allowed = ALLOWED_AEGIS_DEPENDENCIES[name]
+        allowed_dev = ALLOWED_AEGIS_DEV_DEPENDENCIES.get(name, set())
         for dependency in package.get("dependencies", []):
             dep_name = dependency["name"]
             if not dep_name.startswith("aegis-"):
                 continue
+            is_dev = dependency.get("kind") == "dev"
             if dep_name == name:
                 errors.append(f"crate `{name}` depends on itself")
                 continue
@@ -60,6 +71,14 @@ def main() -> int:
                     f"crate `{name}` depends on unknown Aegis crate `{dep_name}`"
                 )
                 continue
+            if is_dev:
+                dev_graph[name].add(dep_name)
+                if dep_name not in allowed_dev:
+                    errors.append(
+                        f"crate `{name}` is not allowed to dev-depend on `{dep_name}` "
+                        f"(allowed dev Aegis deps: {sorted(allowed_dev) or 'none'})"
+                    )
+                continue
             graph[name].add(dep_name)
             if dep_name not in allowed:
                 errors.append(
@@ -67,14 +86,20 @@ def main() -> int:
                     f"(allowed Aegis deps: {sorted(allowed) or 'none'})"
                 )
 
-    # Cycle detection over workspace Aegis crates.
+    # Cycle detection over workspace Aegis crates, including test-only edges.
+    combined: dict[str, set[str]] = defaultdict(set)
+    for source, targets in graph.items():
+        combined[source].update(targets)
+    for source, targets in dev_graph.items():
+        combined[source].update(targets)
+
     state: dict[str, int] = {}
     stack: list[str] = []
 
     def visit(node: str) -> None:
         state[node] = 1
         stack.append(node)
-        for neighbour in sorted(graph.get(node, ())):
+        for neighbour in sorted(combined.get(node, ())):
             if state.get(neighbour, 0) == 0:
                 visit(neighbour)
             elif state.get(neighbour) == 1:
@@ -97,7 +122,11 @@ def main() -> int:
     print("Dependency policy OK:")
     for name in sorted(workspace_names & set(ALLOWED_AEGIS_DEPENDENCIES)):
         deps = sorted(graph.get(name, ()))
-        print(f"  {name} -> {', '.join(deps) if deps else '(no Aegis deps)'}")
+        dev_deps = sorted(dev_graph.get(name, ()))
+        line = f"  {name} -> {', '.join(deps) if deps else '(no Aegis deps)'}"
+        if dev_deps:
+            line += f" [dev: {', '.join(dev_deps)}]"
+        print(line)
     return 0
 
 

@@ -1,0 +1,31 @@
+#![forbid(unsafe_code)]
+//! Style engine for the Aegis browser engine.
+//!
+//! `aegis-style` matches parsed CSS selectors against the arena DOM, resolves
+//! the cascade across user-agent, user, author, and inline origins, handles
+//! inheritance, CSS custom properties, media queries, and produces typed
+//! [`ComputedStyle`] values for layout and paint.
+
+mod matching;
+mod parse;
+
+pub mod computed;
+pub mod engine;
+
+pub use computed::{
+    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
+    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, MarginValue, Overflow,
+    PaddingValue, Position, Size, TextAlign, TrackSize,
+};
+pub use engine::{StyleEngine, StyledDocument};
+
+use aegis_dom::NodeId;
+
+/// Errors returned by style computation.
+#[derive(Debug, thiserror::Error)]
+pub enum StyleError {
+    #[error("DOM error: {0}")]
+    Dom(#[from] aegis_dom::DomError),
+    #[error("node {0:?} is not an element")]
+    NotElement(NodeId),
+}

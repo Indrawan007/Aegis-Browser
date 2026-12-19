@@ -1,0 +1,219 @@
+# Dukungan CSS dan Style (M2)
+
+Status: **Phase 2 (M2) — CSS parser, selector matching, cascade, dan computed
+style**, crate `aegis-css` dan `aegis-style`. Dokumen ini mencatat subset CSS
+yang diimplementasikan, API publik, serta deviasi yang diketahui. Tidak ada
+layout, paint, JavaScript, networking, atau binary browser pada tahap ini.
+
+## 1. Pemisahan crate
+
+- `aegis-css` tidak mengetahui DOM dan hanya bergantung pada `thiserror`.
+  Crate ini berisi tokenizer, parser, AST selector, media query, dan tipe nilai
+  dasar (warna, panjang, persentase).
+- `aegis-style` bergantung pada `aegis-css` dan `aegis-dom`. Crate ini
+  melakukan selector matching terhadap arena DOM, cascade, inheritance, CSS
+  variables, dan menghasilkan `ComputedStyle` bertipe.
+- Kedua crate memakai `#![forbid(unsafe_code)]`, edition 2024, dan tidak
+  melakukan I/O, akses jaringan, atau telemetry.
+
+## 2. API publik
+
+### `aegis-css`
+
+- Tokenizer: `tokenize(&str) -> Vec<Token>` dengan token `Ident`, `Function`,
+  `AtKeyword`, `Hash { value, id }`, `String`, `BadString`, `Url`, `BadUrl`,
+  `Delim(char)`, `Number`, `Percentage`, `Dimension`, `Whitespace`, `Colon`,
+  `Semicolon`, `Comma`, bracket/paren/brace, `Cdo`, dan `Cdc`.
+  Newline dinormalisasi (`\r\n`/`\r`/`\f` -> `\n`), NUL menjadi U+FFFD,
+  komentar `/* ... */` dilewati, escape CSS dan string/URL di-decode.
+- Parser: `Stylesheet::parse` / `parse_stylesheet`, `parse_declarations`,
+  `parse_declaration_block`, `parse_component_values`,
+  `parse_component_values_from_tokens`, `trim_whitespace`.
+  AST: `ComponentValue`, `BlockKind`, `Declaration`, `StyleRule`, `MediaRule`,
+  `Rule::{Style, Media}`, `Stylesheet`. Nama properti standar di-lowercase;
+  nama custom property (`--*`) dipertahankan case-sensitive. `!important`
+  dicatat per declaration. Input malformed dipulihkan secara lenient dan tidak
+  pernah panic.
+- Selector: `SelectorList::parse` / `parse_str`, `ComplexSelector`,
+  `CompoundSelector`, `SimpleSelector`, `Combinator`, `AttributeSelector` +
+  `AttributeOperator`, `PseudoClass`, `NthPattern`, dan `Specificity`.
+- Media query: `MediaQueryList::parse` / `parse_str`, `MediaQuery`,
+  `MediaType`, `MediaContext`, `ColorScheme`, `Orientation`,
+  `LengthComparison`, `MediaFeature`.
+- Nilai: `Color` (named color, hex 3/4/6/8 digit, `rgb()`/`rgba()`,
+  `hsl()`/`hsla()`, alpha), `Length`/`LengthUnit`/`LengthContext` (`px`, `em`,
+  `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`,
+  `q`), `LengthPercentage`, serta helper `parse_ident`, `parse_number`,
+  `parse_integer`, `parse_percentage`, `is_color_ident`.
+
+### `aegis-style`
+
+- `StyleEngine`: `new()`, `with_media(MediaContext)`, `media()`,
+  `set_media()`, `add_author_stylesheet` / `add_author_css`,
+  `add_user_stylesheet` / `add_user_css`, `clear_author_stylesheets()`,
+  `user_agent_stylesheet()`, `compute_style(Document, NodeId)` (termasuk
+  ancestor yang diperlukan), dan `compute_styles(&Document)` untuk seluruh
+  elemen.
+- `StyledDocument`: `get`, `contains`, `len`, `is_empty`, `iter`.
+- `ComputedStyle`: nilai typed untuk color/background, display, position,
+  width/height, margin, padding, border per sisi, font family/size/weight/
+  style, line-height, text-align, overflow-x/y, flexbox
+  (direction/wrap/grow/shrink/basis/justify/align/order), grid template
+  columns/rows, grid-auto-flow, row/column gap, dan `custom_properties`.
+- `StyleError`: `Dom(DomError)` atau `NotElement(NodeId)`. Node non-element
+  ditolak tanpa panic.
+
+## 3. Selector matching
+
+Didukung:
+
+- Type, universal (`*`), class (`.x`), ID (`#x`), dan attribute selector
+  (`[a]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, flag `i`).
+- Combinator descendant, child (`>`), next-sibling (`+`), subsequent-sibling
+  (`~`).
+- Pseudo-class: `:root`, `:empty`, `:first-child`, `:last-child`,
+  `:only-child`, `:first-of-type`, `:last-of-type`, `:only-of-type`,
+  `:nth-child`, `:nth-last-child`, `:nth-of-type`, `:nth-last-of-type`
+  (`odd`/`even`/`An+B`), `:not`, `:is`, `:where`, `:link`, `:checked`,
+  `:disabled`, `:enabled`.
+- `:is()` mengambil specificity tertinggi argumen, `:where()` bernilai nol,
+  `:not()` menambahkan specificity argumen. `NthPattern::matches` dan
+  perhitungan specificity memakai overflow-safe arithmetic.
+- Pseudo-class dinamis (`:visited`, `:hover`, `:active`, `:focus`,
+  `:target`) tidak match pada computed style statis.
+- Pseudo-element (`::before`, `::after`, dll.) diparse ke AST dan aturan
+  dengan pseudo-element dilewati oleh style engine; belum ada layout/anonymous
+  box pseudo-element.
+
+## 4. Cascade, inheritance, dan CSS variables
+
+Urutan prioritas cascade (rendah ke tinggi):
+
+1. UA normal
+2. User normal
+3. Author normal
+4. Inline normal
+5. Author `!important`
+6. Inline `!important`
+7. User `!important`
+8. UA `!important`
+
+Di dalam rank yang sama, specificity dan urutan sumber (termasuk urutan
+stylesheet serta declaration) menentukan pemenang. Shorthand diekspansi
+menjadi longhand saat cascade; declaration dengan sintaks invalid atau properti
+tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
+
+- **Inheritance:** properti inherited (`color`, font, text-align,
+  line-height, dan lainnya) diwarisi dari parent; non-inherited kembali ke
+  initial value. `initial`, `inherit`, dan `unset` didukung untuk longhand,
+  shorthand, dan custom property. `revert` saat ini diperlakukan seperti
+  `unset` (lihat batasan).
+- **Custom properties:** dideklarasikan `--nama: nilai`, case-sensitive,
+  diwarisi, dan disubstitusi via `var(--nama[, fallback])` termasuk `var()`
+  bersarang. Missing reference memakai fallback atau membuat declaration
+  invalid at computed-value time (non-inherited menjadi initial, inherited
+  mewarisi parent). Cycle dan kedalaman > 32 ditolak/fallback; tidak ada
+  panic. `var()` juga diselesaikan di dalam shorthand.
+- **Font-relative dan viewport lengths:** `em` relatif terhadap font-size
+  elemen (untuk `font-size` sendiri terhadap parent), `rem` terhadap root
+  font size, `ex`/`ch` memakai aproksimasi 0.5em, `vw`/`vh`/`vmin`/`vmax`
+  terhadap `MediaContext`. Persentase dipertahankan pada computed value untuk
+  layout, kecuali yang dikonversi (mis. `line-height` dan `font-size`).
+- **Warna:** `currentColor` pada border/background memakai computed `color`.
+  Border color yang tidak dideklarasikan default ke `color` elemen. Border
+  width dinormalisasi ke 0 bila border style `none`/`hidden`.
+
+## 5. Properti dan shorthand yang didukung
+
+- Color: `color`, `background-color`, `background` (color + keyword/URL
+  gambar yang dikenali); hanya warna yang masuk ke computed style.
+- Box: `display`, `position`, `width`, `height`, `margin` (+ longhand),
+  `padding` (+ longhand), `border`, `border-top/right/bottom/left`,
+  `border-width`, `border-style`, `border-color` (+ longhand per sisi).
+- Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
+  `line-height`, `font` shorthand, `text-align`.
+- Overflow: `overflow`, `overflow-x`, `overflow-y`.
+- Flexbox: `flex-direction`, `flex-wrap`, `flex-flow`, `flex`,
+  `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`,
+  `align-self`, `order`.
+- Grid dasar: `grid-template-columns`, `grid-template-rows`,
+  `grid-auto-flow`, `gap`/`grid-gap`, `row-gap`, `column-gap`, track size
+  (`px`/persen/`fr`/`auto`/`min-content`/`max-content`).
+- CSS-wide keywords: `initial`, `inherit`, `unset`.
+- Properti lain (termasuk vendor prefix/unknown) diabaikan dengan aman.
+
+UA stylesheet minimal mencakup default `display` HTML (block, inline, list-item,
+table keluarga), `head`/`style`/`script`/`meta`/`link`/`title`/`base`/`template`
+`display: none`, `body { margin: 8px }`, `strong/b` bold, `em/i/cite/dfn`
+italic, heading ukuran/bold, `pre/code/kbd/samp` monospace,
+`small`/`big`, dan link `a:any-link` berwarna biru.
+
+## 6. Media query
+
+- Query list dipisah koma (OR); `not`/`only` dan `and` didukung. Media type:
+  `all`, `screen`, `print`, `speech`; type tak dikenal tidak match.
+- Feature: `width`, `height` dengan `min-`/`max-` serta range syntax
+  (`>=`, `<=`, `>`, `<`, `=`), `orientation`, `prefers-color-scheme`;
+  feature tak dikenal dievaluasi false.
+- `MediaContext::default()` = 1024x768, `Screen`, `Light`.
+
+## 7. Test, corpus, dan fuzz
+
+- `crates/aegis-css/tests/css.rs`: tokenizer, escape/comment/url/string,
+  parser rule/declaration/`!important`/media, malformed recovery, selector
+  AST/specificity/nth/attributes, media query, warna/panjang, corpus
+  determinisme, dan deterministic malformed fuzz smoke.
+- `crates/aegis-css/tests/corpus/css/*.css`: sampel selector, media, properti,
+  dan CSS malformed.
+- `crates/aegis-style/tests/style.rs`: UA defaults, cascade origin/importance/
+  specificity/source order, shorthand dan komponen nilai, background/font/
+  overflow/flex/grid, inheritance dan CSS-wide keyword, resolusi panjang
+  relatif/persentase, CSS variables/fallback/cycle, inline style, selector
+  matching, `:where`/`:is`/`:not` specificity, media query, API error, serta
+  deterministic malformed HTML+CSS fuzz smoke.
+- `fuzz/`: target `css_parser` (parser determinisme) dan `style_engine`
+  (HTML + CSS malformed, invariant DOM, computed style finite) di samping
+  target HTML M1. Jalankan dengan `cargo fuzz run css_parser` atau
+  `cargo fuzz run style_engine` setelah `cargo-fuzz` terpasang.
+- Catatan: `cargo-fuzz` dan `cargo-deny` belum terpasang di lingkungan lokal;
+  harness disiapkan tetapi soak fuzz/deny belum dijalankan lokal.
+
+## 8. Deviasi dan batasan yang diketahui
+
+Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
+
+- **`revert`**: saat ini sama dengan `unset` (tidak melakukan rollback ke origin
+  sebelumnya), karena model cascade belum menyimpan deklarasi per-origin
+  setelah resolusi.
+- **`revert-layer`/`@layer`**, `@import`, `@supports`, `@font-face`, `@keyframes`
+  tidak diimplementasikan; at-rule tak dikenal diabaikan.
+- **Nilai:** `calc()`, `min()`, `max()`, `clamp()`, `env()`, warna modern
+  (`oklch`, `lab`, `color-mix`), dan fungsi gambar tidak menghasilkan computed
+  value (sebagian diterima sebagai token untuk shorthand background tanpa
+  disimpan). `currentColor` didukung terbatas pada properti warna.
+- **Shorthand:** `background` hanya menyimpan warna; layer/gambar/posisi/ukuran
+  tidak disimpan. `font` mensyaratkan ukuran dan family; variasi `font`
+  lanjutan (stretch, variant, oblique angle) tidak didukung. `grid` shorthand
+  dan `grid-template-areas` belum ada; `grid-template-columns/rows` hanya daftar
+  track tanpa named line, `repeat()`, atau `minmax()`.
+- **Selector:** belum ada `:has()`, `:nth-child(An+B of S)`, namespace selector
+  (`ns|tag`), atau pseudo-class state dinamis. Pseudo-element tidak pernah
+  match. Specificity `:is()`/`:not()` dihitung dari AST saat parse.
+- **Media query:** hanya fitur yang tercantum; `aspect-ratio`, `resolution`,
+  `hover`, `prefers-reduced-motion`, dan range syntax pada fitur selain
+  width/height belum didukung. Panjang di media feature di-resolve dengan
+  konteks tetap 16px (bukan font/viewport aktual), sehingga unit relatif di
+  media query tidak mengikuti konteks halaman.
+- **Cascade:** tidak ada animasi/transition, `@layer`, scoping, atau shadow DOM.
+  Inline style hanya dibaca dari attribute `style`; elemen `<style>` di DOM
+  tidak otomatis diekstrak menjadi stylesheet (pemanggil memanggil
+  `add_author_css`/`add_author_stylesheet`).
+- **Custom property:** nilai disimpan sebagai teks hasil serialisasi ulang,
+  bukan token stream asli; cycle/kedalaman dibatasi 32 dan variabel yang gagal
+  di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
+  tetapi `var()` di dalam nama property atau media/selector tidak didukung.
+- **Computed style:** belum ada penanganan `box-sizing`, `opacity`, `z-index`,
+  `transform`, `float`/`clear`, `white-space`, `list-style`, `cursor`, unit
+  viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
+- **Layout:** `ComputedStyle` adalah kontrak untuk M3; belum ada box tree,
+  line breaking, atau text measurement.

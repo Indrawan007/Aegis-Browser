@@ -9,8 +9,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+aegis-css = { path = "../crates/aegis-css" }
 aegis-dom = { path = "../crates/aegis-dom" }
 aegis-html = { path = "../crates/aegis-html" }
+aegis-style = { path = "../crates/aegis-style" }
 
 [workspace]
 
@@ -24,6 +26,20 @@ bench = false
 [[bin]]
 name = "html_tokenizer"
 path = "fuzz_targets/html_tokenizer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "css_parser"
+path = "fuzz_targets/css_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "style_engine"
+path = "fuzz_targets/style_engine.rs"
 test = false
 doc = false
 bench = false

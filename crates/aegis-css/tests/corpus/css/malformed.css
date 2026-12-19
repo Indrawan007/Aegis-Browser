@@ -1,0 +1,14 @@
+/* Malformed CSS: parser must recover without panicking. */
+a { color: ; background: rgb(1, 2); }
+b { unknown: ???; width: 10px
+}
+@media (min-width: ) { c { color: red; } }
+@media screen { d { height: 4px; } 
+e { margin: 1px 2px 3px 4px 5px; padding: 4px; }
+f > { color: blue; }
+g:: { color: red; }
+.h[attr=] { color: green; }
+i { content: "unterminated
+j { color: #; width: 10px; }
+} } ) ] random { not-a-rule }
+/* unterminated comment
