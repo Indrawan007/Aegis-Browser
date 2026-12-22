@@ -1,0 +1,20 @@
+[package]
+name = "aegis-renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Document rendering pipeline orchestration for Aegis"
+
+[dependencies]
+aegis-compositor.workspace = true
+aegis-core.workspace = true
+aegis-css.workspace = true
+aegis-dom.workspace = true
+aegis-html.workspace = true
+aegis-layout.workspace = true
+aegis-style.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

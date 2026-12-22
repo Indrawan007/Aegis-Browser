@@ -1,0 +1,28 @@
+html, body { margin: 0; }
+#app {
+  display: flex;
+  width: 80px;
+  height: 60px;
+  background: #f0f0f0;
+}
+#side {
+  width: 20px;
+  padding: 2px;
+  background: #336699;
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 12px;
+}
+#main {
+  flex: 1 1 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  row-gap: 2px;
+  column-gap: 2px;
+  padding: 2px;
+}
+.card { border: 1px solid #000000; }
+#a { height: 20px; background: #ff0000; }
+#b { height: 20px; background: #00ff00; }
+#c { height: 20px; background: #0000ff; }
+#d { height: 20px; background: #ffff00; }

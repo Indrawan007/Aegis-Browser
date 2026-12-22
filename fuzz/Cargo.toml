@@ -9,9 +9,13 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+aegis-compositor = { path = "../crates/aegis-compositor" }
+aegis-core = { path = "../crates/aegis-core" }
 aegis-css = { path = "../crates/aegis-css" }
 aegis-dom = { path = "../crates/aegis-dom" }
 aegis-html = { path = "../crates/aegis-html" }
+aegis-layout = { path = "../crates/aegis-layout" }
+aegis-renderer = { path = "../crates/aegis-renderer" }
 aegis-style = { path = "../crates/aegis-style" }
 
 [workspace]
@@ -40,6 +44,13 @@ bench = false
 [[bin]]
 name = "style_engine"
 path = "fuzz_targets/style_engine.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_paint"
+path = "fuzz_targets/layout_paint.rs"
 test = false
 doc = false
 bench = false

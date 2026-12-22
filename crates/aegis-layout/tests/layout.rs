@@ -1,0 +1,541 @@
+use aegis_core::Rect;
+use aegis_dom::{Document, NodeId};
+use aegis_html::parse_document;
+use aegis_layout::{BoxKind, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Viewport};
+use aegis_style::{StyleEngine, StyledDocument};
+
+fn styled(html: &str, css: &str) -> (Document, StyledDocument) {
+    let document = parse_document(html).expect("HTML should parse");
+    document.check_invariants().expect("DOM invariants");
+    let mut engine = StyleEngine::new();
+    engine.add_author_css(css);
+    let styles = engine
+        .compute_styles(&document)
+        .expect("styles should compute");
+    (document, styles)
+}
+
+fn layout_with(
+    html: &str,
+    css: &str,
+    width: f32,
+    height: f32,
+) -> (Document, StyledDocument, LayoutTree) {
+    let (document, styles) = styled(html, css);
+    let tree = LayoutEngine::new(Viewport::new(width, height))
+        .layout(&document, &styles)
+        .expect("layout should succeed");
+    (document, styles, tree)
+}
+
+fn layout(html: &str, css: &str) -> (Document, StyledDocument, LayoutTree) {
+    layout_with(html, css, 800.0, 600.0)
+}
+
+fn by_id(document: &Document, id: &str) -> NodeId {
+    document.get_element_by_id(id).expect("element id exists")
+}
+
+fn rect_for(document: &Document, tree: &LayoutTree, id: &str) -> Rect {
+    tree.box_for_node(by_id(document, id))
+        .expect("layout box exists")
+        .rect
+}
+
+fn assert_close(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() <= 0.05,
+        "expected {expected}, got {actual}"
+    );
+}
+
+fn assert_rect(actual: Rect, expected: Rect) {
+    assert_close(actual.x, expected.x);
+    assert_close(actual.y, expected.y);
+    assert_close(actual.width, expected.width);
+    assert_close(actual.height, expected.height);
+}
+
+#[test]
+fn box_model_edges_and_border_box_geometry() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=box></div></body>",
+        "#box { width: 100px; height: 50px; padding: 5px 10px; \
+         border: 2px solid black; margin: 4px 8px; }",
+    );
+    let layout_box = tree
+        .box_for_node(by_id(&document, "box"))
+        .expect("box exists");
+    assert_rect(layout_box.rect, Rect::new(8.0, 4.0, 124.0, 64.0));
+    assert_rect(layout_box.content_rect, Rect::new(20.0, 11.0, 100.0, 50.0));
+    assert_eq!(layout_box.margin.top, 4.0);
+    assert_eq!(layout_box.margin.right, 8.0);
+    assert_eq!(layout_box.border.left, 2.0);
+    assert_eq!(layout_box.padding.left, 10.0);
+    assert_eq!(layout_box.kind, BoxKind::Block);
+}
+
+#[test]
+fn auto_margins_center_fixed_width_block() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=box></div></body>",
+        "#box { width: 200px; height: 10px; margin-left: auto; margin-right: auto; }",
+    );
+    let rect = rect_for(&document, &tree, "box");
+    // Containing block width is 800, content width 200, remaining 600 -> 300 each.
+    assert_close(rect.x, 300.0);
+    assert_close(rect.width, 200.0);
+}
+
+#[test]
+fn block_formatting_stacks_children_and_collapses_vertical_margins() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=a></div><div id=b></div></body>",
+        "#a { height: 20px; margin-bottom: 10px; } \
+         #b { height: 30px; margin-top: 25px; }",
+    );
+    let a = rect_for(&document, &tree, "a");
+    let b = rect_for(&document, &tree, "b");
+    assert_rect(a, Rect::new(0.0, 0.0, 800.0, 20.0));
+    // Adjacent margins collapse to max(10, 25) = 25.
+    assert_close(b.y, 45.0);
+    assert_close(b.height, 30.0);
+    assert_close(tree.document_height(), 75.0);
+}
+
+#[test]
+fn inline_text_wraps_and_splits_overlong_words() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=box>hello world</div></body>",
+        "#box { width: 40px; font-size: 10px; line-height: 12px; }",
+    );
+    let line_height = 12.0;
+    let text_boxes: Vec<_> = tree
+        .boxes()
+        .iter()
+        .filter(|layout_box| layout_box.kind == BoxKind::Text)
+        .collect();
+    assert_eq!(text_boxes.len(), 2);
+    assert_eq!(text_boxes[0].text.as_deref(), Some("hello"));
+    assert_eq!(text_boxes[1].text.as_deref(), Some("world"));
+    assert_close(text_boxes[0].rect.y, 0.0);
+    assert_close(text_boxes[1].rect.y, line_height);
+    let layout_box = tree
+        .box_for_node(by_id(&document, "box"))
+        .expect("box exists");
+    assert_close(layout_box.rect.height, 24.0);
+
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=box>abcdefghij</div></body>",
+        "#box { width: 20px; font-size: 10px; line-height: 12px; }",
+    );
+    let text_boxes: Vec<_> = tree
+        .boxes()
+        .iter()
+        .filter(|layout_box| layout_box.kind == BoxKind::Text)
+        .collect();
+    assert_eq!(text_boxes.len(), 4);
+    assert_eq!(text_boxes[0].text.as_deref(), Some("abc"));
+    let layout_box = tree
+        .box_for_node(by_id(&document, "box"))
+        .expect("box exists");
+    assert_close(layout_box.rect.height, 48.0);
+    assert!(
+        text_boxes
+            .iter()
+            .all(|text| text.rect.right() <= layout_box.rect.right() + 0.05)
+    );
+}
+
+#[test]
+fn br_forces_empty_lines_and_text_align_shifts_fragments() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=box>ab<br><br>cd</div></body>",
+        "#box { width: 100px; font-size: 10px; line-height: 12px; text-align: center; }",
+    );
+    let text_boxes: Vec<_> = tree
+        .boxes()
+        .iter()
+        .filter(|layout_box| layout_box.kind == BoxKind::Text)
+        .collect();
+    assert_eq!(text_boxes.len(), 2);
+    assert_eq!(text_boxes[0].text.as_deref(), Some("ab"));
+    assert_eq!(text_boxes[1].text.as_deref(), Some("cd"));
+    // "ab" is 12px wide in a 100px line -> centered at x = 44.
+    assert_close(text_boxes[0].rect.x, 44.0);
+    assert_close(text_boxes[0].rect.y, 0.0);
+    assert_close(text_boxes[1].rect.y, 24.0);
+    let layout_box = tree
+        .box_for_node(by_id(&document, "box"))
+        .expect("box exists");
+    assert_close(layout_box.rect.height, 36.0);
+}
+
+#[test]
+fn inline_elements_and_inline_blocks_flow_on_lines() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=box>\
+         <span style='font-size:10px'>one</span>\
+         <span style='display:inline-block;width:30px;height:14px'></span>\
+         tail</div></body>",
+        "#box { width: 200px; font-size: 10px; line-height: 12px; }",
+    );
+    let layout_box = tree
+        .box_for_node(by_id(&document, "box"))
+        .expect("box exists");
+    assert_close(layout_box.rect.height, 14.0);
+    let text_boxes: Vec<_> = tree
+        .boxes()
+        .iter()
+        .filter(|layout_box| layout_box.kind == BoxKind::Text)
+        .collect();
+    let words: Vec<_> = text_boxes
+        .iter()
+        .filter_map(|layout_box| layout_box.text.as_deref())
+        .collect();
+    assert_eq!(words, vec!["one", "tail"]);
+    assert!(
+        tree.boxes()
+            .iter()
+            .any(|layout_box| layout_box.kind == BoxKind::InlineBlock
+                && (layout_box.rect.width - 30.0).abs() < 0.05
+                && (layout_box.rect.height - 14.0).abs() < 0.05)
+    );
+}
+
+#[test]
+fn flex_row_grows_items_and_places_gaps() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=flex>\
+         <div id=a></div><div id=b></div></div></body>",
+        "#flex { display: flex; width: 300px; height: 100px; column-gap: 10px; } \
+         #a { width: 50px; height: 20px; } \
+         #b { width: 50px; flex-grow: 1; }",
+    );
+    let flex = rect_for(&document, &tree, "flex");
+    let a = rect_for(&document, &tree, "a");
+    let b = rect_for(&document, &tree, "b");
+    assert_close(flex.width, 300.0);
+    assert_close(a.width, 50.0);
+    assert_close(a.x, flex.x);
+    assert_close(a.y, flex.y);
+    // Free space 300 - 50 - 50 - 10 gap = 190 goes to b.
+    assert_close(b.width, 240.0);
+    assert_close(b.x, flex.x + 60.0);
+    // Default align-items: stretch gives auto-height b the 100px line height.
+    assert_close(b.height, 100.0);
+    assert_close(a.height, 20.0);
+}
+
+#[test]
+fn flex_wrap_and_column_direction() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=flex>\
+         <div id=a></div><div id=b></div><div id=c></div></div></body>",
+        "#flex { display: flex; flex-wrap: wrap; width: 100px; } \
+         #a, #b, #c { width: 40px; height: 20px; }",
+    );
+    let a = rect_for(&document, &tree, "a");
+    let b = rect_for(&document, &tree, "b");
+    let c = rect_for(&document, &tree, "c");
+    assert_close(a.x, 0.0);
+    assert_close(b.x, 40.0);
+    assert_close(c.x, 0.0);
+    assert_close(c.y, 20.0);
+    let flex = rect_for(&document, &tree, "flex");
+    assert_close(flex.height, 40.0);
+
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=flex>\
+         <div id=a></div><div id=b></div></div></body>",
+        "#flex { display: flex; flex-direction: column; width: 80px; height: 200px; \
+                 row-gap: 10px; } \
+         #a { flex: 0 0 50px; } #b { flex: 1 0 20px; }",
+    );
+    let flex = rect_for(&document, &tree, "flex");
+    let a = rect_for(&document, &tree, "a");
+    let b = rect_for(&document, &tree, "b");
+    assert_close(a.y, flex.y);
+    assert_close(b.y, flex.y + 60.0);
+    // Free space in column is 200 - 50 - 20 - 10 = 120 -> b grows.
+    assert_close(b.height, 140.0);
+    assert_close(b.width, 80.0);
+}
+
+#[test]
+fn flex_bare_text_becomes_anonymous_item() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=flex>hello</div></body>",
+        "#flex { display: flex; width: 100px; height: 30px; font-size: 10px; }",
+    );
+    let flex = tree
+        .box_for_node(by_id(&document, "flex"))
+        .expect("flex exists");
+    assert_close(flex.rect.width, 100.0);
+    let text = tree
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.kind == BoxKind::Text)
+        .expect("anonymous text laid out");
+    assert_eq!(text.text.as_deref(), Some("hello"));
+    // The anonymous item box stretches to the 30px line height.
+    let anonymous = tree
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.kind == BoxKind::AnonymousBlock && layout_box.node.is_none())
+        .expect("anonymous flex item");
+    assert_close(anonymous.rect.height, 30.0);
+}
+
+#[test]
+fn grid_px_fr_columns_and_auto_rows_stretch() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=grid>\
+         <div id=a></div><div id=b></div><div id=c></div><div id=d></div>\
+         </div></body>",
+        "#grid { display: grid; width: 300px; \
+                 grid-template-columns: 100px 1fr; column-gap: 10px; } \
+         #a { height: 20px; } #b { height: 40px; } \
+         #c { height: 10px; } #d { height: 10px; }",
+    );
+    let grid = rect_for(&document, &tree, "grid");
+    let a = rect_for(&document, &tree, "a");
+    let b = rect_for(&document, &tree, "b");
+    let c = rect_for(&document, &tree, "c");
+    let d = rect_for(&document, &tree, "d");
+    assert_close(a.x, grid.x);
+    assert_close(a.width, 100.0);
+    assert_close(b.x, grid.x + 110.0);
+    assert_close(b.width, 190.0);
+    // First row is 40px tall; an explicit item height stays 20px.
+    assert_close(a.height, 20.0);
+    assert_close(c.y, grid.y + 40.0);
+    assert_close(d.y, grid.y + 40.0);
+    assert_close(grid.height, 50.0);
+}
+
+#[test]
+fn grid_fixed_rows_gap_and_align_center() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=grid>\
+         <div id=a></div><div id=b></div></div></body>",
+        "#grid { display: grid; width: 200px; height: 100px; grid-auto-flow: column; \
+                 grid-template-columns: 100px 100px; grid-template-rows: 20px 1fr; \
+                 row-gap: 10px; align-items: center; } \
+         #a { height: 10px; } #b { height: 10px; }",
+    );
+    let grid = rect_for(&document, &tree, "grid");
+    let a = rect_for(&document, &tree, "a");
+    let b = rect_for(&document, &tree, "b");
+    // Row 1 starts at y, height 20; 10px item centered -> 5px offset.
+    assert_close(a.y, grid.y + 5.0);
+    assert_close(a.width, 100.0);
+    // Row 2 starts after 20 + 10 gap, height = 100 - 20 - 10 = 70.
+    assert_close(b.y, grid.y + 30.0 + 30.0);
+    assert_close(b.height, 10.0);
+}
+
+#[test]
+fn positioned_relative_absolute_and_fixed_boxes() {
+    let (document, _styles, tree) = layout_with(
+        "<!doctype html><body style='margin:0'>\
+         <div id=flow></div><div id=rel></div><div id=after></div>\
+         <div id=container><div id=abs></div><div id=abs2></div></div>\
+         <div id=fixed></div></body>",
+        "#flow, #after { height: 10px; } \
+         #rel { position: relative; left: 7px; top: 5px; height: 10px; } \
+         #container { position: relative; width: 200px; height: 100px; margin-left: 50px; } \
+         #abs { position: absolute; left: 10px; top: 20px; width: 30px; height: 40px; } \
+         #abs2 { position: absolute; right: 10px; bottom: 5px; width: 30px; height: 40px; } \
+         #fixed { position: fixed; left: 4px; top: 6px; width: 20px; height: 20px; }",
+        320.0,
+        200.0,
+    );
+    let rel = rect_for(&document, &tree, "rel");
+    let after = rect_for(&document, &tree, "after");
+    assert_close(rel.x, 7.0);
+    assert_close(rel.y, 15.0);
+    // Relative offsets do not affect subsequent flow.
+    assert_close(after.y, 20.0);
+
+    let container = rect_for(&document, &tree, "container");
+    let abs = rect_for(&document, &tree, "abs");
+    let abs2 = rect_for(&document, &tree, "abs2");
+    assert_close(abs.x, container.x + 10.0);
+    assert_close(abs.y, container.y + 20.0);
+    assert_close(abs2.x, container.x + 200.0 - 10.0 - 30.0);
+    assert_close(abs2.y, container.y + 100.0 - 5.0 - 40.0);
+
+    let fixed = rect_for(&document, &tree, "fixed");
+    assert_rect(fixed, Rect::new(4.0, 6.0, 20.0, 20.0));
+    assert_eq!(tree.roots().len(), 2);
+
+    // Fixed boxes stay at viewport coordinates while viewport scroll moves flow.
+    let mut tree = tree;
+    tree.scroll_viewport_to(0.0, 20.0);
+    assert_close(rect_for(&document, &tree, "fixed").y, 6.0);
+}
+
+#[test]
+fn absolute_child_of_inline_and_text_is_laid_out_not_dropped() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=container style='position:relative;height:40px'>\
+         <span id=inline>before<span id=abs></span>after</span></div></body>",
+        "#abs { position: absolute; left: 12px; top: 7px; width: 9px; height: 8px; }",
+    );
+    let container = rect_for(&document, &tree, "container");
+    let abs = rect_for(&document, &tree, "abs");
+    assert_close(abs.x, container.x + 12.0);
+    assert_close(abs.y, container.y + 7.0);
+    assert_close(abs.width, 9.0);
+    let texts: Vec<_> = tree
+        .boxes()
+        .iter()
+        .filter_map(|layout_box| layout_box.text.as_deref())
+        .collect();
+    assert!(texts.contains(&"before"));
+    assert!(texts.contains(&"after"));
+}
+
+#[test]
+fn overflow_scroll_metrics_and_scroll_offsets_clamp() {
+    let (document, _styles, mut tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=scroll><div id=content></div></div>\
+         <div id=visible><div id=tall></div></div></body>",
+        "#scroll { width: 100px; height: 50px; overflow: auto; } \
+         #content { width: 200px; height: 150px; } \
+         #visible { width: 100px; height: 50px; overflow: visible; } \
+         #tall { width: 200px; height: 150px; }",
+    );
+    let scroll = by_id(&document, "scroll");
+    let visible = by_id(&document, "visible");
+    let scroll_box = tree.box_for_node(scroll).expect("scroll box");
+    assert_close(scroll_box.scroll_width, 200.0);
+    assert_close(scroll_box.scroll_height, 150.0);
+    assert!(scroll_box.scrollable_x);
+    assert!(scroll_box.scrollable_y);
+
+    let visible_box = tree.box_for_node(visible).expect("visible box");
+    assert!(!visible_box.scrollable_x);
+    assert!(!visible_box.scrollable_y);
+    assert!(!tree.scroll_to(visible, 10.0, 10.0));
+
+    assert!(tree.scroll_to(scroll, 30.0, 70.0));
+    assert_eq!(tree.scroll_offset(scroll).x, 30.0);
+    assert_eq!(tree.scroll_offset(scroll).y, 70.0);
+    // Max offsets: 200 - 100 = 100 and 150 - 50 = 100.
+    assert!(tree.scroll_to(scroll, 500.0, 500.0));
+    assert_eq!(tree.scroll_offset(scroll).x, 100.0);
+    assert_eq!(tree.scroll_offset(scroll).y, 100.0);
+    assert!(tree.scroll_by(scroll, -20.0, -30.0));
+    assert_eq!(tree.scroll_offset(scroll).x, 80.0);
+    assert_eq!(tree.scroll_offset(scroll).y, 70.0);
+}
+
+#[test]
+fn viewport_scrolling_uses_full_document_height() {
+    let (document, _styles, mut tree) = layout_with(
+        "<!doctype html><body style='margin:0'><div id=tall></div></body>",
+        "#tall { height: 1000px; }",
+        320.0,
+        200.0,
+    );
+    assert_close(tree.document_height(), 1000.0);
+    assert!(tree.scroll_viewport_to(0.0, 500.0));
+    assert_eq!(tree.viewport_scroll().y, 500.0);
+    assert!(tree.scroll_viewport_to(0.0, 5000.0));
+    assert_eq!(tree.viewport_scroll().y, 800.0);
+    let _ = document;
+}
+
+#[test]
+fn text_shaper_metrics_are_deterministic_and_finite() {
+    let (document, styles) = styled(
+        "<!doctype html><body style='margin:0'><div id=x>Hello</div></body>",
+        "#x { width: 100px; font-size: 20px; line-height: 1.5; }",
+    );
+    let tree = LayoutEngine::new(Viewport::new(800.0, 600.0))
+        .layout(&document, &styles)
+        .expect("layout");
+    let text = tree
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.kind == BoxKind::Text)
+        .expect("text box");
+    // 5 ASCII chars * 0.6 * 20px = 60px; line height = 1.5 * 20 = 30px.
+    assert_close(text.rect.width, 60.0);
+    assert_close(text.rect.height, 30.0);
+    let layout_box = tree
+        .box_for_node(by_id(&document, "x"))
+        .expect("box exists");
+    assert_close(layout_box.rect.height, 30.0);
+}
+
+#[test]
+fn layout_resource_limits_return_errors() {
+    let (document, styles) = styled(
+        "<!doctype html><body><div><span>one</span><span>two</span></div></body>",
+        "",
+    );
+    let limits = LayoutLimits {
+        max_boxes: 2,
+        ..LayoutLimits::default()
+    };
+    let result = LayoutEngine::with_config(aegis_layout::LayoutConfig {
+        viewport: Viewport::new(100.0, 100.0),
+        limits,
+    })
+    .layout(&document, &styles);
+    assert!(matches!(result, Err(LayoutError::LimitExceeded(_))));
+}
+
+#[test]
+fn malformed_html_and_css_produce_a_tree_without_panics() {
+    let (document, styles) = styled(
+        "<div><span><b>text</b><p>broken<div>\
+         <img style='width: weird; margin: -999999px'>\
+         <div style='display:flex; flex: nope; width: calc(10px)'></div>",
+        "}}} @media ((( { #x { width: 1e999px; display: ???; } \
+         .a { color: ; display: block; }",
+    );
+    let tree = LayoutEngine::new(Viewport::new(320.0, 240.0))
+        .layout(&document, &styles)
+        .expect("malformed content still lays out");
+    for layout_box in tree.boxes() {
+        assert!(layout_box.rect.x.is_finite());
+        assert!(layout_box.rect.y.is_finite());
+        assert!(layout_box.rect.width.is_finite());
+        assert!(layout_box.rect.height.is_finite());
+        assert!(layout_box.rect.width >= 0.0);
+        assert!(layout_box.rect.height >= 0.0);
+    }
+}
+
+#[test]
+fn formatted_whitespace_does_not_inflate_flex_or_grid_intrinsic_height() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\n  <div id=app>\n    <div id=side>Hi</div>\n    <div id=main>\n      <div class=card id=a></div>\n      <div class=card id=b></div>\n      <div class=card id=c></div>\n      <div class=card id=d></div>\n    </div>\n  </div>\n</body>",
+        "#app { display: flex; width: 80px; height: 60px; } \
+         #side { width: 20px; padding: 2px; font-size: 10px; line-height: 12px; } \
+         #main { flex: 1 1 0; display: grid; grid-template-columns: 1fr 1fr; \
+                 row-gap: 2px; column-gap: 2px; padding: 2px; } \
+         .card { border: 1px solid black; } \
+         #a, #b, #c, #d { height: 20px; }",
+    );
+    let app = rect_for(&document, &tree, "app");
+    let side = rect_for(&document, &tree, "side");
+    let main = rect_for(&document, &tree, "main");
+    let c = rect_for(&document, &tree, "c");
+    assert_close(app.height, 60.0);
+    assert_close(side.height, 60.0);
+    assert_close(main.height, 60.0);
+    // Grid auto rows stretch to fill the 56px content height: rows are 27px
+    // each with a 2px gap, so row two starts at 2 + 27 + 2 = 31.
+    assert_close(c.y, 31.0);
+}

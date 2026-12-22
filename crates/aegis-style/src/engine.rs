@@ -912,6 +912,18 @@ fn apply_longhand(
         }
         (Longhand::Display, SpecifiedValue::Display(value)) => style.display = *value,
         (Longhand::Position, SpecifiedValue::Position(value)) => style.position = *value,
+        (Longhand::Top, SpecifiedValue::Margin(value)) => {
+            style.top = resolve_margin(*value, context);
+        }
+        (Longhand::Right, SpecifiedValue::Margin(value)) => {
+            style.right = resolve_margin(*value, context);
+        }
+        (Longhand::Bottom, SpecifiedValue::Margin(value)) => {
+            style.bottom = resolve_margin(*value, context);
+        }
+        (Longhand::Left, SpecifiedValue::Margin(value)) => {
+            style.left = resolve_margin(*value, context);
+        }
         (Longhand::Width, SpecifiedValue::Size(value)) => {
             style.width = resolve_size(*value, context)
         }
@@ -1209,6 +1221,10 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::BackgroundColor => target.background_color = source.background_color,
         Longhand::Display => target.display = source.display,
         Longhand::Position => target.position = source.position,
+        Longhand::Top => target.top = source.top,
+        Longhand::Right => target.right = source.right,
+        Longhand::Bottom => target.bottom = source.bottom,
+        Longhand::Left => target.left = source.left,
         Longhand::Width => target.width = source.width,
         Longhand::Height => target.height = source.height,
         Longhand::MarginTop => target.margin_top = source.margin_top,

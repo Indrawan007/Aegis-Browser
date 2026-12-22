@@ -22,12 +22,28 @@ ALLOWED_AEGIS_DEPENDENCIES = {
     "aegis-html": {"aegis-core", "aegis-dom"},
     "aegis-css": set(),
     "aegis-style": {"aegis-css", "aegis-dom"},
+    "aegis-layout": {"aegis-core", "aegis-dom", "aegis-style"},
+    "aegis-compositor": {"aegis-core"},
+    "aegis-renderer": {
+        "aegis-compositor",
+        "aegis-core",
+        "aegis-css",
+        "aegis-dom",
+        "aegis-html",
+        "aegis-layout",
+        "aegis-style",
+    },
+    "aegis-js": set(),
+    "aegis-webapi": {"aegis-core", "aegis-dom", "aegis-ipc", "aegis-js"},
+    "aegis-network": {"aegis-core", "aegis-ipc"},
 }
 
 # Test-only dependencies (cargo metadata kind == "dev"). They still must be
 # known workspace crates and acyclic, but normal crate boundaries stay strict.
 ALLOWED_AEGIS_DEV_DEPENDENCIES = {
     "aegis-style": {"aegis-html"},
+    "aegis-layout": {"aegis-html"},
+    "aegis-webapi": {"aegis-html"},
 }
 
 

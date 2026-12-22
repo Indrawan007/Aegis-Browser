@@ -1,0 +1,231 @@
+use std::collections::HashMap;
+
+use aegis_core::{Point, Rect};
+use aegis_dom::NodeId;
+
+use crate::geometry::{Edges, Viewport};
+
+/// Stable identifier for a box in a [`LayoutTree`] arena.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LayoutBoxId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxKind {
+    Block,
+    InlineBlock,
+    Flex,
+    Grid,
+    Line,
+    Text,
+    Replaced,
+    AnonymousBlock,
+}
+
+impl BoxKind {
+    #[must_use]
+    pub const fn is_block_level(self) -> bool {
+        matches!(
+            self,
+            Self::Block | Self::Flex | Self::Grid | Self::AnonymousBlock
+        )
+    }
+
+    #[must_use]
+    pub const fn is_text(self) -> bool {
+        matches!(self, Self::Text)
+    }
+}
+
+/// A layout box. `rect` is the border box; `content_rect` excludes border and
+/// padding. Margins are stored separately because they lie outside `rect`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutBox {
+    pub id: LayoutBoxId,
+    pub node: Option<NodeId>,
+    pub kind: BoxKind,
+    pub rect: Rect,
+    pub content_rect: Rect,
+    pub margin: Edges<f32>,
+    pub border: Edges<f32>,
+    pub padding: Edges<f32>,
+    pub children: Vec<LayoutBoxId>,
+    pub text: Option<String>,
+    pub baseline: f32,
+    pub scroll_width: f32,
+    pub scroll_height: f32,
+    pub scrollable_x: bool,
+    pub scrollable_y: bool,
+}
+
+impl LayoutBox {
+    #[must_use]
+    pub fn padding_box(&self) -> Rect {
+        Rect::new(
+            self.rect.x + self.border.left,
+            self.rect.y + self.border.top,
+            (self.rect.width - self.border.horizontal()).max(0.0),
+            (self.rect.height - self.border.vertical()).max(0.0),
+        )
+    }
+
+    #[must_use]
+    pub fn margin_box(&self) -> Rect {
+        Rect::new(
+            self.rect.x - self.margin.left,
+            self.rect.y - self.margin.top,
+            self.rect.width + self.margin.horizontal(),
+            self.rect.height + self.margin.vertical(),
+        )
+    }
+
+    #[must_use]
+    pub fn outer_width(&self) -> f32 {
+        self.rect.width + self.margin.horizontal()
+    }
+
+    #[must_use]
+    pub fn outer_height(&self) -> f32 {
+        self.rect.height + self.margin.vertical()
+    }
+}
+
+/// Result of laying out a document. Scroll offsets are deliberately stored
+/// outside box geometry so scrolling does not require a relayout.
+#[derive(Clone, Debug)]
+pub struct LayoutTree {
+    pub viewport: Viewport,
+    boxes: Vec<LayoutBox>,
+    roots: Vec<LayoutBoxId>,
+    node_boxes: HashMap<NodeId, LayoutBoxId>,
+    scroll_offsets: HashMap<NodeId, Point>,
+    viewport_scroll: Point,
+}
+
+impl LayoutTree {
+    #[must_use]
+    pub fn boxes(&self) -> &[LayoutBox] {
+        &self.boxes
+    }
+
+    #[must_use]
+    pub fn roots(&self) -> &[LayoutBoxId] {
+        &self.roots
+    }
+
+    #[must_use]
+    pub fn root(&self) -> Option<LayoutBoxId> {
+        self.roots.first().copied()
+    }
+
+    #[must_use]
+    pub fn get(&self, id: LayoutBoxId) -> Option<&LayoutBox> {
+        self.boxes.get(id.0 as usize)
+    }
+
+    #[must_use]
+    pub fn box_for_node(&self, node: NodeId) -> Option<&LayoutBox> {
+        self.node_boxes
+            .get(&node)
+            .and_then(|id| self.boxes.get(id.0 as usize))
+    }
+
+    #[must_use]
+    pub fn scroll_offset(&self, node: NodeId) -> Point {
+        self.scroll_offsets.get(&node).copied().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn viewport_scroll(&self) -> Point {
+        self.viewport_scroll
+    }
+
+    pub fn scroll_offsets(&self) -> impl Iterator<Item = (NodeId, Point)> + '_ {
+        self.scroll_offsets
+            .iter()
+            .map(|(&node, &offset)| (node, offset))
+    }
+
+    /// Scroll a scroll container. Returns false if the node has no scrollable
+    /// overflow or is not present in the layout tree.
+    pub fn scroll_to(&mut self, node: NodeId, x: f32, y: f32) -> bool {
+        let Some(id) = self.node_boxes.get(&node).copied() else {
+            return false;
+        };
+        let Some(layout_box) = self.boxes.get(id.0 as usize) else {
+            return false;
+        };
+        let max_x = (layout_box.scroll_width - layout_box.content_rect.width).max(0.0);
+        let max_y = (layout_box.scroll_height - layout_box.content_rect.height).max(0.0);
+        if !layout_box.scrollable_x && !layout_box.scrollable_y {
+            return false;
+        }
+        let offset = Point {
+            x: if layout_box.scrollable_x {
+                x.clamp(0.0, max_x)
+            } else {
+                0.0
+            },
+            y: if layout_box.scrollable_y {
+                y.clamp(0.0, max_y)
+            } else {
+                0.0
+            },
+        };
+        if !offset.x.is_finite() || !offset.y.is_finite() {
+            return false;
+        }
+        self.scroll_offsets.insert(node, offset);
+        true
+    }
+
+    pub fn scroll_by(&mut self, node: NodeId, dx: f32, dy: f32) -> bool {
+        let current = self.scroll_offset(node);
+        self.scroll_to(node, current.x + dx, current.y + dy)
+    }
+
+    /// Scroll the root viewport. The root box height is used as the scrollable
+    /// document extent.
+    pub fn scroll_viewport_to(&mut self, x: f32, y: f32) -> bool {
+        let Some(root) = self.root().and_then(|id| self.get(id)) else {
+            return false;
+        };
+        let max_x = (root.scroll_width.max(root.rect.width) - self.viewport.width).max(0.0);
+        let max_y = (root.scroll_height.max(root.rect.height) - self.viewport.height).max(0.0);
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        self.viewport_scroll = Point {
+            x: x.clamp(0.0, max_x),
+            y: y.clamp(0.0, max_y),
+        };
+        true
+    }
+
+    pub fn scroll_viewport_by(&mut self, dx: f32, dy: f32) -> bool {
+        self.scroll_viewport_to(self.viewport_scroll.x + dx, self.viewport_scroll.y + dy)
+    }
+
+    #[must_use]
+    pub fn document_height(&self) -> f32 {
+        self.root()
+            .and_then(|id| self.get(id))
+            .map_or(0.0, |root| root.scroll_height.max(root.rect.height))
+    }
+
+    pub(crate) fn new(
+        viewport: Viewport,
+        boxes: Vec<LayoutBox>,
+        roots: Vec<LayoutBoxId>,
+        node_boxes: HashMap<NodeId, LayoutBoxId>,
+        scroll_offsets: HashMap<NodeId, Point>,
+    ) -> Self {
+        Self {
+            viewport,
+            boxes,
+            roots,
+            node_boxes,
+            scroll_offsets,
+            viewport_scroll: Point::default(),
+        }
+    }
+}

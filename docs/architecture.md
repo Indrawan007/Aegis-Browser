@@ -70,11 +70,12 @@ Batas MVP yang direkomendasikan (lebih sempit dari seluruh FR):
 
 ## 2. Current State
 
-Fakta yang terverifikasi (update Phase 2/M2):
+Fakta yang terverifikasi (update Phase 3/M3):
 
 - Workspace Rust edition 2024 berisi crate library `aegis-core`, `aegis-ipc`,
-  `aegis-security`, `aegis-dom`, `aegis-html`, `aegis-css`, dan `aegis-style`;
-  belum ada binary browser, layout, JavaScript, networking, atau storage.
+  `aegis-security`, `aegis-dom`, `aegis-html`, `aegis-css`, `aegis-style`,
+  `aegis-layout`, `aegis-compositor`, dan `aegis-renderer`; belum ada binary
+  browser, GPU/wgpu backend, JavaScript, networking, atau storage.
 - `aegis-dom` mengimplementasikan arena DOM generasional, constraint
   hierarki, dirty flags, lifecycle, dan event target dasar.
 - `aegis-html` mengimplementasikan tokenizer dan tree builder HTML
@@ -87,13 +88,23 @@ Fakta yang terverifikasi (update Phase 2/M2):
   origin/importance/specificity/source order, inheritance, CSS variables,
   media query evaluation, shorthand expansion, dan `ComputedStyle` bertipe
   untuk properti M2; test golden/integration dan fuzz smoke tersedia.
+- `aegis-layout` membangun `LayoutTree` terpisah dari DOM dengan box model,
+  block/inline formatting, flexbox, grid dasar, text shaper deterministik,
+  positioning, overflow/scroll metrics, resource limit, dan scroll offset
+  terpisah dari geometri. `aegis-compositor` menyediakan display list, layer/
+  frame, codec `AEGISFR1`, dan software rasterizer RGBA8. `aegis-renderer`
+  mengorkestrasi pipeline parse → style → layout → paint/frame → rasterisasi
+  dengan dirty flag, ekstraksi `<style>`, scroll tanpa relayout, dan golden
+  layout/pixel test. GPU/wgpu belum diimplementasikan; software rasterizer
+  menjadi jalur paint yang terverifikasi.
 - `scripts/check_deps.py` memeriksa allowlist dependency antar-crate Aegis
-  (`aegis-css` tanpa Aegis deps; `aegis-style` hanya `aegis-css` dan
-  `aegis-dom`) dan acyclicity; CI menjalankan fmt, clippy `-D warnings`, test,
-  cek dependency, dan `cargo-deny`.
+  (termasuk `aegis-layout`, `aegis-compositor`, `aegis-renderer` dan
+  dev-dependency `aegis-html`) dan acyclicity; CI menjalankan fmt, clippy
+  `-D warnings`, test, cek dependency, dan `cargo-deny`.
 - Cakupan dan deviasi parser M1 didokumentasikan di `docs/html-support.md`;
-  cakupan CSS/style M2 didokumentasikan di `docs/css-support.md` (bukan klaim
-  konformansi WHATWG/WPT penuh).
+  cakupan CSS/style M2 didokumentasikan di `docs/css-support.md`; cakupan
+  layout/paint M3 didokumentasikan di `docs/layout-paint-support.md` (bukan
+  klaim konformansi WHATWG/WPT penuh).
 - Semua target performa, keamanan, dan privasi di PRD belum tervalidasi oleh
   implementasi atau benchmark.
 

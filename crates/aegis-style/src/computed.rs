@@ -362,6 +362,12 @@ pub enum GridAutoFlow {
 pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
+    /// Inset offsets used by positioned layout. `Auto` keeps the static
+    /// position on that side.
+    pub top: MarginValue,
+    pub right: MarginValue,
+    pub bottom: MarginValue,
+    pub left: MarginValue,
     pub color: Color,
     pub background_color: Color,
     pub width: Size,
@@ -422,6 +428,10 @@ impl ComputedStyle {
         Self {
             display: Display::Inline,
             position: Position::Static,
+            top: MarginValue::Auto,
+            right: MarginValue::Auto,
+            bottom: MarginValue::Auto,
+            left: MarginValue::Auto,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             width: Size::Auto,

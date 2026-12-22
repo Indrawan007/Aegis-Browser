@@ -1,0 +1,248 @@
+# Dukungan Layout, Paint, dan Renderer (M3)
+
+Status: **Phase 3 (M3) — layout, display list, compositor, dan software
+renderer**, crate `aegis-layout`, `aegis-compositor`, dan `aegis-renderer`.
+Dokumen ini mencatat cakupan yang diimplementasikan, API publik, pendekatan
+yang disederhanakan, dan batasan yang diketahui. Implementasi ini belum
+mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
+
+## 1. Batas crate dan dependency
+
+- `aegis-layout` bergantung pada `aegis-core`, `aegis-dom`, dan `aegis-style`
+  (dev-dependency test: `aegis-html`). Crate ini membangun `LayoutTree`
+  terpisah dari DOM dan tidak melakukan I/O, jaringan, atau akses perangkat.
+- `aegis-compositor` hanya bergantung pada `aegis-core`. Crate ini tidak
+  mengetahui DOM, CSS, atau layout; inputnya display list dan frame yang
+  koordinatnya sudah dalam device-independent pixel.
+- `aegis-renderer` mengorkestrasi `aegis-html`, `aegis-style`, `aegis-layout`,
+  dan `aegis-compositor` (serta `aegis-core`/`aegis-css` untuk tipe
+  pendukung). Renderer hanya bekerja pada dokumen in-memory; gambar dan
+  stylesheet eksternal sengaja belum dimuat karena resource loading belum
+  dimiliki milestone ini.
+- Semua crate memakai `#![forbid(unsafe_code)]`, edition 2024, dan tidak
+  melakukan telemetry atau koneksi jaringan. Allowlist dependency diperiksa
+  oleh `scripts/check_deps.py`.
+
+## 2. API publik
+
+### `aegis-layout`
+
+- `LayoutEngine::new(Viewport)`, `with_config(LayoutConfig)`,
+  `layout(&Document, &StyledDocument)`, dan
+  `layout_document`/`layout_document_with_shaper`. Custom text measurement
+  memakai trait `TextShaper`.
+- `LayoutTree`: `boxes()`, `roots()`, `root()`, `get(LayoutBoxId)`,
+  `box_for_node(NodeId)`, `document_height()`, `viewport_scroll()`,
+  `scroll_offset(NodeId)`, `scroll_offsets()`.
+- Scrolling: `scroll_to`/`scroll_by` untuk elemen scroll container dan
+  `scroll_viewport_to`/`scroll_viewport_by` untuk viewport root. Offset
+  di-clamp ke overflow yang tersedia dan disimpan terpisah dari geometri box.
+- `LayoutBox`: border-box `rect`, `content_rect`, `margin`, `border`,
+  `padding`, `children`, `text`, `baseline`, `scroll_width`, `scroll_height`,
+  `scrollable_x`, `scrollable_y`. Metode bantu: `padding_box()`,
+  `margin_box()`, `outer_width()`, `outer_height()`.
+- `BoxKind`: `Block`, `InlineBlock`, `Flex`, `Grid`, `Line`, `Text`,
+  `Replaced`, `AnonymousBlock`.
+- `LayoutLimits`: `max_boxes`, `max_depth`, `max_text_fragments`,
+  `max_inline_items` (default 250k box, depth 512, 1M fragmen, 1M inline
+  item). Pelanggaran mengembalikan `LayoutError::LimitExceeded`.
+
+### `aegis-compositor`
+
+- `DisplayList` berisi `FillRect`, `Border(PaintBorder)`, `Text(TextPaint)`,
+  `Image`, `PushClip`/`PopClip`, dan `PushTransform`/`PopTransform` (translasi
+  dan skala axis-aligned). `validate()` memeriksa keseimbangan stack, angka
+  finite, batas item (1.000.000), nesting (64), dan ukuran teks.
+- `CompositorFrame` berisi ukuran, warna background, `Layer` (bounds, offset,
+  display list), dan rect damage. Validasi membatasi ukuran frame, jumlah
+  layer (4096), jumlah damage rect (100.000), serta item/teks.
+- Codec biner `AEGISFR1`: `encode_frame`/`decode_frame` dengan batas ukuran
+  input dan validasi hasil decode; input rusak/terpotong mengembalikan error.
+- `SoftwareRasterizer` + `RasterImage`: rasterisasi RGBA8 deterministik untuk
+  background, rect, border, clip, transform translasi/skala, teks bitmap
+  5x7 internal, dan placeholder gambar. Batas raster 8192px per sisi dan
+  64M pixel.
+
+### `aegis-renderer`
+
+- `Renderer`: `new(Viewport)`, `with_background`, `set_viewport`,
+  `set_background`, `add_author_css`, `clear_author_css`, `load_html`,
+  `load_document`, `document_mut`, `render`, `rasterize`, serta
+  `scroll_to`/`scroll_by` dan `scroll_viewport_to`/`scroll_viewport_by`.
+- `render()` mengembalikan `RenderUpdate { restyled, relaid_out, repainted }`.
+  Dirty flag dari DOM digabung dengan dirty internal; style hanya dihitung
+  ulang bila perlu, layout hanya bila style/ukuran berubah, dan paint hanya
+  bila frame perlu dibangun ulang. Scroll hanya menandai paint.
+- `render_html(html, css, viewport)` adalah pintasan parse-style-layout-paint.
+- `paint::{build_display_list, build_frame}` dapat dipanggil langsung untuk
+  mengubah `LayoutTree` menjadi display list/frame.
+- `Renderer` mengekstrak teks elemen `<style>` di dokumen dan menambahkannya
+  sebagai author CSS setelah stylesheet yang diberikan lewat
+  `add_author_css`. `MediaContext` diisi dari ukuran viewport saat ini.
+
+## 3. Fitur layout yang didukung
+
+### Box model (FR-LAYOUT-001)
+
+- `width`/`height` dengan `auto`, `px`, dan persen; `margin` dan `padding`
+  dengan `auto`/`px`/persen; border per sisi. Persentase margin/padding
+  dihitung terhadap lebar containing block.
+- `rect` adalah border box; `content_rect` sudah dikurangi border dan padding.
+  `box-sizing: border-box` belum didukung, sehingga ukuran eksplisit berarti
+  content box (perilaku `content-box`).
+- Margin horizontal `auto` pada block dengan lebar eksplisit membagi ruang
+  tersisa dan mendukung centering. Margin vertikal sibling block yang
+  adjacent di-collapse secara sederhana dengan `max`; collapse melalui parent
+  atau margin negatif kompleks tidak diterapkan.
+- Elemen `img` diperlakukan sebagai replaced element dengan ukuran dari atribut
+  `width`/`height` (fallback 300x150); belum ada decoding gambar atau rasio
+  aspek intrinsik.
+
+### Block formatting (FR-LAYOUT-002)
+
+- Block-level element disusun vertikal dalam containing block; lebar `auto`
+  mengisi lebar tersedia setelah margin/border/padding.
+- `margin-top`/`margin-bottom` sibling block yang berturut-turut di-collapse
+  dengan `max`. Anak inline dibungkus run line box.
+- `position: relative` menggeser box beserta subtree setelah layout normal
+  tanpa memengaruhi posisi flow berikutnya. `position: sticky` saat ini
+  diperlakukan seperti `relative` (belum ada perilaku menempel saat scroll).
+- `position: absolute` dan `fixed` dikeluarkan dari flow. Absolute diposisikan
+  terhadap ancestor positioned terdekat (padding box) atau viewport; fixed
+  terhadap viewport dan menjadi root terpisah sehingga tidak ikut tergeser
+  scroll viewport. `left`/`right`/`top`/`bottom` dengan `px`/persen
+  didukung, termasuk `width`/`height: auto` saat kedua sisi ditentukan.
+  Inset `auto` memakai origin containing block sebagai aproksimasi static
+  position.
+- `overflow: auto|scroll|hidden` membentuk scroll container; overflow yang
+  terlihat dihitung dari descendant dan dipakai untuk clamp scroll. `visible`
+  tidak dapat di-scroll.
+
+### Inline formatting (FR-LAYOUT-003)
+
+- Text dipecah menjadi kata; spasi beruntun/leading/trailing di-collapse.
+  Kata yang melebihi lebar baris dipecah per karakter. `<br>` memaksa baris
+  baru. `text-align: left/start/justify`, `right/end`, dan `center` diterapkan
+  pada fragmen baris.
+- `display: inline` dan `display: contents` di-flatten ke run inline induk.
+  `inline-block`, `inline-flex`, `inline-grid`, `inline-table`, replaced inline
+  (`img`), dan elemen `inline` yang diposisikan absolute/fixed menjadi atomic
+  box pada line box.
+- Baseline teks memakai `TextShaper`. Atomic box pada baris saat ini
+  diletakkan dengan aproksimasi alignment bawah terhadap baseline gabungan;
+  vertikal-align CSS belum ada.
+- Elemen `display: inline` biasa belum menghasilkan box sendiri, sehingga
+  background, border, padding, dan offset `position: relative` pada elemen
+  inline yang di-flatten belum dipaint/diterapkan. Gunakan `inline-block`
+  atau `block` untuk dekorasi box.
+
+### Flexbox (FR-LAYOUT-004)
+
+- `flex-direction` row/row-reverse/column/column-reverse, `flex-wrap`
+  nowrap/wrap/wrap-reverse, `order`, `flex-grow`, `flex-shrink`,
+  `flex-basis` (`auto`, `content`, `px`, persen), `justify-content`
+  (flex-start/end/center/space-between/space-around/space-evenly, left/right),
+  `align-items`/`align-self` (stretch/flex-start/end/center, plus start),
+  serta `row-gap`/`column-gap`.
+- Anak teks langsung (bukan whitespace) menjadi anonymous flex item.
+- Grow/shrink memakai distribusi proporsional sederhana terhadap free space.
+  Shrink tidak melakukan clamping bertahap terhadap min-content, dan belum ada
+  `min-width`/`max-width`/`min-height`/`max-height`, `align-content`, atau
+  `flex` basis intrinsic yang sepenuhnya sesuai spesifikasi.
+
+### Grid dasar (FR-LAYOUT-005)
+
+- `display: grid`/`inline-grid` dengan `grid-template-columns` dan
+  `grid-template-rows` berisi track `px`, persen, `fr`, `auto`,
+  `min-content`, dan `max-content`; `grid-auto-flow: row|column` (varian
+  dense diperlakukan seperti non-dense), `row-gap`/`column-gap`,
+  `align-items`/`align-self` untuk arah block, serta auto-stretch item.
+- Penempatan item otomatis berurutan sesuai `grid-auto-flow`. Track `auto`
+  mengambil ukuran intrinsik item; saat container punya tinggi definite, sisa
+  ruang dibagi ke track auto. Anak teks langsung menjadi anonymous grid item.
+- Belum ada penempatan eksplisit (`grid-row`/`grid-column`), named lines,
+  `grid-template-areas`, `repeat()`, `minmax()`, `justify-items`, atau
+  `align-content`/`justify-content` grid.
+
+### Text measurement (FR-LAYOUT-006)
+
+- `TextShaper` memisahkan pengukuran teks dari layout baris/box. Implementasi
+  M3 `SimpleTextShaper` deterministik dan tidak bergantung font sistem:
+  advance ASCII `0.6 * font-size`, tab `2.4 * font-size`, karakter non-ASCII
+  `1.0 * font-size`; ascent `0.8 * font-size`, descent `0.2 * font-size`;
+  `line-height` normal `1.2 * font-size` (dibatasi minimal `font-size`).
+- Shaper dapat diganti di masa depan dengan font discovery/shaping nyata tanpa
+  mengubah algoritma box/line layout. Belum ada kerning, shaping kompleks,
+  BiDi, atau font fallback.
+
+### Scrolling dan layout invalidation (FR-LAYOUT-007, FR-LAYOUT-008)
+
+- `LayoutTree` menyimpan scroll offset per `NodeId` dan `viewport_scroll`
+  secara terpisah dari geometri. Scrolling hanya mengubah offset; renderer
+  menandai `DirtyFlags::PAINT` dan paint menerapkan clip+translasi sehingga
+  tidak perlu relayout.
+- Scroll offset dipertahankan saat relayout oleh renderer dan di-clamp ke
+  batas baru. Fixed root tidak ikut translasi scroll viewport.
+- Mutasi DOM menandai dirty flag; `Renderer::render` memilih tahap yang
+  dijalankan dan melaporkan `RenderUpdate`. Saat ini style/layout dibangun
+  ulang untuk keseluruhan dokumen saat tahap itu terpicu (belum ada restyle
+  atau relayout subtree parsial), tetapi scrolling dan perubahan background
+  tidak memicu style/layout.
+
+### Paint, compositor, dan rasterisasi
+
+- Paint menggambar background color, border per sisi, teks, dan placeholder
+  gambar `img`; clipping overflow dan translasi scroll diterapkan lewat
+  display list. Belum ada gradient, `border-radius`, `box-shadow`, opacity,
+  z-index/stacking context, transform CSS, atau layerisasi kompleks; renderer
+  saat ini menghasilkan satu layer frame.
+- `SoftwareRasterizer` memakai blend source-over dengan coverage untuk tepi
+  fractional, 5x7 bitmap glyph internal untuk teks, dan placeholder kotak
+  bergaris untuk gambar. Belum ada backend GPU/wgpu pada milestone ini;
+  software rasterizer adalah fallback deterministik yang dapat diuji.
+- Frame dapat di-encode/decode dengan format `AEGISFR1`; decoder membatasi
+  alokasi berdasarkan ukuran input dan memvalidasi ulang frame.
+
+## 4. Batasan dan deviasi yang diketahui
+
+- Belum ada `box-sizing`, `min/max-*`, `float`/`clear`, `white-space: pre`,
+  `vertical-align`, `z-index`, `opacity`, `transform` CSS, `list-style`,
+  pseudo-element, atau animasi/transition.
+- Elemen inline biasa tidak memiliki box dekorasi sendiri (lihat §3 inline).
+- Static position untuk absolute/fixed dengan inset `auto` belum menghitung
+  posisi flow asli; nilainya memakai origin containing block.
+- Margin collapsing hanya untuk sibling block adjacent; belum untuk parent-
+  child, margin negatif, atau elemen kosong.
+- Absolute/fixed di dalam flex/grid tidak memengaruhi track; namun karena
+  layout parent sudah selesai saat out-of-flow diproses, kontribusinya ke
+  scroll overflow dihitung melalui refresh metrik akhir.
+- Persentase tinggi dan gap vertikal hanya di-resolve saat tinggi containing
+  block definite; jika tidak, nilainya diperlakukan sebagai nol/auto.
+- Belum ada loading stylesheet eksternal (`<link>`), gambar eksternal,
+  `<style media>`/`disabled`, shadow DOM, atau JavaScript.
+- Node DOM yang di-mutasi setelah layout perlu memanggil `Renderer::render`
+  lagi; API ini tidak menjalankan event loop atau scheduling frame sendiri.
+
+## 5. Verifikasi
+
+- `crates/aegis-layout/tests/layout.rs`: box model, auto margin centering,
+  margin collapse, inline wrapping/overlong split, `<br>` dan `text-align`,
+  inline-block flow, flex grow/column/wrap/anonymous text, grid px/fr/auto/
+  gap/align, positioning relatif/absolute/fixed, overflow dan scroll clamp,
+  viewport scroll, text metrics, resource limit, malformed HTML/CSS smoke,
+  dan whitespace intrinsic sizing.
+- `crates/aegis-compositor/tests/compositor.rs`: blend coverage, display-list
+  validasi/bounds, frame encode/decode roundtrip, mutasi byte malformed,
+  raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar,
+  serta penolakan frame oversized.
+- `crates/aegis-renderer/tests/renderer.rs`: pipeline end-to-end, ekstraksi
+  `<style>` dan media query viewport, invalidasi DOM bertahap, scroll
+  viewport/container tanpa relayout, scroll offset bertahan setelah relayout,
+  malformed HTML/CSS, dan golden layout/pixel hash dengan fixture
+  `tests/corpus/golden.{html,css}`.
+- `fuzz/fuzz_targets/layout_paint.rs`: HTML+CSS malformed → style → layout →
+  frame → encode/decode → rasterisasi 64x64 dengan batas resource. Target
+  fuzz M2 (`style_engine`) juga telah diperbaiki agar mengompilasi terhadap
+  API parser saat ini. `cargo-fuzz` belum terpasang di lingkungan lokal, jadi
+  soak fuzz belum dijalankan; harness telah dicek dengan
+  `cargo check --manifest-path fuzz/Cargo.toml --bins`.

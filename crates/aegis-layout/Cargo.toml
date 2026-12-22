@@ -1,0 +1,19 @@
+[package]
+name = "aegis-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Box tree, block/inline/flex/grid layout, text measurement, and scrolling for Aegis"
+
+[dependencies]
+aegis-core.workspace = true
+aegis-dom.workspace = true
+aegis-style.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aegis-html.workspace = true
+
+[lints]
+workspace = true

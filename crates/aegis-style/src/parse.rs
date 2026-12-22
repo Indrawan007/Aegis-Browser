@@ -17,6 +17,10 @@ pub enum Longhand {
     BackgroundColor,
     Display,
     Position,
+    Top,
+    Right,
+    Bottom,
+    Left,
     Width,
     Height,
     MarginTop,
@@ -68,6 +72,10 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::BackgroundColor,
     Longhand::Display,
     Longhand::Position,
+    Longhand::Top,
+    Longhand::Right,
+    Longhand::Bottom,
+    Longhand::Left,
     Longhand::Width,
     Longhand::Height,
     Longhand::MarginTop,
@@ -122,6 +130,10 @@ impl Longhand {
             "background-color" => Self::BackgroundColor,
             "display" => Self::Display,
             "position" => Self::Position,
+            "top" => Self::Top,
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
             "width" => Self::Width,
             "height" => Self::Height,
             "margin-top" => Self::MarginTop,
@@ -606,6 +618,9 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         }
         Longhand::Display => SpecifiedValue::Display(Display::parse(parse_ident(values)?)?),
         Longhand::Position => SpecifiedValue::Position(Position::parse(parse_ident(values)?)?),
+        Longhand::Top | Longhand::Right | Longhand::Bottom | Longhand::Left => {
+            SpecifiedValue::Margin(parse_margin_spec(values)?)
+        }
         Longhand::Width | Longhand::Height => SpecifiedValue::Size(parse_size_spec(values)?),
         Longhand::MarginTop
         | Longhand::MarginRight

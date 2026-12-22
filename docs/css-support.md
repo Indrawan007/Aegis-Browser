@@ -1,9 +1,11 @@
 # Dukungan CSS dan Style (M2)
 
 Status: **Phase 2 (M2) — CSS parser, selector matching, cascade, dan computed
-style**, crate `aegis-css` dan `aegis-style`. Dokumen ini mencatat subset CSS
-yang diimplementasikan, API publik, serta deviasi yang diketahui. Tidak ada
-layout, paint, JavaScript, networking, atau binary browser pada tahap ini.
+style**, crate `aegis-css` dan `aegis-style`. Mulai M3, `ComputedStyle`
+dikonsumsi oleh `aegis-layout`, `aegis-compositor`, dan `aegis-renderer`;
+lihat `docs/layout-paint-support.md` untuk cakupan layout/paint. Dokumen ini
+mencatat subset CSS yang diimplementasikan, API publik, serta deviasi yang
+diketahui. Belum ada JavaScript, networking, atau binary browser.
 
 ## 1. Pemisahan crate
 
@@ -56,8 +58,9 @@ layout, paint, JavaScript, networking, atau binary browser pada tahap ini.
   elemen.
 - `StyledDocument`: `get`, `contains`, `len`, `is_empty`, `iter`.
 - `ComputedStyle`: nilai typed untuk color/background, display, position,
-  width/height, margin, padding, border per sisi, font family/size/weight/
-  style, line-height, text-align, overflow-x/y, flexbox
+  inset (`top`/`right`/`bottom`/`left`), width/height, margin, padding, border
+  per sisi, font family/size/weight/style, line-height, text-align,
+  overflow-x/y, flexbox
   (direction/wrap/grow/shrink/basis/justify/align/order), grid template
   columns/rows, grid-auto-flow, row/column gap, dan `custom_properties`.
 - `StyleError`: `Dom(DomError)` atau `NotElement(NodeId)`. Node non-element
@@ -127,8 +130,9 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 
 - Color: `color`, `background-color`, `background` (color + keyword/URL
   gambar yang dikenali); hanya warna yang masuk ke computed style.
-- Box: `display`, `position`, `width`, `height`, `margin` (+ longhand),
-  `padding` (+ longhand), `border`, `border-top/right/bottom/left`,
+- Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `width`,
+  `height`, `margin` (+ longhand), `padding` (+ longhand), `border`,
+  `border-top/right/bottom/left`,
   `border-width`, `border-style`, `border-color` (+ longhand per sisi).
 - Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
   `line-height`, `font` shorthand, `text-align`.
@@ -173,8 +177,9 @@ italic, heading ukuran/bold, `pre/code/kbd/samp` monospace,
   deterministic malformed HTML+CSS fuzz smoke.
 - `fuzz/`: target `css_parser` (parser determinisme) dan `style_engine`
   (HTML + CSS malformed, invariant DOM, computed style finite) di samping
-  target HTML M1. Jalankan dengan `cargo fuzz run css_parser` atau
-  `cargo fuzz run style_engine` setelah `cargo-fuzz` terpasang.
+  target HTML M1 dan target M3 `layout_paint`. Jalankan dengan
+  `cargo fuzz run css_parser`, `cargo fuzz run style_engine`, atau
+  `cargo fuzz run layout_paint` setelah `cargo-fuzz` terpasang.
 - Catatan: `cargo-fuzz` dan `cargo-deny` belum terpasang di lingkungan lokal;
   harness disiapkan tetapi soak fuzz/deny belum dijalankan lokal.
 
@@ -205,9 +210,9 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   konteks tetap 16px (bukan font/viewport aktual), sehingga unit relatif di
   media query tidak mengikuti konteks halaman.
 - **Cascade:** tidak ada animasi/transition, `@layer`, scoping, atau shadow DOM.
-  Inline style hanya dibaca dari attribute `style`; elemen `<style>` di DOM
-  tidak otomatis diekstrak menjadi stylesheet (pemanggil memanggil
-  `add_author_css`/`add_author_stylesheet`).
+  Inline style hanya dibaca dari attribute `style`. `StyleEngine` sendiri tidak
+  mengekstrak elemen `<style>`; orkestrasi `Renderer` M3 mengumpulkan teks
+  elemen `<style>` sebagai author CSS setelah stylesheet dari pemanggil.
 - **Custom property:** nilai disimpan sebagai teks hasil serialisasi ulang,
   bukan token stream asli; cycle/kedalaman dibatasi 32 dan variabel yang gagal
   di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
@@ -215,5 +220,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
 - **Computed style:** belum ada penanganan `box-sizing`, `opacity`, `z-index`,
   `transform`, `float`/`clear`, `white-space`, `list-style`, `cursor`, unit
   viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
-- **Layout:** `ComputedStyle` adalah kontrak untuk M3; belum ada box tree,
-  line breaking, atau text measurement.
+- **Layout:** M3 sudah memiliki box tree, line breaking, text measurement,
+  flex/grid, scroll, dan paint; properti M2 yang belum ada (`box-sizing`,
+  `white-space`, `z-index`, `transform`, dll.) belum dipakai layout/paint.
+  Lihat `docs/layout-paint-support.md` untuk detail dan aproksimasi.

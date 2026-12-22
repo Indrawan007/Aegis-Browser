@@ -1,0 +1,365 @@
+#![forbid(unsafe_code)]
+//! Rendering pipeline orchestration for Aegis.
+//!
+//! The renderer owns the staged pipeline from an in-memory DOM to pixels:
+//! style computation (`aegis-style`), layout (`aegis-layout`), display-list
+//! generation and compositing (`aegis-compositor`), and software
+//! rasterization. It performs no network or filesystem access; resources such
+//! as images and external stylesheets are intentionally left to the browser
+//! process and later milestones.
+//!
+//! DOM mutations mark dirty bits on the document. [`Renderer::render`]
+//! consumes those bits and only restyles, relayouts, or repaints the stages
+//! that are invalidated. Scroll offsets are preserved across relayout and
+//! scrolling only invalidates paint.
+
+mod error;
+pub mod paint;
+
+pub use error::RenderError;
+pub use paint::{build_display_list, build_frame};
+
+use aegis_compositor::{CompositorFrame, RasterImage, Rgba, SoftwareRasterizer};
+use aegis_core::Point;
+use aegis_css::MediaContext;
+use aegis_dom::{DirtyFlags, Document, NodeId, NodeKind};
+use aegis_html::parse_document;
+use aegis_layout::{LayoutEngine, LayoutTree, Viewport};
+use aegis_style::{StyleEngine, StyledDocument};
+
+/// Which pipeline stages ran during a call to [`Renderer::render`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderUpdate {
+    /// Style computation ran.
+    pub restyled: bool,
+    /// The layout tree was rebuilt.
+    pub relaid_out: bool,
+    /// A new compositor frame was painted.
+    pub repainted: bool,
+}
+
+impl RenderUpdate {
+    #[must_use]
+    pub const fn did_work(self) -> bool {
+        self.restyled || self.relaid_out || self.repainted
+    }
+}
+
+/// Stateful staged renderer with incremental invalidation.
+pub struct Renderer {
+    viewport: Viewport,
+    background: Rgba,
+    author_css: Vec<String>,
+    document: Option<Document>,
+    styles: Option<StyledDocument>,
+    layout: Option<LayoutTree>,
+    frame: Option<CompositorFrame>,
+    pending_dirty: DirtyFlags,
+}
+
+impl Renderer {
+    #[must_use]
+    pub fn new(viewport: Viewport) -> Self {
+        Self {
+            viewport,
+            background: Rgba::WHITE,
+            author_css: Vec::new(),
+            document: None,
+            styles: None,
+            layout: None,
+            frame: None,
+            pending_dirty: DirtyFlags::CLEAN,
+        }
+    }
+
+    #[must_use]
+    pub fn with_background(viewport: Viewport, background: Rgba) -> Self {
+        let mut renderer = Self::new(viewport);
+        renderer.background = background;
+        renderer
+    }
+
+    #[must_use]
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::ALL);
+        }
+    }
+
+    pub fn set_background(&mut self, background: Rgba) {
+        if self.background != background {
+            self.background = background;
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+        }
+    }
+
+    #[must_use]
+    pub fn background(&self) -> Rgba {
+        self.background
+    }
+
+    /// Append an author stylesheet. Stylesheets are reapplied in order on the
+    /// next render.
+    pub fn add_author_css(&mut self, css: &str) {
+        self.author_css.push(css.to_owned());
+        self.pending_dirty = self.pending_dirty.union(DirtyFlags::ALL);
+    }
+
+    pub fn clear_author_css(&mut self) {
+        if !self.author_css.is_empty() {
+            self.author_css.clear();
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::ALL);
+        }
+    }
+
+    #[must_use]
+    pub fn author_css(&self) -> &[String] {
+        &self.author_css
+    }
+
+    /// Parse an HTML document. The previous rendering state is discarded; the
+    /// next render starts at the style stage.
+    pub fn load_html(&mut self, html: &str) -> Result<(), RenderError> {
+        let document = parse_document(html)?;
+        self.load_document(document);
+        Ok(())
+    }
+
+    /// Adopt a caller-provided DOM document. This lets higher layers build or
+    /// mutate a document through `aegis-dom` and then render it through the
+    /// same staged pipeline. Previous rendering state is discarded.
+    pub fn load_document(&mut self, document: Document) {
+        self.document = Some(document);
+        self.styles = None;
+        self.layout = None;
+        self.frame = None;
+        self.pending_dirty = DirtyFlags::ALL;
+    }
+
+    #[must_use]
+    pub fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
+    }
+
+    /// Mutable access to the loaded document. DOM mutation methods record
+    /// dirty flags that [`Renderer::render`] consumes on the next frame.
+    pub fn document_mut(&mut self) -> Option<&mut Document> {
+        self.document.as_mut()
+    }
+
+    #[must_use]
+    pub fn styles(&self) -> Option<&StyledDocument> {
+        self.styles.as_ref()
+    }
+
+    #[must_use]
+    pub fn layout(&self) -> Option<&LayoutTree> {
+        self.layout.as_ref()
+    }
+
+    #[must_use]
+    pub fn frame(&self) -> Option<&CompositorFrame> {
+        self.frame.as_ref()
+    }
+
+    /// Run the invalidated pipeline stages.
+    pub fn render(&mut self) -> Result<RenderUpdate, RenderError> {
+        if self.document.is_none() {
+            return Err(RenderError::NoDocument);
+        }
+        if !self.viewport.width.is_finite()
+            || !self.viewport.height.is_finite()
+            || self.viewport.width <= 0.0
+            || self.viewport.height <= 0.0
+        {
+            return Err(RenderError::InvalidViewport);
+        }
+
+        let document_dirty = self
+            .document
+            .as_mut()
+            .map_or(DirtyFlags::CLEAN, Document::take_dirty);
+        let dirty = document_dirty.union(self.pending_dirty);
+        self.pending_dirty = DirtyFlags::CLEAN;
+
+        let mut update = RenderUpdate::default();
+
+        if self.styles.is_none() || dirty.contains(DirtyFlags::STYLE) {
+            let styles = {
+                let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
+                self.compute_styles(document)?
+            };
+            self.styles = Some(styles);
+            update.restyled = true;
+        }
+
+        if update.restyled || self.layout.is_none() || dirty.contains(DirtyFlags::LAYOUT) {
+            let previous_scroll = self.layout.as_ref().map(|layout| {
+                (
+                    layout.viewport_scroll(),
+                    layout.scroll_offsets().collect::<Vec<_>>(),
+                )
+            });
+            let new_layout = {
+                let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
+                let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
+                LayoutEngine::new(self.viewport).layout(document, styles)?
+            };
+            self.layout = Some(restore_scroll(new_layout, previous_scroll));
+            update.relaid_out = true;
+        }
+
+        if update.restyled
+            || update.relaid_out
+            || self.frame.is_none()
+            || dirty.contains(DirtyFlags::PAINT)
+        {
+            let frame = {
+                let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
+                let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
+                let layout = self.layout.as_ref().ok_or(RenderError::NoDocument)?;
+                paint::build_frame(document, styles, layout, self.background)?
+            };
+            self.frame = Some(frame);
+            update.repainted = true;
+        }
+
+        Ok(update)
+    }
+
+    /// Rasterize the current compositor frame with the deterministic software
+    /// rasterizer.
+    pub fn rasterize(&self) -> Result<RasterImage, RenderError> {
+        let frame = self.frame.as_ref().ok_or(RenderError::NoFrame)?;
+        Ok(SoftwareRasterizer::new().rasterize(frame)?)
+    }
+
+    /// Scroll a scroll container identified by its DOM element. Returns false
+    /// if the element is not scrollable in the current layout.
+    pub fn scroll_to(&mut self, node: NodeId, x: f32, y: f32) -> bool {
+        let Some(layout) = self.layout.as_mut() else {
+            return false;
+        };
+        let before = layout.scroll_offset(node);
+        if !layout.scroll_to(node, x, y) {
+            return false;
+        }
+        if layout.scroll_offset(node) != before {
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+        }
+        true
+    }
+
+    pub fn scroll_by(&mut self, node: NodeId, dx: f32, dy: f32) -> bool {
+        let Some(layout) = self.layout.as_mut() else {
+            return false;
+        };
+        let before = layout.scroll_offset(node);
+        if !layout.scroll_by(node, dx, dy) {
+            return false;
+        }
+        if layout.scroll_offset(node) != before {
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+        }
+        true
+    }
+
+    /// Scroll the root viewport without relayout.
+    pub fn scroll_viewport_to(&mut self, x: f32, y: f32) -> bool {
+        let Some(layout) = self.layout.as_mut() else {
+            return false;
+        };
+        let before = layout.viewport_scroll();
+        if !layout.scroll_viewport_to(x, y) {
+            return false;
+        }
+        if layout.viewport_scroll() != before {
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+        }
+        true
+    }
+
+    pub fn scroll_viewport_by(&mut self, dx: f32, dy: f32) -> bool {
+        let Some(layout) = self.layout.as_mut() else {
+            return false;
+        };
+        let before = layout.viewport_scroll();
+        if !layout.scroll_viewport_by(dx, dy) {
+            return false;
+        }
+        if layout.viewport_scroll() != before {
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+        }
+        true
+    }
+
+    fn compute_styles(&self, document: &Document) -> Result<StyledDocument, RenderError> {
+        let media = MediaContext {
+            width: self.viewport.width,
+            height: self.viewport.height,
+            ..MediaContext::default()
+        };
+        let mut engine = StyleEngine::with_media(media);
+        for css in &self.author_css {
+            engine.add_author_css(css);
+        }
+        for css in extract_document_styles(document) {
+            engine.add_author_css(&css);
+        }
+        Ok(engine.compute_styles(document)?)
+    }
+}
+
+/// Parse, style, lay out, and paint an HTML document in one call.
+pub fn render_html(html: &str, css: &str, viewport: Viewport) -> Result<Renderer, RenderError> {
+    let mut renderer = Renderer::new(viewport);
+    if !css.is_empty() {
+        renderer.add_author_css(css);
+    }
+    renderer.load_html(html)?;
+    renderer.render()?;
+    Ok(renderer)
+}
+
+fn extract_document_styles(document: &Document) -> Vec<String> {
+    let mut sheets = Vec::new();
+    let root = document.root();
+    let Ok(descendants) = document.descendants(root) else {
+        return sheets;
+    };
+    for node in descendants {
+        let Ok(node_ref) = document.node(node) else {
+            continue;
+        };
+        let NodeKind::Element(data) = node_ref.kind() else {
+            continue;
+        };
+        if data.name() != "style" {
+            continue;
+        }
+        if let Ok(css) = document.text_content(node) {
+            if !css.is_empty() {
+                sheets.push(css);
+            }
+        }
+    }
+    sheets
+}
+
+fn restore_scroll(
+    mut layout: LayoutTree,
+    previous: Option<(Point, Vec<(NodeId, Point)>)>,
+) -> LayoutTree {
+    if let Some((viewport_scroll, offsets)) = previous {
+        layout.scroll_viewport_to(viewport_scroll.x, viewport_scroll.y);
+        for (node, offset) in offsets {
+            layout.scroll_to(node, offset.x, offset.y);
+        }
+    }
+    layout
+}

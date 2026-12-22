@@ -1,0 +1,296 @@
+use aegis_compositor::{
+    BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, Layer, LayerId,
+    PaintBorder, Rgba, SoftwareRasterizer, TextPaint, Transform, decode_frame, encode_frame,
+};
+use aegis_core::{Point, Rect, Size};
+
+fn solid_red_frame(width: f32, height: f32) -> CompositorFrame {
+    let mut list = DisplayList::new();
+    list.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::new(255, 0, 0, 255));
+    let mut frame = CompositorFrame::new(Size { width, height });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(
+        LayerId(0),
+        Rect::new(0.0, 0.0, width, height),
+        list,
+    ));
+    frame
+}
+
+#[test]
+fn rgba_source_over_and_coverage_blending() {
+    let red = Rgba::new(255, 0, 0, 255);
+    let white = Rgba::WHITE;
+    assert_eq!(red.over(white), red);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    assert_eq!(transparent.over(white), white);
+    let half_red = Rgba::new(255, 0, 0, 128);
+    let blended = half_red.over(Rgba::new(0, 0, 255, 255));
+    assert_eq!(blended.a, 255);
+    assert!(blended.r > 120 && blended.r < 140);
+    assert!(blended.b > 120 && blended.b < 140);
+    let covered = red.over_with_coverage(white, 0.5);
+    let (r, g, b) = (covered.r, covered.g, covered.b);
+    assert!(r > 250 && g > 120 && g < 140 && b > 120 && b < 140);
+}
+
+#[test]
+fn display_list_validation_checks_stack_balance_and_bounds() {
+    let mut list = DisplayList::new();
+    list.push_clip(Rect::new(0.0, 0.0, 10.0, 10.0));
+    list.push_transform(Transform::translation(2.0, 3.0));
+    list.fill_rect(Rect::new(0.0, 0.0, 5.0, 5.0), Rgba::new(0, 0, 0, 255));
+    list.pop_transform();
+    list.pop_clip();
+    assert!(list.validate().is_ok());
+    assert_eq!(list.items().len(), 5);
+
+    let mut unbalanced = DisplayList::new();
+    unbalanced.push_clip(Rect::new(0.0, 0.0, 1.0, 1.0));
+    assert!(matches!(
+        unbalanced.validate(),
+        Err(CompositorError::InvalidFrame(_))
+    ));
+
+    let mut empty_clip = DisplayList::new();
+    empty_clip.pop_clip();
+    assert!(empty_clip.validate().is_err());
+
+    let mut nan_rect = DisplayList::new();
+    nan_rect.fill_rect(Rect::new(f32::NAN, 0.0, 1.0, 1.0), Rgba::new(0, 0, 0, 255));
+    assert!(nan_rect.validate().is_err());
+
+    let mut negative_border = DisplayList::new();
+    negative_border.border(PaintBorder {
+        rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+        widths: [1.0, -1.0, 1.0, 1.0],
+        colors: [Rgba::BLACK; 4],
+        styles: [BorderStyle::Solid; 4],
+    });
+    assert!(negative_border.validate().is_err());
+
+    let mut transparent = DisplayList::new();
+    transparent.fill_rect(Rect::new(0.0, 0.0, 1.0, 1.0), Rgba::TRANSPARENT);
+    assert!(transparent.is_empty());
+}
+
+#[test]
+fn frame_roundtrip_preserves_items_and_colors() {
+    let mut list = DisplayList::new();
+    list.fill_rect(Rect::new(1.0, 2.0, 30.0, 40.0), Rgba::new(10, 20, 30, 255));
+    list.border(PaintBorder {
+        rect: Rect::new(1.0, 2.0, 30.0, 40.0),
+        widths: [1.0, 2.0, 3.0, 4.0],
+        colors: [Rgba::new(1, 2, 3, 4); 4],
+        styles: [
+            BorderStyle::Solid,
+            BorderStyle::Dashed,
+            BorderStyle::Dotted,
+            BorderStyle::Double,
+        ],
+    });
+    list.push_clip(Rect::new(0.0, 0.0, 64.0, 64.0));
+    list.push_transform(Transform::translation(5.0, 6.0));
+    list.text(TextPaint {
+        origin: Point { x: 2.0, y: 12.0 },
+        text: "Hi".to_owned(),
+        font_family: "serif".to_owned(),
+        font_size: 14.0,
+        font_weight: 700,
+        italic: true,
+        color: Rgba::BLACK,
+    });
+    list.image(
+        Rect::new(4.0, 4.0, 8.0, 8.0),
+        99,
+        Rgba::new(100, 100, 100, 255),
+    );
+    list.pop_transform();
+    list.pop_clip();
+
+    let mut frame = CompositorFrame::new(Size {
+        width: 64.0,
+        height: 48.0,
+    });
+    frame.background = Rgba::new(240, 241, 242, 255);
+    let mut layer = Layer::new(LayerId(3), Rect::new(0.0, 0.0, 64.0, 48.0), list);
+    layer.offset = Point { x: 1.5, y: -2.0 };
+    frame.add_layer(layer);
+    frame.set_damage(vec![Rect::new(0.0, 0.0, 64.0, 48.0)]);
+
+    let encoded = encode_frame(&frame).expect("encode");
+    assert!(encoded.starts_with(b"AEGISFR1"));
+    let decoded = decode_frame(&encoded).expect("decode");
+    assert_eq!(decoded, frame);
+    assert_eq!(decoded.layers[0].display_list.items().len(), 8);
+}
+
+#[test]
+fn malformed_encoded_frames_return_errors_without_panicking() {
+    let frame = solid_red_frame(16.0, 16.0);
+    let encoded = encode_frame(&frame).expect("encode");
+    assert!(decode_frame(b"").is_err());
+    assert!(decode_frame(b"not a frame").is_err());
+    assert!(decode_frame(&encoded[..encoded.len() - 1]).is_err());
+    assert!(decode_frame(b"AEGISFR1").is_err());
+
+    // Deterministic mutation smoke: every single-byte corruption must return
+    // either Ok or Err, never panic.
+    for index in 0..encoded.len().min(128) {
+        for mask in [0x01_u8, 0x80, 0xff] {
+            let mut mutated = encoded.clone();
+            mutated[index] ^= mask;
+            let _ = decode_frame(&mutated);
+        }
+    }
+
+    let mut huge = encoded.clone();
+    huge.truncate(16);
+    huge.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert!(decode_frame(&huge).is_err());
+}
+
+#[test]
+fn rasterizer_paints_background_rects_clips_and_offsets() {
+    let mut list = DisplayList::new();
+    list.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::new(255, 0, 0, 255));
+    list.push_clip(Rect::new(0.0, 0.0, 4.0, 10.0));
+    list.fill_rect(Rect::new(6.0, 0.0, 10.0, 10.0), Rgba::new(0, 255, 0, 255));
+    list.pop_clip();
+
+    let mut frame = CompositorFrame::new(Size {
+        width: 20.0,
+        height: 12.0,
+    });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(
+        LayerId(0),
+        Rect::new(0.0, 0.0, 20.0, 12.0),
+        list,
+    ));
+    let image = SoftwareRasterizer::new()
+        .rasterize(&frame)
+        .expect("rasterize");
+    assert_eq!(image.width(), 20);
+    assert_eq!(image.height(), 12);
+    assert_eq!(image.pixel(2, 2), Some(Rgba::new(255, 0, 0, 255)));
+    // The green rect is clipped entirely (x=6 is outside x < 4); red underneath.
+    assert_eq!(image.pixel(7, 2), Some(Rgba::new(255, 0, 0, 255)));
+    assert_eq!(image.pixel(19, 11), Some(Rgba::WHITE));
+    assert_eq!(image.pixel(20, 0), None);
+    assert_eq!(image.to_rgba8().len(), 20 * 12 * 4);
+
+    let mut shifted = CompositorFrame::new(Size {
+        width: 20.0,
+        height: 12.0,
+    });
+    let mut list = DisplayList::new();
+    list.fill_rect(Rect::new(0.0, 0.0, 5.0, 5.0), Rgba::new(0, 0, 255, 255));
+    shifted.add_layer(
+        Layer::new(LayerId(1), Rect::new(0.0, 0.0, 20.0, 12.0), list)
+            .with_offset(Point { x: 4.0, y: 3.0 }),
+    );
+    let image = SoftwareRasterizer::with_background(Rgba::new(255, 255, 0, 255))
+        .rasterize(&shifted)
+        .expect("rasterize shifted");
+    assert_eq!(image.pixel(3, 3), Some(Rgba::new(255, 255, 0, 255)));
+    assert_eq!(image.pixel(4, 3), Some(Rgba::new(0, 0, 255, 255)));
+    assert_eq!(image.pixel(8, 7), Some(Rgba::new(0, 0, 255, 255)));
+    assert_eq!(image.pixel(9, 8), Some(Rgba::new(255, 255, 0, 255)));
+}
+
+#[test]
+fn rasterizer_antialiases_fractional_rect_edges() {
+    let mut list = DisplayList::new();
+    list.fill_rect(Rect::new(0.5, 0.0, 1.0, 1.0), Rgba::new(0, 0, 0, 255));
+    let mut frame = CompositorFrame::new(Size {
+        width: 2.0,
+        height: 1.0,
+    });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(LayerId(0), Rect::new(0.0, 0.0, 2.0, 1.0), list));
+    let image = SoftwareRasterizer::new().rasterize(&frame).expect("raster");
+    let left = image.pixel(0, 0).expect("left pixel");
+    let right = image.pixel(1, 0).expect("right pixel");
+    assert!(left.r >= 127 && left.r <= 128);
+    assert!(right.r >= 127 && right.r <= 128);
+    assert_eq!(left.a, 255);
+}
+
+#[test]
+fn rasterizer_paints_borders_text_and_images() {
+    let mut list = DisplayList::new();
+    list.border(PaintBorder {
+        rect: Rect::new(2.0, 2.0, 20.0, 12.0),
+        widths: [2.0, 2.0, 2.0, 2.0],
+        colors: [Rgba::new(255, 0, 0, 255); 4],
+        styles: [
+            BorderStyle::Solid,
+            BorderStyle::Dashed,
+            BorderStyle::Dotted,
+            BorderStyle::Double,
+        ],
+    });
+    list.text(TextPaint {
+        origin: Point { x: 4.0, y: 12.0 },
+        text: "A".to_owned(),
+        font_family: "serif".to_owned(),
+        font_size: 12.0,
+        font_weight: 400,
+        italic: false,
+        color: Rgba::BLACK,
+    });
+    list.image(
+        Rect::new(30.0, 2.0, 8.0, 8.0),
+        7,
+        Rgba::new(120, 120, 120, 255),
+    );
+    let mut frame = CompositorFrame::new(Size {
+        width: 48.0,
+        height: 24.0,
+    });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(
+        LayerId(0),
+        Rect::new(0.0, 0.0, 48.0, 24.0),
+        list,
+    ));
+    let image = SoftwareRasterizer::new().rasterize(&frame).expect("raster");
+    assert_eq!(image.pixel(2, 2), Some(Rgba::new(255, 0, 0, 255)));
+    // Image placeholder has a black top outline and gray interior.
+    assert_eq!(image.pixel(30, 2), Some(Rgba::BLACK));
+    assert_eq!(image.pixel(30, 3), Some(Rgba::new(120, 120, 120, 255)));
+    // The glyph paints at least one non-background pixel.
+    let glyph_pixels = (0..24)
+        .flat_map(|y| (0..24).map(move |x| (x, y)))
+        .filter(|&(x, y)| image.pixel(x, y).is_some_and(|pixel| pixel != Rgba::WHITE))
+        .count();
+    assert!(glyph_pixels > 10);
+}
+
+#[test]
+fn rasterizer_rejects_oversized_and_invalid_frames() {
+    let too_wide = solid_red_frame(16_385.0, 10.0);
+    assert!(matches!(
+        SoftwareRasterizer::new().rasterize(&too_wide),
+        Err(CompositorError::LimitExceeded(_))
+    ));
+    assert!(too_wide.validate().is_err());
+
+    let invalid = CompositorFrame::new(Size {
+        width: 0.0,
+        height: 10.0,
+    });
+    assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn display_list_bounds_account_for_clip_and_transforms() {
+    let mut list = DisplayList::new();
+    list.push_transform(Transform::translation(10.0, 20.0));
+    list.fill_rect(Rect::new(1.0, 2.0, 4.0, 5.0), Rgba::BLACK);
+    list.pop_transform();
+    let bounds = list.bounds().expect("bounds");
+    assert_eq!(bounds, Rect::new(11.0, 22.0, 4.0, 5.0));
+    assert!(matches!(list.items()[0], DisplayItem::PushTransform { .. }));
+}

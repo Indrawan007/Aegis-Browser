@@ -20,7 +20,9 @@ fuzz_target!(|data: &[u8]| {
         max_depth: 128,
     };
     let mut parser = HtmlParser::with_limits(limits);
-    parser.feed_str(&html);
+    if parser.feed(&html).is_err() {
+        return;
+    }
     if parser.finish().is_err() {
         return;
     }

@@ -2,13 +2,19 @@
 resolver = "2"
 exclude = ["fuzz"]
 members = [
+    "crates/aegis-compositor",
     "crates/aegis-core",
     "crates/aegis-css",
     "crates/aegis-dom",
     "crates/aegis-html",
     "crates/aegis-ipc",
+    "crates/aegis-js",
+    "crates/aegis-layout",
+    "crates/aegis-network",
+    "crates/aegis-renderer",
     "crates/aegis-security",
     "crates/aegis-style",
+    "crates/aegis-webapi",
 ]
 
 [workspace.package]
@@ -18,13 +24,19 @@ rust-version = "1.85"
 publish = false
 
 [workspace.dependencies]
+aegis-compositor = { path = "crates/aegis-compositor" }
 aegis-core = { path = "crates/aegis-core" }
 aegis-css = { path = "crates/aegis-css" }
 aegis-dom = { path = "crates/aegis-dom" }
 aegis-html = { path = "crates/aegis-html" }
 aegis-ipc = { path = "crates/aegis-ipc" }
+aegis-js = { path = "crates/aegis-js" }
+aegis-layout = { path = "crates/aegis-layout" }
+aegis-network = { path = "crates/aegis-network" }
+aegis-renderer = { path = "crates/aegis-renderer" }
 aegis-security = { path = "crates/aegis-security" }
 aegis-style = { path = "crates/aegis-style" }
+aegis-webapi = { path = "crates/aegis-webapi" }
 postcard = { version = "1.1", features = ["alloc"] }
 psl = "2.1"
 serde = { version = "1.0", features = ["derive"] }

@@ -1,0 +1,409 @@
+use aegis_core::{Point, Rect};
+
+use crate::{CompositorError, Rgba};
+
+/// Upper bound on paint commands in a single display list.
+pub const MAX_DISPLAY_ITEMS: usize = 1_000_000;
+const MAX_NESTING: usize = 64;
+const MAX_TEXT_BYTES: usize = 1 << 20;
+
+/// An axis-aligned translation and scale transform.
+///
+/// M3 only needs transforms that preserve axis alignment; rotations and
+/// arbitrary matrices are deliberately left for a later compositor milestone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub translate_x: f32,
+    pub translate_y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    pub const IDENTITY: Self = Self {
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+    };
+
+    #[must_use]
+    pub const fn translation(x: f32, y: f32) -> Self {
+        Self {
+            translate_x: x,
+            translate_y: y,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn scale(x: f32, y: f32) -> Self {
+        Self {
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale_x: x,
+            scale_y: y,
+        }
+    }
+
+    #[must_use]
+    pub fn is_identity(self) -> bool {
+        self.translate_x == 0.0
+            && self.translate_y == 0.0
+            && self.scale_x == 1.0
+            && self.scale_y == 1.0
+    }
+
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.translate_x.is_finite()
+            && self.translate_y.is_finite()
+            && self.scale_x.is_finite()
+            && self.scale_y.is_finite()
+    }
+
+    #[must_use]
+    pub fn apply_point(self, point: Point) -> Point {
+        Point {
+            x: point.x * self.scale_x + self.translate_x,
+            y: point.y * self.scale_y + self.translate_y,
+        }
+    }
+
+    /// Apply this transform to an axis-aligned rectangle, normalizing the
+    /// result when a scale is negative.
+    #[must_use]
+    pub fn apply_rect(self, rect: Rect) -> Rect {
+        let a = self.apply_point(Point {
+            x: rect.x,
+            y: rect.y,
+        });
+        let b = self.apply_point(Point {
+            x: rect.right(),
+            y: rect.bottom(),
+        });
+        Rect::new(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (b.x - a.x).abs(),
+            (b.y - a.y).abs(),
+        )
+    }
+
+    /// Compose `inner` (applied first) with `self` (applied second).
+    #[must_use]
+    pub fn then(self, inner: Self) -> Self {
+        Self {
+            translate_x: inner.translate_x * self.scale_x + self.translate_x,
+            translate_y: inner.translate_y * self.scale_y + self.translate_y,
+            scale_x: inner.scale_x * self.scale_x,
+            scale_y: inner.scale_y * self.scale_y,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+/// A border command with per-side widths, colors, and styles in
+/// top/right/bottom/left order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintBorder {
+    pub rect: Rect,
+    pub widths: [f32; 4],
+    pub colors: [Rgba; 4],
+    pub styles: [BorderStyle; 4],
+}
+
+/// A text run. `origin` is the baseline start in the current coordinate space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPaint {
+    pub origin: Point,
+    pub text: String,
+    pub font_family: String,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub italic: bool,
+    pub color: Rgba,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DisplayItem {
+    FillRect {
+        rect: Rect,
+        color: Rgba,
+    },
+    Border(PaintBorder),
+    Text(TextPaint),
+    /// A placeholder for a decoded image. The M3 compositor does not decode
+    /// images; the renderer may still reserve geometry and paint a tinted box.
+    Image {
+        rect: Rect,
+        image_id: u64,
+        color: Rgba,
+    },
+    PushClip {
+        rect: Rect,
+    },
+    PopClip,
+    PushTransform {
+        transform: Transform,
+    },
+    PopTransform,
+}
+
+/// An ordered, pointer-free paint command list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DisplayList {
+    items: Vec<DisplayItem>,
+}
+
+impl DisplayList {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn items(&self) -> &[DisplayItem] {
+        &self.items
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn fill_rect(&mut self, rect: Rect, color: Rgba) {
+        if !color.is_transparent() {
+            self.items.push(DisplayItem::FillRect { rect, color });
+        }
+    }
+
+    pub fn border(&mut self, border: PaintBorder) {
+        self.items.push(DisplayItem::Border(border));
+    }
+
+    pub fn text(&mut self, text: TextPaint) {
+        if !text.text.is_empty() {
+            self.items.push(DisplayItem::Text(text));
+        }
+    }
+
+    pub fn image(&mut self, rect: Rect, image_id: u64, color: Rgba) {
+        self.items.push(DisplayItem::Image {
+            rect,
+            image_id,
+            color,
+        });
+    }
+
+    pub fn push_clip(&mut self, rect: Rect) {
+        self.items.push(DisplayItem::PushClip { rect });
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.items.push(DisplayItem::PopClip);
+    }
+
+    pub fn push_transform(&mut self, transform: Transform) {
+        self.items.push(DisplayItem::PushTransform { transform });
+    }
+
+    pub fn pop_transform(&mut self) {
+        self.items.push(DisplayItem::PopTransform);
+    }
+
+    /// Check bounds, finite values, and balanced clip/transform stacks.
+    pub fn validate(&self) -> Result<(), CompositorError> {
+        if self.items.len() > MAX_DISPLAY_ITEMS {
+            return Err(CompositorError::LimitExceeded("display list item count"));
+        }
+        let mut clip_depth = 0_usize;
+        let mut transform_depth = 0_usize;
+        for item in &self.items {
+            match item {
+                DisplayItem::FillRect { rect, .. } | DisplayItem::Image { rect, .. } => {
+                    validate_rect(*rect)?;
+                }
+                DisplayItem::Border(border) => {
+                    validate_rect(border.rect)?;
+                    for width in border.widths {
+                        if !width.is_finite() || width < 0.0 {
+                            return Err(CompositorError::InvalidFrame(
+                                "border width must be finite and non-negative",
+                            ));
+                        }
+                    }
+                }
+                DisplayItem::Text(text) => {
+                    if text.text.len() > MAX_TEXT_BYTES {
+                        return Err(CompositorError::LimitExceeded("text run length"));
+                    }
+                    if !text.origin.x.is_finite()
+                        || !text.origin.y.is_finite()
+                        || !text.font_size.is_finite()
+                        || text.font_size < 0.0
+                    {
+                        return Err(CompositorError::InvalidFrame(
+                            "text origin/font size must be finite",
+                        ));
+                    }
+                }
+                DisplayItem::PushClip { rect } => {
+                    validate_rect(*rect)?;
+                    clip_depth += 1;
+                    if clip_depth > MAX_NESTING {
+                        return Err(CompositorError::LimitExceeded("clip nesting"));
+                    }
+                }
+                DisplayItem::PopClip => {
+                    if clip_depth == 0 {
+                        return Err(CompositorError::InvalidFrame(
+                            "unbalanced PopClip in display list",
+                        ));
+                    }
+                    clip_depth -= 1;
+                }
+                DisplayItem::PushTransform { transform } => {
+                    if !transform.is_finite() {
+                        return Err(CompositorError::InvalidFrame(
+                            "transform values must be finite",
+                        ));
+                    }
+                    transform_depth += 1;
+                    if transform_depth > MAX_NESTING {
+                        return Err(CompositorError::LimitExceeded("transform nesting"));
+                    }
+                }
+                DisplayItem::PopTransform => {
+                    if transform_depth == 0 {
+                        return Err(CompositorError::InvalidFrame(
+                            "unbalanced PopTransform in display list",
+                        ));
+                    }
+                    transform_depth -= 1;
+                }
+            }
+        }
+        if clip_depth != 0 || transform_depth != 0 {
+            return Err(CompositorError::InvalidFrame(
+                "unbalanced clip/transform stack",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Approximate painted bounds in the display list's own coordinate space.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Rect> {
+        let mut bounds: Option<Rect> = None;
+        let mut transform = Transform::IDENTITY;
+        let mut stack = Vec::new();
+        for item in &self.items {
+            match item {
+                DisplayItem::FillRect { rect, .. }
+                | DisplayItem::Image { rect, .. }
+                | DisplayItem::Border(PaintBorder { rect, .. }) => {
+                    union_rect(&mut bounds, transform.apply_rect(*rect));
+                }
+                DisplayItem::Text(text) => {
+                    let width = approximate_text_width(&text.text, text.font_size);
+                    let rect = Rect::new(
+                        text.origin.x,
+                        text.origin.y - text.font_size * 0.8,
+                        width,
+                        text.font_size,
+                    );
+                    union_rect(&mut bounds, transform.apply_rect(rect));
+                }
+                DisplayItem::PushClip { rect } => {
+                    union_rect(&mut bounds, transform.apply_rect(*rect));
+                }
+                DisplayItem::PushTransform { transform: inner } => {
+                    stack.push(transform);
+                    transform = transform.then(*inner);
+                }
+                DisplayItem::PopTransform => {
+                    if let Some(previous) = stack.pop() {
+                        transform = previous;
+                    }
+                }
+                DisplayItem::PopClip => {}
+            }
+        }
+        bounds
+    }
+}
+
+fn validate_rect(rect: Rect) -> Result<(), CompositorError> {
+    if !rect.x.is_finite()
+        || !rect.y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+        || rect.width < 0.0
+        || rect.height < 0.0
+    {
+        return Err(CompositorError::InvalidFrame(
+            "rectangle values must be finite and non-negative",
+        ));
+    }
+    Ok(())
+}
+
+fn union_rect(bounds: &mut Option<Rect>, rect: Rect) {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    *bounds = Some(match *bounds {
+        None => rect,
+        Some(current) => {
+            let x = current.x.min(rect.x);
+            let y = current.y.min(rect.y);
+            let right = current.right().max(rect.right());
+            let bottom = current.bottom().max(rect.bottom());
+            Rect::new(x, y, right - x, bottom - y)
+        }
+    });
+}
+
+#[must_use]
+pub fn approximate_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii() && ch != '\n' {
+                font_size * 0.6
+            } else if ch == '\n' {
+                0.0
+            } else {
+                font_size
+            }
+        })
+        .sum()
+}
