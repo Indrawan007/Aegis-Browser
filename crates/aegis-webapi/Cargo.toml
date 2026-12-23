@@ -8,14 +8,14 @@ description = "DOM bindings, events, timers, and basic Web APIs for Aegis script
 
 [dependencies]
 aegis-core.workspace = true
+aegis-css.workspace = true
 aegis-dom.workspace = true
+aegis-html.workspace = true
 aegis-ipc.workspace = true
 aegis-js.workspace = true
+aegis-style.workspace = true
 thiserror.workspace = true
 url.workspace = true
-
-[dev-dependencies]
-aegis-html.workspace = true
 
 [lints]
 workspace = true

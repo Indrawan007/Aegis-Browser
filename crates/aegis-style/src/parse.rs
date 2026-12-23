@@ -7,8 +7,9 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderStyle, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow,
-    JustifyContent, Overflow, Position, TextAlign, TextDecorationLine,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, Display, FlexDirection, FlexWrap,
+    FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow, Position, TextAlign,
+    TextDecorationLine, VerticalAlign,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +24,7 @@ pub enum Longhand {
     Left,
     Width,
     Height,
+    MinWidth,
     MaxWidth,
     MarginTop,
     MarginRight,
@@ -50,6 +52,10 @@ pub enum Longhand {
     FontStyle,
     LineHeight,
     TextAlign,
+    VerticalAlign,
+    BorderCollapse,
+    BorderSpacing,
+    ListStyleType,
     TextDecorationLine,
     OverflowX,
     OverflowY,
@@ -80,6 +86,7 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Left,
     Longhand::Width,
     Longhand::Height,
+    Longhand::MinWidth,
     Longhand::MaxWidth,
     Longhand::MarginTop,
     Longhand::MarginRight,
@@ -107,6 +114,10 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::FontStyle,
     Longhand::LineHeight,
     Longhand::TextAlign,
+    Longhand::VerticalAlign,
+    Longhand::BorderCollapse,
+    Longhand::BorderSpacing,
+    Longhand::ListStyleType,
     Longhand::TextDecorationLine,
     Longhand::OverflowX,
     Longhand::OverflowY,
@@ -140,6 +151,7 @@ impl Longhand {
             "left" => Self::Left,
             "width" => Self::Width,
             "height" => Self::Height,
+            "min-width" => Self::MinWidth,
             "max-width" => Self::MaxWidth,
             "margin-top" => Self::MarginTop,
             "margin-right" => Self::MarginRight,
@@ -167,6 +179,10 @@ impl Longhand {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "vertical-align" => Self::VerticalAlign,
+            "border-collapse" => Self::BorderCollapse,
+            "border-spacing" => Self::BorderSpacing,
+            "list-style-type" => Self::ListStyleType,
             "text-decoration-line" => Self::TextDecorationLine,
             "overflow-x" => Self::OverflowX,
             "overflow-y" => Self::OverflowY,
@@ -199,6 +215,9 @@ impl Longhand {
                 | Self::FontStyle
                 | Self::LineHeight
                 | Self::TextAlign
+                | Self::BorderCollapse
+                | Self::BorderSpacing
+                | Self::ListStyleType
         )
     }
 }
@@ -323,6 +342,13 @@ pub enum SpecifiedValue {
     FontStyle(FontStyle),
     LineHeight(SpecifiedLineHeight),
     TextAlign(TextAlign),
+    VerticalAlign(VerticalAlign),
+    BorderCollapse(BorderCollapse),
+    BorderSpacing {
+        horizontal: Length,
+        vertical: Length,
+    },
+    ListStyleType(ListStyleType),
     TextDecorationLine(TextDecorationLine),
     Overflow(Overflow),
     FlexDirection(FlexDirection),
@@ -348,8 +374,83 @@ fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
         "justify" => TextAlign::Justify,
         "start" => TextAlign::Start,
         "end" => TextAlign::End,
+        "-webkit-left" | "-moz-left" => TextAlign::LegacyLeft,
+        "-webkit-right" | "-moz-right" => TextAlign::LegacyRight,
+        "-webkit-center" | "-moz-center" => TextAlign::LegacyCenter,
         _ => return None,
     })
+}
+
+fn parse_vertical_align(values: &[ComponentValue]) -> Option<VerticalAlign> {
+    let Some(ident) = parse_ident(values) else {
+        // Raising text by a length is not supported.
+        return LengthPercentage::parse(values).map(|_| VerticalAlign::Baseline);
+    };
+    Some(match ident.to_ascii_lowercase().as_str() {
+        "top" => VerticalAlign::Top,
+        "middle" => VerticalAlign::Middle,
+        "bottom" => VerticalAlign::Bottom,
+        "baseline" | "sub" | "super" | "text-top" | "text-bottom" => VerticalAlign::Baseline,
+        _ => return None,
+    })
+}
+
+fn parse_border_collapse(values: &[ComponentValue]) -> Option<BorderCollapse> {
+    Some(match parse_ident(values)?.to_ascii_lowercase().as_str() {
+        "separate" => BorderCollapse::Separate,
+        "collapse" => BorderCollapse::Collapse,
+        _ => return None,
+    })
+}
+
+fn parse_border_spacing(values: &[ComponentValue]) -> Option<SpecifiedValue> {
+    let length = |part: &[ComponentValue]| match parse_non_negative_length_percentage(part)? {
+        LengthPercentage::Length(length) => Some(length),
+        LengthPercentage::Percent(_) => None,
+    };
+    let (horizontal, vertical) = match whitespace_parts(values).as_slice() {
+        [both] => (length(both)?, length(both)?),
+        [horizontal, vertical] => (length(horizontal)?, length(vertical)?),
+        _ => return None,
+    };
+    Some(SpecifiedValue::BorderSpacing {
+        horizontal,
+        vertical,
+    })
+}
+
+/// `list-style`. The marker position and image are recognized but not used.
+fn parse_list_style_shorthand(
+    values: &[ComponentValue],
+) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let mut list_type = None;
+    let mut none = false;
+    for part in whitespace_parts(values) {
+        if let [
+            ComponentValue::Token(Token::Url(_)) | ComponentValue::Function { .. },
+        ] = part
+        {
+            continue;
+        }
+        let ident = parse_ident(part)?;
+        if ident.eq_ignore_ascii_case("none") {
+            none = true;
+        } else if !ident.eq_ignore_ascii_case("inside") && !ident.eq_ignore_ascii_case("outside") {
+            if list_type.is_some() {
+                return None;
+            }
+            list_type = Some(ListStyleType::parse(ident));
+        }
+    }
+    let default = if none {
+        ListStyleType::None
+    } else {
+        ListStyleType::Disc
+    };
+    Some(vec![(
+        Longhand::ListStyleType,
+        SpecifiedValue::ListStyleType(list_type.unwrap_or(default)),
+    )])
 }
 
 fn whitespace_parts(values: &[ComponentValue]) -> Vec<&[ComponentValue]> {
@@ -684,7 +785,9 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::Top | Longhand::Right | Longhand::Bottom | Longhand::Left => {
             SpecifiedValue::Margin(parse_margin_spec(values)?)
         }
-        Longhand::Width | Longhand::Height => SpecifiedValue::Size(parse_size_spec(values)?),
+        Longhand::Width | Longhand::Height | Longhand::MinWidth => {
+            SpecifiedValue::Size(parse_size_spec(values)?)
+        }
         Longhand::MaxWidth => SpecifiedValue::Size(parse_max_size_spec(values)?),
         Longhand::MarginTop
         | Longhand::MarginRight
@@ -729,6 +832,14 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         }
         Longhand::LineHeight => SpecifiedValue::LineHeight(parse_line_height_spec(values)?),
         Longhand::TextAlign => SpecifiedValue::TextAlign(parse_text_align(values)?),
+        Longhand::VerticalAlign => SpecifiedValue::VerticalAlign(parse_vertical_align(values)?),
+        Longhand::BorderCollapse => {
+            SpecifiedValue::BorderCollapse(parse_border_collapse(values)?)
+        }
+        Longhand::BorderSpacing => return parse_border_spacing(values),
+        Longhand::ListStyleType => {
+            SpecifiedValue::ListStyleType(ListStyleType::parse(parse_ident(values)?))
+        }
         Longhand::TextDecorationLine => {
             SpecifiedValue::TextDecorationLine(parse_text_decoration_line(values)?)
         }
@@ -770,6 +881,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
 }
 
 const TEXT_DECORATION_LONGHANDS: &[Longhand] = &[Longhand::TextDecorationLine];
+const LIST_STYLE_LONGHANDS: &[Longhand] = &[Longhand::ListStyleType];
 const MARGIN_LONGHANDS: &[Longhand] = &[
     Longhand::MarginTop,
     Longhand::MarginRight,
@@ -870,6 +982,7 @@ fn shorthand_longhands(name: &str) -> Option<&'static [Longhand]> {
         "font" => FONT_LONGHANDS,
         "gap" | "grid-gap" => GAP_LONGHANDS,
         "text-decoration" => TEXT_DECORATION_LONGHANDS,
+        "list-style" => LIST_STYLE_LONGHANDS,
         _ => return None,
     })
 }
@@ -1397,6 +1510,7 @@ pub fn parse_declaration_value(
         "font" => parse_font_shorthand(values),
         "gap" | "grid-gap" => parse_gap_shorthand(values),
         "text-decoration" => parse_text_decoration_shorthand(values),
+        "list-style" => parse_list_style_shorthand(values),
         _ => None,
     }
 }

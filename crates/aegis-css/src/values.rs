@@ -28,7 +28,7 @@ impl Color {
     }
 
     /// Parse a color from component values. Supports named colors, hex,
-    /// `rgb()`/`rgba()`, and `hsl()`/`hsla()`.
+    /// `rgb()`/`rgba()`, `hsl()`/`hsla()`, and `light-dark()`.
     #[must_use]
     pub fn parse(values: &[ComponentValue]) -> Option<Self> {
         let values = trim_whitespace(values);
@@ -43,6 +43,14 @@ impl Color {
                     parse_rgb_args(arguments)
                 } else if name.eq_ignore_ascii_case("hsl") || name.eq_ignore_ascii_case("hsla") {
                     parse_hsl_args(arguments)
+                } else if name.eq_ignore_ascii_case("light-dark") {
+                    // Pages are always shown in the light scheme.
+                    let comma = |value: &ComponentValue| {
+                        matches!(value, ComponentValue::Token(Token::Comma))
+                    };
+                    let (light, dark) = arguments.split_at(arguments.iter().position(comma)?);
+                    Self::parse(&dark[1..])?;
+                    Self::parse(light)
                 } else {
                     None
                 }

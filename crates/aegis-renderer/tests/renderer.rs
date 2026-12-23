@@ -596,3 +596,28 @@ fn jpeg_orientation_is_applied() {
     let image = decode_image(&file, 128).expect("decode");
     assert_eq!((image.width(), image.height()), (8, 16));
 }
+
+#[test]
+fn table_backgrounds_and_collapsed_borders_are_painted() {
+    let mut page = renderer(
+        "<!doctype html><body><table cellpadding=0 cellspacing=10><tr bgcolor=red>\
+         <td width=20 height=20><td width=20></table>\
+         <table class=c><tr><td><td class=blue></table>",
+        "body { margin: 0 } .c { border-collapse: collapse } \
+         .c td { width: 20px; height: 20px; padding: 0; border: 4px solid lime } \
+         .c .blue { border-left: 6px solid blue }",
+        100.0,
+        100.0,
+    );
+    let image = page.rasterize().expect("raster");
+    let pixel = |x, y| {
+        let color = image.pixel(x, y).expect("pixel in range");
+        (color.r, color.g, color.b)
+    };
+    assert_eq!(pixel(20, 20), (255, 0, 0));
+    assert_eq!(pixel(35, 20), (255, 255, 255), "spacing between cells");
+    assert_eq!(pixel(50, 20), (255, 0, 0));
+    assert_eq!(pixel(2, 54), (0, 255, 0));
+    assert_eq!(pixel(27, 54), (0, 0, 255), "the wider border wins");
+    assert_eq!(pixel(35, 54), (255, 255, 255));
+}

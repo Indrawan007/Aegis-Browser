@@ -19,6 +19,8 @@
 mod bindings;
 mod error;
 mod events;
+mod markup;
+mod query;
 mod state;
 
 pub use error::WebError;

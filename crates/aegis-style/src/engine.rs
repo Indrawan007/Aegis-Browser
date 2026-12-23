@@ -12,8 +12,8 @@ use aegis_dom::{Document, NodeId};
 
 use crate::StyleError;
 use crate::computed::{
-    ComputedStyle, Display, FlexBasis, GridTemplate, LineHeight, MarginValue, PaddingValue,
-    Position, Size, TrackSize,
+    BorderSpacing, ComputedStyle, Display, FlexBasis, GridTemplate, LineHeight, MarginValue,
+    PaddingValue, Position, Size, TextAlign, TrackSize,
 };
 use crate::matching::matches_selector;
 use crate::parse::{
@@ -28,12 +28,12 @@ const MAX_VAR_DEPTH: usize = 32;
 const USER_AGENT_CSS: &str = r#"
 html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, dl, dt, dd, li, section,
 article, header, footer, nav, main, aside, figure, figcaption, blockquote, pre,
-form, fieldset, address, hr {
+form, fieldset, address, hr, center {
     display: block;
 }
-head, style, script, meta, link, title, base, template { display: none; }
+head, style, script, meta, link, title, base, template, [hidden] { display: none; }
 li { display: list-item; }
-table { display: table; }
+table { display: table; border-spacing: 2px; border-collapse: separate; }
 thead { display: table-header-group; }
 tbody { display: table-row-group; }
 tfoot { display: table-footer-group; }
@@ -42,10 +42,20 @@ td, th { display: table-cell; }
 caption { display: table-caption; }
 colgroup { display: table-column-group; }
 col { display: table-column; }
+thead, tbody, tfoot { vertical-align: middle; }
+tr, td, th { vertical-align: inherit; }
+td, th { padding: 1px; }
+th { font-weight: bold; text-align: center; }
+caption { text-align: center; }
+center { text-align: -webkit-center; }
 body { margin: 8px; }
 p, dl, ul, ol, pre { margin-top: 1em; margin-bottom: 1em; }
 blockquote, figure { margin: 1em 40px; }
 ul, ol { padding-left: 40px; }
+ul { list-style-type: disc; }
+ol { list-style-type: decimal; }
+ul ul, ol ul { list-style-type: circle; }
+ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square; }
 ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0; }
 dd { margin-left: 40px; }
 hr { margin: 0.5em auto; border: 1px inset #808080; }
@@ -492,6 +502,12 @@ impl StyleEngine {
         }
         normalize_border_widths(&mut style);
         default_border_colors(&mut style, &winners);
+        // Tables do not pass on the alignment of `<center>` and `align`.
+        if matches!(style.display, Display::Table | Display::InlineTable)
+            && style.text_align.is_legacy()
+        {
+            style.text_align = TextAlign::Start;
+        }
         style.custom_properties = custom_properties;
         propagate_text_decorations(&mut style, element, parent);
 
@@ -499,28 +515,141 @@ impl StyleEngine {
     }
 }
 
-/// `width` and `height` attributes of an image.
+/// Attributes that HTML maps to CSS: image sizes and the presentation of tables,
+/// lists, and aligned blocks.
 fn presentational_hints(
     document: &Document,
     element: NodeId,
 ) -> Result<Vec<Declaration>, StyleError> {
+    let tag = document.tag_name(element)?;
+    let attribute = |name| document.attribute(element, name);
     let mut hints = Vec::new();
-    if document.tag_name(element)? != "img" {
-        return Ok(hints);
+    let mut hint = |name: &str, value: &str| {
+        hints.push(Declaration {
+            name: name.to_owned(),
+            value: parse_component_values(value),
+            important: false,
+        });
+    };
+
+    let sizes: &[&str] = match tag {
+        "img" | "svg" | "table" | "td" | "th" => &["width", "height"],
+        "col" | "colgroup" => &["width"],
+        "tr" => &["height"],
+        _ => &[],
+    };
+    for &name in sizes {
+        if let Some(value) = attribute(name)?.and_then(parse_dimension_attribute) {
+            hint(name, &value);
+        }
     }
-    for name in ["width", "height"] {
-        if let Some(value) = document
-            .attribute(element, name)?
-            .and_then(parse_dimension_attribute)
+
+    let is_cell = matches!(tag, "td" | "th");
+    let is_table_part = is_cell || matches!(tag, "tr" | "thead" | "tbody" | "tfoot");
+    if is_table_part || matches!(tag, "table" | "body") {
+        if let Some(color) = attribute("bgcolor")?.and_then(parse_legacy_color) {
+            hint("background-color", &color);
+        }
+    }
+    if let Some(align) = attribute("align")? {
+        let align = align.trim().to_ascii_lowercase();
+        let keyword = match align.as_str() {
+            "left" | "right" | "center" | "justify" => align.as_str(),
+            "middle" => "center",
+            _ => "",
+        };
+        if tag == "table" {
+            if keyword == "center" {
+                hint("margin-left", "auto");
+                hint("margin-right", "auto");
+            }
+        } else if is_table_part || tag == "div" {
+            // These also align the blocks inside.
+            if keyword == "justify" {
+                hint("text-align", keyword);
+            } else if !keyword.is_empty() {
+                hint("text-align", &format!("-webkit-{keyword}"));
+            }
+        } else if matches!(tag, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+            && !keyword.is_empty()
         {
-            hints.push(Declaration {
-                name: name.to_owned(),
-                value: parse_component_values(&value),
-                important: false,
-            });
+            hint("text-align", keyword);
+        }
+    }
+    if is_table_part {
+        if let Some(align) = attribute("valign")? {
+            let align = align.trim().to_ascii_lowercase();
+            if matches!(align.as_str(), "top" | "middle" | "bottom" | "baseline") {
+                hint("vertical-align", &align);
+            }
+        }
+    }
+
+    if tag == "table" {
+        if let Some(spacing) = attribute("cellspacing")?.and_then(parse_pixels_attribute) {
+            hint("border-spacing", &format!("{spacing}px"));
+        }
+        let border = table_border(document, element)?;
+        if border > 0.0 {
+            hint("border", &format!("{border}px outset #808080"));
+        }
+    }
+    if is_cell {
+        let table = document
+            .ancestors(element)?
+            .find(|&ancestor| document.tag_name(ancestor).is_ok_and(|name| name == "table"));
+        if let Some(table) = table {
+            if let Some(padding) = document
+                .attribute(table, "cellpadding")?
+                .and_then(parse_pixels_attribute)
+            {
+                hint("padding", &format!("{padding}px"));
+            }
+            if table_border(document, table)? > 0.0 {
+                hint("border", "1px inset #808080");
+            }
+        }
+    }
+
+    if matches!(tag, "ol" | "ul" | "li") {
+        let keyword = attribute("type")?.and_then(|value| match value.trim() {
+            "1" => Some("decimal"),
+            "a" => Some("lower-alpha"),
+            "A" => Some("upper-alpha"),
+            "i" => Some("lower-roman"),
+            "I" => Some("upper-roman"),
+            other => ["disc", "circle", "square"]
+                .into_iter()
+                .find(|keyword| other.eq_ignore_ascii_case(keyword)),
+        });
+        if let Some(keyword) = keyword {
+            hint("list-style-type", keyword);
         }
     }
     Ok(hints)
+}
+
+/// The `border` attribute of a table. Without a valid number it means 1.
+fn table_border(document: &Document, table: NodeId) -> Result<f32, StyleError> {
+    Ok(document.attribute(table, "border")?.map_or(0.0, |value| {
+        parse_pixels_attribute(value).unwrap_or(1.0)
+    }))
+}
+
+fn parse_pixels_attribute(value: &str) -> Option<f32> {
+    let value = value.trim_start();
+    let end = value
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(value.len());
+    value[..end].parse().ok()
+}
+
+/// A color as in `bgcolor`: like CSS, but the `#` can be missing.
+fn parse_legacy_color(value: &str) -> Option<String> {
+    let value = value.trim();
+    [value.to_owned(), format!("#{value}")]
+        .into_iter()
+        .find(|color| Color::parse(&parse_component_values(color)).is_some())
 }
 
 /// HTML's rules for parsing dimension values: a leading number, optionally
@@ -1019,6 +1148,9 @@ fn apply_longhand(
         (Longhand::Height, SpecifiedValue::Size(value)) => {
             style.height = resolve_size(*value, context);
         }
+        (Longhand::MinWidth, SpecifiedValue::Size(value)) => {
+            style.min_width = resolve_size(*value, context);
+        }
         (Longhand::MaxWidth, SpecifiedValue::Size(value)) => {
             style.max_width = resolve_size(*value, context);
         }
@@ -1113,6 +1245,27 @@ fn apply_longhand(
             };
         }
         (Longhand::TextAlign, SpecifiedValue::TextAlign(value)) => style.text_align = *value,
+        (Longhand::VerticalAlign, SpecifiedValue::VerticalAlign(value)) => {
+            style.vertical_align = *value;
+        }
+        (Longhand::BorderCollapse, SpecifiedValue::BorderCollapse(value)) => {
+            style.border_collapse = *value;
+        }
+        (
+            Longhand::BorderSpacing,
+            SpecifiedValue::BorderSpacing {
+                horizontal,
+                vertical,
+            },
+        ) => {
+            style.border_spacing = BorderSpacing {
+                horizontal: horizontal.to_px(context).unwrap_or(0.0).max(0.0),
+                vertical: vertical.to_px(context).unwrap_or(0.0).max(0.0),
+            };
+        }
+        (Longhand::ListStyleType, SpecifiedValue::ListStyleType(value)) => {
+            style.list_style_type = *value;
+        }
         (Longhand::TextDecorationLine, SpecifiedValue::TextDecorationLine(value)) => {
             style.text_decoration_line = *value;
         }
@@ -1322,7 +1475,12 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::Left => target.left = source.left,
         Longhand::Width => target.width = source.width,
         Longhand::Height => target.height = source.height,
+        Longhand::MinWidth => target.min_width = source.min_width,
         Longhand::MaxWidth => target.max_width = source.max_width,
+        Longhand::VerticalAlign => target.vertical_align = source.vertical_align,
+        Longhand::BorderCollapse => target.border_collapse = source.border_collapse,
+        Longhand::BorderSpacing => target.border_spacing = source.border_spacing,
+        Longhand::ListStyleType => target.list_style_type = source.list_style_type,
         Longhand::MarginTop => target.margin_top = source.margin_top,
         Longhand::MarginRight => target.margin_right = source.margin_right,
         Longhand::MarginBottom => target.margin_bottom = source.margin_bottom,

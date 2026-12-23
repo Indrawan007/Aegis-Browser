@@ -9,6 +9,8 @@ use aegis_js::{
 };
 
 use crate::events::dispatch_event_with;
+use crate::markup::{insert_adjacent_html, set_inner_html, to_html};
+use crate::query;
 use crate::state::{
     WebState, arg_bool, arg_function, arg_string, expose_node, resolve_event_ref, resolve_node_ref,
     stringify,
@@ -450,6 +452,9 @@ fn node_spec(state: &Rc<RefCell<WebState>>) -> HostObjectType {
             }),
         );
 
+    spec = add_query_methods(spec, state);
+    spec = add_element_api(spec, state);
+
     let state_append = Rc::clone(state);
     spec = spec.method(method("appendChild", 1, move |reference, _call, args| {
         append_child(&state_append, reference, args)
@@ -567,6 +572,292 @@ fn node_spec(state: &Rc<RefCell<WebState>>) -> HostObjectType {
     spec
 }
 
+/// Lookups available on both the document and its nodes.
+fn add_query_methods(
+    mut spec: HostObjectType,
+    state: &Rc<RefCell<WebState>>,
+) -> HostObjectType {
+    type Lookup = fn(&WebState, NodeId, &str) -> Result<Vec<NodeId>, JsError>;
+    let lookups: [(&str, Lookup); 3] = [
+        ("querySelectorAll", query::select),
+        ("getElementsByTagName", query::by_tag_name),
+        ("getElementsByClassName", query::by_class_name),
+    ];
+    for (name, lookup) in lookups {
+        let state = Rc::clone(state);
+        spec = spec.method(method(name, 1, move |reference, _call, args| {
+            let argument = arg_string(args, 0, "selector")?;
+            let mut state_ref = state.borrow_mut();
+            let root = resolve_node_ref(&state_ref, reference)?;
+            let nodes = lookup(&state_ref, root, &argument)?;
+            Ok(expose_nodes(&mut state_ref, &nodes))
+        }));
+    }
+    let state = Rc::clone(state);
+    spec.method(method(
+        "querySelector",
+        1,
+        move |reference, _call, args| {
+            let selector = arg_string(args, 0, "selector")?;
+            let mut state_ref = state.borrow_mut();
+            let root = resolve_node_ref(&state_ref, reference)?;
+            let found = query::select_first(&state_ref, root, &selector)?;
+            Ok(expose_optional(&mut state_ref, found))
+        },
+    ))
+}
+
+/// Relations between elements, HTML text, and insertion of several nodes.
+fn add_element_api(mut spec: HostObjectType, state: &Rc<RefCell<WebState>>) -> HostObjectType {
+    for name in ["lang", "title", "dir"] {
+        let get_state = Rc::clone(state);
+        let set_state = Rc::clone(state);
+        spec = spec.property(
+            name,
+            accessor(
+                move |reference| {
+                    let state_ref = get_state.borrow();
+                    let id = resolve_node_ref(&state_ref, reference)?;
+                    let value = state_ref.document.attribute(id, name).map_err(host_error)?;
+                    Ok(HostValue::String(value.unwrap_or("").to_owned()))
+                },
+                move |reference, value| {
+                    let mut state_ref = set_state.borrow_mut();
+                    let id = resolve_node_ref(&state_ref, reference)?;
+                    state_ref
+                        .document
+                        .set_attribute(id, name, &stringify(value))
+                        .map_err(host_error)
+                },
+            ),
+        );
+    }
+
+    let nodes_state = Rc::clone(state);
+    let children_state = Rc::clone(state);
+    let count_state = Rc::clone(state);
+    spec = spec
+        .property(
+            "childNodes",
+            getter(move |reference| {
+                let mut state_ref = nodes_state.borrow_mut();
+                let id = resolve_node_ref(&state_ref, reference)?;
+                let children = state_ref.document.node(id).map_err(host_error)?.children();
+                let children = children.to_vec();
+                Ok(expose_nodes(&mut state_ref, &children))
+            }),
+        )
+        .property(
+            "children",
+            getter(move |reference| {
+                let mut state_ref = children_state.borrow_mut();
+                let id = resolve_node_ref(&state_ref, reference)?;
+                let children = query::child_elements(&state_ref.document, id)?;
+                Ok(expose_nodes(&mut state_ref, &children))
+            }),
+        )
+        .property(
+            "childElementCount",
+            getter(move |reference| {
+                let state_ref = count_state.borrow();
+                let id = resolve_node_ref(&state_ref, reference)?;
+                let children = query::child_elements(&state_ref.document, id)?;
+                Ok(HostValue::Number(children.len() as f64))
+            }),
+        );
+
+    type Relation = fn(&aegis_dom::Document, NodeId) -> Result<Option<NodeId>, JsError>;
+    let relations: [(&str, Relation); 4] = [
+        ("firstElementChild", |document, node| {
+            Ok(query::child_elements(document, node)?.first().copied())
+        }),
+        ("lastElementChild", |document, node| {
+            Ok(query::child_elements(document, node)?.last().copied())
+        }),
+        ("nextElementSibling", |document, node| {
+            query::sibling_element(document, node, 1)
+        }),
+        ("previousElementSibling", |document, node| {
+            query::sibling_element(document, node, -1)
+        }),
+    ];
+    for (name, relation) in relations {
+        let state = Rc::clone(state);
+        spec = spec.property(
+            name,
+            getter(move |reference| {
+                let mut state_ref = state.borrow_mut();
+                let id = resolve_node_ref(&state_ref, reference)?;
+                let related = relation(&state_ref.document, id)?;
+                Ok(expose_optional(&mut state_ref, related))
+            }),
+        );
+    }
+
+    let get_state = Rc::clone(state);
+    let set_state = Rc::clone(state);
+    let outer_state = Rc::clone(state);
+    spec = spec
+        .property(
+            "innerHTML",
+            accessor(
+                move |reference| {
+                    let state_ref = get_state.borrow();
+                    let id = resolve_node_ref(&state_ref, reference)?;
+                    to_html(&state_ref.document, id, false).map(HostValue::String)
+                },
+                move |reference, value| {
+                    let mut state_ref = set_state.borrow_mut();
+                    let id = resolve_node_ref(&state_ref, reference)?;
+                    let html = match value {
+                        HostValue::Null => String::new(),
+                        value => stringify(value),
+                    };
+                    set_inner_html(&mut state_ref, id, &html)
+                },
+            ),
+        )
+        .property(
+            "outerHTML",
+            getter(move |reference| {
+                let state_ref = outer_state.borrow();
+                let id = resolve_node_ref(&state_ref, reference)?;
+                to_html(&state_ref.document, id, true).map(HostValue::String)
+            }),
+        );
+
+    let html_state = Rc::clone(state);
+    spec = spec.method(method(
+        "insertAdjacentHTML",
+        2,
+        move |reference, _call, args| {
+            let position = arg_string(args, 0, "position")?;
+            let html = args.get(1).map(stringify).unwrap_or_default();
+            let mut state_ref = html_state.borrow_mut();
+            let id = resolve_node_ref(&state_ref, reference)?;
+            insert_adjacent_html(&mut state_ref, id, &position, &html)?;
+            Ok(HostValue::Undefined)
+        },
+    ));
+
+    for (name, place) in [
+        ("prepend", Place::Prepend),
+        ("append", Place::Append),
+        ("before", Place::Before),
+        ("after", Place::After),
+    ] {
+        let state = Rc::clone(state);
+        spec = spec.method(method(name, 0, move |reference, _call, args| {
+            insert_nodes(&state, reference, place, args)
+        }));
+    }
+    let remove_state = Rc::clone(state);
+    spec = spec.method(method("remove", 0, move |reference, _call, _args| {
+        let mut state_ref = remove_state.borrow_mut();
+        let id = resolve_node_ref(&state_ref, reference)?;
+        let parent = state_ref.document.node(id).map_err(host_error)?.parent();
+        if let Some(parent) = parent {
+            state_ref
+                .document
+                .remove_child(parent, id)
+                .map_err(host_error)?;
+        }
+        Ok(HostValue::Undefined)
+    }));
+
+    let matches_state = Rc::clone(state);
+    spec = spec.method(method("matches", 1, move |reference, _call, args| {
+        let selector = arg_string(args, 0, "selector")?;
+        let state_ref = matches_state.borrow();
+        let id = resolve_node_ref(&state_ref, reference)?;
+        query::matches(&state_ref, id, &selector).map(HostValue::Bool)
+    }));
+    let closest_state = Rc::clone(state);
+    spec.method(method("closest", 1, move |reference, _call, args| {
+        let selector = arg_string(args, 0, "selector")?;
+        let mut state_ref = closest_state.borrow_mut();
+        let id = resolve_node_ref(&state_ref, reference)?;
+        let found = query::closest(&state_ref, id, &selector)?;
+        Ok(expose_optional(&mut state_ref, found))
+    }))
+}
+
+fn expose_nodes(state: &mut WebState, nodes: &[NodeId]) -> HostValue {
+    HostValue::List(nodes.iter().map(|&node| expose_node(state, node)).collect())
+}
+
+fn expose_optional(state: &mut WebState, node: Option<NodeId>) -> HostValue {
+    node.map_or(HostValue::Null, |node| expose_node(state, node))
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Prepend,
+    Append,
+    Before,
+    After,
+}
+
+/// Insert nodes, or strings as text, relative to a node.
+fn insert_nodes(
+    state: &Rc<RefCell<WebState>>,
+    reference: &HostObjectRef,
+    place: Place,
+    args: &[HostValue],
+) -> Result<HostValue, JsError> {
+    let mut state_ref = state.borrow_mut();
+    let target = resolve_node_ref(&state_ref, reference)?;
+    let mut nodes = Vec::with_capacity(args.len());
+    for arg in args {
+        nodes.push(match arg {
+            HostValue::Object(node) => resolve_node_ref(&state_ref, node)?,
+            text => state_ref.document.create_text(stringify(text)),
+        });
+    }
+    let document = &mut state_ref.document;
+    let target_node = document.node(target).map_err(host_error)?;
+    let (parent, mut before) = match place {
+        Place::Prepend => (Some(target), target_node.first_child()),
+        Place::Append => (Some(target), None),
+        Place::Before => (target_node.parent(), Some(target)),
+        Place::After => (
+            target_node.parent(),
+            document.next_sibling(target).map_err(host_error)?,
+        ),
+    };
+    let Some(parent) = parent else {
+        return Ok(HostValue::Undefined);
+    };
+    // The nodes may come from this very place.
+    while let Some(node) = before
+        && nodes.contains(&node)
+    {
+        before = document.next_sibling(node).map_err(host_error)?;
+    }
+    for node in nodes {
+        document
+            .insert_before(parent, node, before)
+            .map_err(host_error)?;
+    }
+    Ok(HostValue::Undefined)
+}
+
+/// The same answers for every user, so that they do not tell users apart.
+fn navigator_spec() -> HostObjectType {
+    HostObjectType::new("Navigator")
+        .property(
+            "language",
+            getter(|_| Ok(HostValue::String("en-US".into()))),
+        )
+        .property(
+            "languages",
+            getter(|_| {
+                let languages = ["en-US", "en"].map(|language| HostValue::String(language.into()));
+                Ok(HostValue::List(languages.into()))
+            }),
+        )
+}
+
 fn document_spec(state: &Rc<RefCell<WebState>>) -> HostObjectType {
     let doc_element_state = Rc::clone(state);
     let body_state = Rc::clone(state);
@@ -623,6 +914,8 @@ fn document_spec(state: &Rc<RefCell<WebState>>) -> HostObjectType {
                 Ok(HostValue::String(text))
             }),
         );
+
+    spec = add_query_methods(spec, state);
 
     let id_state = Rc::clone(state);
     spec = spec.method(method(
@@ -873,9 +1166,12 @@ pub(crate) fn register_bindings(
     runtime.register_host_type(node_spec(state))?;
     runtime.register_host_type(event_spec(state))?;
     runtime.register_host_type(console_spec(state))?;
+    runtime.register_host_type(navigator_spec())?;
 
     runtime.register_global_object("document", HostObjectRef::new("Document", "document"))?;
     runtime.register_global_object("console", HostObjectRef::new("Console", "console"))?;
+    runtime
+        .register_global_object("navigator", HostObjectRef::new("Navigator", "navigator"))?;
     runtime.register_global_alias("window")?;
     runtime.register_global_alias("self")?;
     runtime.register_global_alias("globalThis")?;

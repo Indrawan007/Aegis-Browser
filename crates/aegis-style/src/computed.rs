@@ -173,6 +173,75 @@ pub enum TextAlign {
     Justify,
     Start,
     End,
+    /// `-webkit-left`, `-webkit-right` and `-webkit-center`, which HTML's
+    /// `align` attribute and `<center>` stand for. Like the plain keywords, but
+    /// they also align block-level children that are narrower than their parent.
+    LegacyLeft,
+    LegacyRight,
+    LegacyCenter,
+}
+
+impl TextAlign {
+    #[must_use]
+    pub const fn is_legacy(self) -> bool {
+        matches!(
+            self,
+            Self::LegacyLeft | Self::LegacyRight | Self::LegacyCenter
+        )
+    }
+}
+
+/// `vertical-align`, which only affects table cells so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalAlign {
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderCollapse {
+    Separate,
+    Collapse,
+}
+
+/// `border-spacing` in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BorderSpacing {
+    pub horizontal: f32,
+    pub vertical: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+impl ListStyleType {
+    /// Counter styles that are not supported are shown as `decimal`.
+    #[must_use]
+    pub fn parse(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "disc" => Self::Disc,
+            "circle" => Self::Circle,
+            "square" => Self::Square,
+            "lower-alpha" | "lower-latin" => Self::LowerAlpha,
+            "upper-alpha" | "upper-latin" => Self::UpperAlpha,
+            "lower-roman" => Self::LowerRoman,
+            "upper-roman" => Self::UpperRoman,
+            _ => Self::Decimal,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +449,8 @@ pub struct ComputedStyle {
     pub background_color: Color,
     pub width: Size,
     pub height: Size,
+    /// `Size::Auto` is treated as zero.
+    pub min_width: Size,
     /// `Size::Auto` stands for `none`.
     pub max_width: Size,
     pub margin_top: MarginValue,
@@ -408,6 +479,10 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    pub vertical_align: VerticalAlign,
+    pub border_collapse: BorderCollapse,
+    pub border_spacing: BorderSpacing,
+    pub list_style_type: ListStyleType,
     pub text_decoration_line: TextDecorationLine,
     /// The element whose underline applies to this element's text: itself or
     /// the closest underlined ancestor that decorates it.
@@ -452,6 +527,7 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             width: Size::Auto,
             height: Size::Auto,
+            min_width: Size::Auto,
             max_width: Size::Auto,
             margin_top: MarginValue::Px(0.0),
             margin_right: MarginValue::Px(0.0),
@@ -479,6 +555,10 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            vertical_align: VerticalAlign::Baseline,
+            border_collapse: BorderCollapse::Separate,
+            border_spacing: BorderSpacing::default(),
+            list_style_type: ListStyleType::Disc,
             text_decoration_line: TextDecorationLine::default(),
             underline: None,
             line_through: None,

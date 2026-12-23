@@ -54,7 +54,15 @@ ALLOWED_AEGIS_DEPENDENCIES = {
         "aegis-text",
     },
     "aegis-js": set(),
-    "aegis-webapi": {"aegis-core", "aegis-dom", "aegis-ipc", "aegis-js"},
+    "aegis-webapi": {
+        "aegis-core",
+        "aegis-css",
+        "aegis-dom",
+        "aegis-html",
+        "aegis-ipc",
+        "aegis-js",
+        "aegis-style",
+    },
     "aegis-network": {"aegis-core", "aegis-ipc"},
     "aegis-privacy": {"aegis-core"},
 }
@@ -64,7 +72,6 @@ ALLOWED_AEGIS_DEPENDENCIES = {
 ALLOWED_AEGIS_DEV_DEPENDENCIES = {
     "aegis-style": {"aegis-html"},
     "aegis-layout": {"aegis-html"},
-    "aegis-webapi": {"aegis-html"},
 }
 
 

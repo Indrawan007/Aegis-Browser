@@ -13,11 +13,13 @@ pub mod computed;
 pub mod engine;
 
 pub use computed::{
-    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
-    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TextDecorationLine, TrackSize,
+    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, ComputedStyle, Display,
+    FlexBasis, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, GridTemplate, JustifyContent,
+    LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Position, Size, TextAlign,
+    TextDecorationLine, TrackSize, VerticalAlign,
 };
 pub use engine::{StyleEngine, StyledDocument};
+pub use matching::matches_selector;
 
 use aegis_dom::NodeId;
 

@@ -418,3 +418,75 @@ fn window_alias_and_missing_elements_behave_safely() {
     let _ = body(&ctx);
     let _ = app;
 }
+
+#[test]
+fn html_text_becomes_nodes_and_back() {
+    let mut ctx = WebContext::new(document(
+        "<!doctype html><body><p id=p>one</p><table><tbody id=t></tbody></table></body>",
+    ))
+    .expect("context");
+    let result = ctx
+        .eval(
+            r#"
+            const p = document.getElementById('p');
+            p.insertAdjacentHTML('beforebegin', '<b>0</b>');
+            p.insertAdjacentHTML('afterbegin', 'a<br>');
+            p.insertAdjacentHTML('beforeend', '<i title=\'"\'>&lt;z</i>');
+            p.insertAdjacentHTML('afterend', '<script>globalThis.ran = true</script>');
+            const t = document.getElementById('t');
+            t.innerHTML = '<tr><td>1<td>2';
+            [document.body.firstChild.tagName, p.innerHTML, t.innerHTML, t.children.length,
+             p.nextElementSibling.outerHTML].join('|');
+            "#,
+        )
+        .expect("script");
+    assert_eq!(
+        result.value,
+        HostValue::String(
+            "B|a<br>one<i title=\"&quot;\">&lt;z</i>|<tr><td>1</td><td>2</td></tr>|1|\
+             <script>globalThis.ran = true</script>"
+                .into()
+        )
+    );
+    let reports = ctx
+        .run_document_scripts(None, &mut MemoryScriptLoader::new())
+        .expect("scripts");
+    assert!(reports.is_empty(), "inserted scripts must not run");
+    assert!(ctx.eval("document.body.insertAdjacentHTML('x', '')").is_err());
+    ctx.document().check_invariants().expect("DOM invariants");
+}
+
+#[test]
+fn finds_and_moves_elements() {
+    let mut ctx = WebContext::new(document(
+        "<!doctype html><body><p class='a b'>1</p>text<p lang=fr>2</p><div><p>3</p></div></body>",
+    ))
+    .expect("context");
+    let result = ctx
+        .eval(
+            r#"
+            const B = document.body;
+            const all = [...B.querySelectorAll('p')];
+            const french = all.find(p => p.lang == 'fr');
+            const facts = [all.length, document.querySelector('div > p').textContent,
+                document.querySelector('.missing') === null, B.children.length,
+                B.childNodes.length, document.getElementsByClassName('b a').length,
+                document.getElementsByTagName('P').length, french.matches('div p, [lang]'),
+                all[2].closest('div') === B.lastElementChild,
+                all[0].nextElementSibling === french, french.previousElementSibling === all[0],
+                navigator.languages.some(language => language.split('-')[0] == 'en')];
+            B.prepend(french, 'x');
+            B.prepend(french);
+            all[2].after(all[0], 'y');
+            all[2].remove();
+            facts.concat(B.textContent).join('|');
+            "#,
+        )
+        .expect("script");
+    assert_eq!(
+        result.value,
+        HostValue::String("3|3|true|3|4|1|3|true|true|true|true|true|2xtext1y".into())
+    );
+    assert!(ctx.eval("document.querySelector('p[')").is_err());
+    ctx.document().check_invariants().expect("DOM invariants");
+}

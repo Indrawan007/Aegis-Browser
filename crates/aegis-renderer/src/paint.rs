@@ -5,7 +5,7 @@ use aegis_compositor::{
 use aegis_core::{Point, Rect, Size};
 use aegis_css::Color;
 use aegis_dom::{Document, NodeId};
-use aegis_layout::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
+use aegis_layout::{BorderSource, BoxKind, LayoutBox, LayoutBoxId, LayoutTree, Side};
 use aegis_style::{
     BorderStyle as StyleBorderStyle, ComputedStyle, Display, Overflow, Position, StyledDocument,
 };
@@ -169,10 +169,33 @@ impl Painter<'_> {
         node: NodeId,
         style: &ComputedStyle,
     ) {
+        if matches!(
+            layout_box.kind,
+            BoxKind::TableRowGroup | BoxKind::TableRow
+        ) {
+            self.paint_row_background(list, layout_box, style);
+            return;
+        }
         if self.canvas_source != Some(node) && !layout_box.rect.is_empty() {
             list.fill_rect(layout_box.rect, to_rgba(style.background_color));
         }
 
+        let own = |side| BorderSource { node, side };
+        let sources = layout_box.border_sources.as_deref().copied().unwrap_or([
+            own(Side::Top),
+            own(Side::Right),
+            own(Side::Bottom),
+            own(Side::Left),
+        ]);
+        let sides = sources.map(|source| {
+            let style = self.styles.get(source.node).unwrap_or(style);
+            match source.side {
+                Side::Top => (style.border_top_color, style.border_top_style),
+                Side::Right => (style.border_right_color, style.border_right_style),
+                Side::Bottom => (style.border_bottom_color, style.border_bottom_style),
+                Side::Left => (style.border_left_color, style.border_left_style),
+            }
+        });
         let border = PaintBorder {
             rect: layout_box.rect,
             widths: [
@@ -181,18 +204,8 @@ impl Painter<'_> {
                 layout_box.border.bottom,
                 layout_box.border.left,
             ],
-            colors: [
-                to_rgba(style.border_top_color),
-                to_rgba(style.border_right_color),
-                to_rgba(style.border_bottom_color),
-                to_rgba(style.border_left_color),
-            ],
-            styles: [
-                to_border_style(style.border_top_style),
-                to_border_style(style.border_right_style),
-                to_border_style(style.border_bottom_style),
-                to_border_style(style.border_left_style),
-            ],
+            colors: sides.map(|(color, _)| to_rgba(color)),
+            styles: sides.map(|(_, style)| to_border_style(style)),
         };
         if border.widths.iter().any(|width| *width > 0.0) {
             list.border(border);
@@ -204,6 +217,31 @@ impl Painter<'_> {
                 image_id(node),
                 Rgba::new(224, 224, 224, 255),
             );
+        }
+    }
+
+    /// Rows and row groups show their background only behind their cells, not in
+    /// the spacing between them.
+    fn paint_row_background(
+        &self,
+        list: &mut DisplayList,
+        layout_box: &LayoutBox,
+        style: &ComputedStyle,
+    ) {
+        let color = to_rgba(style.background_color);
+        if color.is_transparent() {
+            return;
+        }
+        for child in layout_box
+            .children
+            .iter()
+            .filter_map(|&id| self.layout.get(id))
+        {
+            if child.kind == BoxKind::TableRow {
+                self.paint_row_background(list, child, style);
+            } else if !child.rect.is_empty() {
+                list.fill_rect(child.rect, color);
+            }
         }
     }
 
