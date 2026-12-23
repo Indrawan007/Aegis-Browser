@@ -815,3 +815,57 @@ fn hostile_drawings_do_not_exhaust_the_machine() {
          <linearGradient id='g'><stop/></linearGradient><rect width='9' height='9'/></g>";
     assert!(svg(harmless).is_ok());
 }
+
+#[test]
+fn mixed_directions_keep_every_character() {
+    const PARTS: [&str; 24] = [
+        "ab", "12", "بيت", "سنة٢٠٢٤", "אב", "(", ")", "،", "中文", "\u{200d}", "\u{202e}",
+        "\u{2067}", "\u{2069}", "\u{202c}", "كَ", " ", " ", " ", "<b dir=rtl>", "<i class=box>",
+        "<bdo dir=ltr>", "</b>", "</i>", "<br>",
+    ];
+    let visible = |text: &str| {
+        let mut chars: Vec<char> = text
+            .chars()
+            .filter(|&ch| ch != '\u{200d}' && !ch.is_whitespace())
+            .collect();
+        chars.sort_unstable();
+        chars
+    };
+    let mut state = 7_u32;
+    let mut random = |limit: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize % limit
+    };
+    for round in 0..60 {
+        let mut html = String::from("<!doctype html><body dir=auto><p>");
+        let mut expected = String::new();
+        for _ in 0..random(80) {
+            let part = PARTS[random(PARTS.len())];
+            html.push_str(part);
+            if !part.starts_with('<') {
+                expected.push_str(part);
+            }
+        }
+        let width = 10.0 + random(300) as f32;
+        let css = ".box { padding: 0 3px; border: 1px solid; background: red }";
+        let renderer = renderer(&html, css, width, 200.0);
+        let mut painted = String::new();
+        for layout_box in renderer.layout().expect("layout").boxes() {
+            assert!(layout_box.rect.x.is_finite() && layout_box.rect.width >= 0.0);
+            let Some(text) = &layout_box.text else {
+                continue;
+            };
+            painted.push_str(text);
+            let typeface = Typeface::new(FontFamily::Serif, 400, false);
+            let is_bold = html.contains("<b ");
+            let drawn = typeface.text_width(text, 16.0);
+            assert!(
+                is_bold || (layout_box.rect.width - drawn).abs() < 0.1,
+                "{text:?}: {drawn} instead of {} in {html}",
+                layout_box.rect.width
+            );
+        }
+        assert_eq!(visible(&painted), visible(&expected), "{round}: {html}");
+        renderer.rasterize().expect("rasterize");
+    }
+}
