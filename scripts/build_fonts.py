@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
 
 from fontTools.subset import Options, Subsetter
@@ -50,6 +51,39 @@ RANGES = [
     (0xFFFD, 0xFFFD),  # replacement character
 ]
 
+# Fonts for characters that the ones above lack. They exist in one weight only.
+CJK_BLOB = "fb0637bafbcd804fe32152370a1225990745b4bc"  # Noto Sans SC
+EMOJI_BLOB = "c2c26ab612a88a8610ff9cfbb89299bf2aea6c7a"  # Noto Emoji
+
+CJK_RANGES = [
+    (0x2460, 0x24FF),  # enclosed alphanumerics
+    (0x3000, 0x312F),  # punctuation, kana, bopomofo
+    (0x31F0, 0x33FF),  # more kana, enclosed characters, units
+    (0xFF01, 0xFFEE),  # half and full width forms
+]
+# Everyday characters: simplified Chinese, Japanese, and the first of the two
+# levels of traditional Chinese.
+CJK_CHARSETS = [
+    ("gb2312", range(0xA1, 0xFF)),
+    ("euc_jp", range(0xA1, 0xFF)),
+    ("big5", range(0xA4, 0xC7)),
+]
+
+
+def expand(ranges: Iterable[tuple[int, int]]) -> set[int]:
+    return {code for first, last in ranges for code in range(first, last + 1)}
+
+
+def cjk_characters() -> set[int]:
+    codes = expand(CJK_RANGES)
+    for charset, leads in CJK_CHARSETS:
+        for lead in leads:
+            for trail in range(0x40, 0xFF):
+                text = bytes([lead, trail]).decode(charset, errors="ignore")
+                if len(text) == 1 and ord(text) >= 0x4E00:
+                    codes.add(ord(text))
+    return codes
+
 
 def fetch(blob: str) -> bytes:
     request = urllib.request.Request(
@@ -71,10 +105,15 @@ def main() -> None:
     options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14]
     options.notdef_outline = True
     options.recalc_timestamp = False
-    unicodes = [code for first, last in RANGES for code in range(first, last + 1)]
+    common = expand(RANGES)
+    fonts = {name: (*source, common) for name, source in FONTS.items()}
+    fonts["NotoSansSC-Regular"] = (CJK_BLOB, 400, cjk_characters())
+    # Skin tones are left out: without color they would only add a gray square.
+    emoji = expand([(0x2000, 0x1F3FA), (0x1F400, 0x1FFFF)])
+    fonts["NotoEmoji-Regular"] = (EMOJI_BLOB, 400, emoji)
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for name, (blob, weight) in FONTS.items():
+    for name, (blob, weight, unicodes) in fonts.items():
         font = TTFont(io.BytesIO(fetch(blob)), recalcTimestamp=False)
         if weight is not None:
             instantiateVariableFont(font, {"wght": weight}, inplace=True)

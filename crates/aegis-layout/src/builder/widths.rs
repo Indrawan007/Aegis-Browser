@@ -5,6 +5,7 @@ use aegis_style::{
     ComputedStyle, Display, FlexDirection, FlexWrap, GridTemplate, Position, Size, TrackSize,
 };
 
+use super::breaks::segments;
 use super::{Builder, finite_nonneg, is_css_space, is_inline_display, resolve_padding_value};
 use crate::error::LayoutError;
 
@@ -147,11 +148,12 @@ impl Builder<'_> {
                         }
                         let end = word.find(is_css_space).unwrap_or(word.len());
                         if end > 0 {
-                            let width = self.measure(&word[..end], &style).width;
-                            let widths = ContentWidths {
-                                min: width,
-                                max: width,
-                            };
+                            let mut widths = ContentWidths::default();
+                            for part in segments(&word[..end]) {
+                                let width = self.measure(part, &style).width;
+                                widths.min = widths.min.max(width);
+                                widths.max += width;
+                            }
                             measure.push(widths);
                         }
                         rest = &word[end..];

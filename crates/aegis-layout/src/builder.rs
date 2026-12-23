@@ -1,3 +1,4 @@
+mod breaks;
 mod inline;
 mod lists;
 mod table;

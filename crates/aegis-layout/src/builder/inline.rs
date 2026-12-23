@@ -4,6 +4,7 @@ use aegis_core::{Point, Rect};
 use aegis_dom::NodeId;
 use aegis_style::{ComputedStyle, Size, TextAlign};
 
+use super::breaks::segments;
 use super::{
     Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, is_css_space,
 };
@@ -158,6 +159,15 @@ impl InlineRun<'_> {
     }
 }
 
+/// Text that stays on one line if it fits.
+struct InlineWord<'a> {
+    text: &'a str,
+    /// Whether it directly continues the previous word.
+    joined: bool,
+    /// Width of the edges that directly follow it.
+    closing: f32,
+}
+
 /// The part of an inline element on the line being finished.
 struct InlinePart {
     box_id: LayoutBoxId,
@@ -214,12 +224,22 @@ impl Builder<'_> {
                         let end = word.find(is_css_space).unwrap_or(word.len());
                         rest = &word[end..];
                         if end > 0 {
-                            let closing = if rest.is_empty() {
-                                run.closing_width(next)
-                            } else {
-                                0.0
-                            };
-                            self.push_inline_word(&mut run, *owner, &style, &word[..end], closing)?;
+                            let mut parts = segments(&word[..end]).peekable();
+                            let mut joined = false;
+                            while let Some(part) = parts.next() {
+                                let closing = if rest.is_empty() && parts.peek().is_none() {
+                                    run.closing_width(next)
+                                } else {
+                                    0.0
+                                };
+                                let part = InlineWord {
+                                    text: part,
+                                    joined,
+                                    closing,
+                                };
+                                self.push_inline_word(&mut run, *owner, &style, &part)?;
+                                joined = true;
+                            }
                         }
                     }
                 }
@@ -308,15 +328,23 @@ impl Builder<'_> {
         run: &mut InlineRun<'_>,
         owner: NodeId,
         style: &ComputedStyle,
-        word: &str,
-        closing: f32,
+        word: &InlineWord<'_>,
     ) -> Result<(), LayoutError> {
-        let metrics = self.measure(word, style);
-        self.make_room(run, metrics.width + closing)?;
+        let metrics = self.measure(word.text, style);
+        self.make_room(run, metrics.width + word.closing)?;
         if metrics.width > run.available + EPSILON {
-            return self.push_split_word(run, owner, style, word, &metrics);
+            return self.push_split_word(run, owner, style, word.text, &metrics);
         }
-        push_text_frag(&mut run.line, owner, word.to_owned(), metrics, style);
+        // One box for many characters rather than one for each.
+        if word.joined
+            && let Some(InlineFrag::Text { text, width, .. }) = run.line.frags.last_mut()
+        {
+            text.push_str(word.text);
+            *width += metrics.width;
+            run.line.used += metrics.width;
+            return Ok(());
+        }
+        push_text_frag(&mut run.line, owner, word.text.to_owned(), metrics, style);
         Ok(())
     }
 
