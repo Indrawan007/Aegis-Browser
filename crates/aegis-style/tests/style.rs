@@ -2,10 +2,10 @@ use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
-    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Direction, Display, FlexBasis,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, ComputedStyle, Direction, Display, FlexBasis,
     FlexDirection, FlexWrap, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight,
     ListStyleType, MarginValue, Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize,
-    UnicodeBidi, VerticalAlign,
+    UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 fn parse(html: &str) -> Document {
@@ -972,4 +972,55 @@ fn flow_relative_properties_follow_the_direction() {
     assert_eq!(list.padding_left, PaddingValue::Px(0.0));
     let list = computed("<ul id=x>", "ul { padding-inline: 1px 2px 3px }", "x");
     assert_eq!(list.padding_left, PaddingValue::Px(40.0));
+}
+
+#[test]
+fn math_functions_and_box_model_properties() {
+    let css = "div { font-size: 20px }
+        #x { width: calc(100% - 2em); height: calc(10px * 3); margin: calc(1rem + 1px) auto;
+             max-height: 50%; min-height: 1em; box-sizing: border-box; white-space: pre-wrap;
+             padding: max(4px, 1vw) min(10%, 30px); border: calc(1px + 1px) solid;
+             opacity: calc(1 / 4); line-height: calc(1 + 0.5); font-size: calc(100% + 4px);
+             flex: calc(1 + 1) 1 calc(50% - 10px); order: calc(3 * 2) }";
+    let style = computed("<div><p id=x></div>", css, "x");
+    // The font size of the parent is 20px, that of the element 24px.
+    assert_eq!(style.font_size, 24.0);
+    let Size::Calc(width) = &style.width else {
+        panic!("{:?}", style.width);
+    };
+    assert_eq!(width.resolve(300.0), 252.0);
+    assert_eq!(style.height, Size::Px(30.0));
+    assert_eq!(style.margin_top, MarginValue::Px(17.0));
+    assert_eq!(style.margin_left, MarginValue::Auto);
+    assert_eq!(style.max_height, Size::Percent(50.0));
+    assert_eq!(style.min_height, Size::Px(24.0));
+    assert_eq!(style.box_sizing, BoxSizing::BorderBox);
+    assert_eq!(style.white_space, WhiteSpace::PreWrap);
+    let PaddingValue::Calc(padding) = &style.padding_left else {
+        panic!("{:?}", style.padding_left);
+    };
+    assert_eq!(padding.resolve(200.0), 20.0);
+    assert_eq!(padding.resolve(1000.0), 30.0);
+    assert_eq!(style.border_top_width, 2.0);
+    assert_eq!(style.opacity, 0.25);
+    assert_eq!(style.line_height, LineHeight::Number(1.5));
+    assert_eq!((style.flex_grow, style.order), (2.0, 6));
+    assert!(matches!(style.flex_basis, FlexBasis::Calc(_)));
+
+    // Invalid declarations leave the previous one in place.
+    let css = "p { width: 5px; width: calc(1px + 2); height: 5px; height: calc(-5px);
+                   border: 1px solid; border-width: calc(1% + 1px); white-space: foo }";
+    let style = computed("<p id=x>", css, "x");
+    assert_eq!(style.width, Size::Px(5.0));
+    assert_eq!(style.height, Size::Px(0.0));
+    assert_eq!(style.border_top_width, 1.0);
+    assert_eq!(style.white_space, WhiteSpace::Normal);
+
+    // `white-space` is inherited, and `box-sizing` is not.
+    let html = "<pre style='box-sizing: border-box'><b id=x></b></pre>
+                <table><tr><td nowrap id=y></table>";
+    let bold = computed(html, "", "x");
+    assert_eq!(bold.white_space, WhiteSpace::Pre);
+    assert_eq!(bold.box_sizing, BoxSizing::ContentBox);
+    assert_eq!(computed(html, "", "y").white_space, WhiteSpace::NoWrap);
 }

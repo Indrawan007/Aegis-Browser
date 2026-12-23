@@ -34,7 +34,7 @@ form, fieldset, address, hr, center {
 }
 head, style, script, meta, link, title, base, template, [hidden] { display: none; }
 li { display: list-item; }
-table { display: table; border-spacing: 2px; border-collapse: separate; }
+table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; }
 thead { display: table-header-group; }
 tbody { display: table-row-group; }
 tfoot { display: table-footer-group; }
@@ -71,6 +71,9 @@ h4 { font-weight: bold; margin: 1.33em 0; }
 h5 { font-size: 0.83em; font-weight: bold; margin: 1.67em 0; }
 h6 { font-size: 0.67em; font-weight: bold; margin: 2.33em 0; }
 pre, code, kbd, samp { font-family: monospace; }
+pre { white-space: pre; }
+pre[wrap] { white-space: pre-wrap; }
+nobr { white-space: nowrap; }
 small { font-size: smaller; }
 big { font-size: larger; }
 a:any-link { color: #0000ee; text-decoration: underline; }
@@ -601,6 +604,10 @@ fn presentational_hints(
                 hint("vertical-align", &align);
             }
         }
+    }
+
+    if is_cell && attribute("nowrap")?.is_some() {
+        hint("white-space", "nowrap");
     }
 
     if tag == "table" {
@@ -1144,17 +1151,19 @@ fn resolve_font_size(
                 },
                 SpecifiedFontSize::Smaller => parent_font_size / 1.2,
                 SpecifiedFontSize::Larger => parent_font_size * 1.2,
-                SpecifiedFontSize::Length(LengthPercentage::Percent(percent)) => {
-                    parent_font_size * percent / 100.0
-                }
-                SpecifiedFontSize::Length(LengthPercentage::Length(length)) => length
-                    .to_px(&LengthContext {
+                SpecifiedFontSize::Length(length) => {
+                    let context = LengthContext {
                         font_size: parent_font_size,
                         root_font_size,
                         viewport_width: media.width,
                         viewport_height: media.height,
-                    })
-                    .unwrap_or(parent_font_size),
+                    };
+                    let size = length
+                        .resolve(&context, parent_font_size)
+                        .unwrap_or(parent_font_size);
+                    // Only a calculation can have a negative result.
+                    size.max(0.0)
+                }
             };
             if resolved.is_finite() && resolved >= 0.0 {
                 resolved
@@ -1230,52 +1239,59 @@ fn apply_longhand(
         (Longhand::Display, SpecifiedValue::Display(value)) => style.display = *value,
         (Longhand::Position, SpecifiedValue::Position(value)) => style.position = *value,
         (Longhand::Top, SpecifiedValue::Margin(value)) => {
-            style.top = resolve_margin(*value, context);
+            style.top = resolve_margin(value, context);
         }
         (Longhand::Right, SpecifiedValue::Margin(value)) => {
-            style.right = resolve_margin(*value, context);
+            style.right = resolve_margin(value, context);
         }
         (Longhand::Bottom, SpecifiedValue::Margin(value)) => {
-            style.bottom = resolve_margin(*value, context);
+            style.bottom = resolve_margin(value, context);
         }
         (Longhand::Left, SpecifiedValue::Margin(value)) => {
-            style.left = resolve_margin(*value, context);
+            style.left = resolve_margin(value, context);
         }
         (Longhand::Width, SpecifiedValue::Size(value)) => {
-            style.width = resolve_size(*value, context)
+            style.width = resolve_size(value, context);
         }
         (Longhand::Height, SpecifiedValue::Size(value)) => {
-            style.height = resolve_size(*value, context);
+            style.height = resolve_size(value, context);
         }
         (Longhand::MinWidth, SpecifiedValue::Size(value)) => {
-            style.min_width = resolve_size(*value, context);
+            style.min_width = resolve_size(value, context);
         }
         (Longhand::MaxWidth, SpecifiedValue::Size(value)) => {
-            style.max_width = resolve_size(*value, context);
+            style.max_width = resolve_size(value, context);
         }
+        (Longhand::MinHeight, SpecifiedValue::Size(value)) => {
+            style.min_height = resolve_size(value, context);
+        }
+        (Longhand::MaxHeight, SpecifiedValue::Size(value)) => {
+            style.max_height = resolve_size(value, context);
+        }
+        (Longhand::BoxSizing, SpecifiedValue::BoxSizing(value)) => style.box_sizing = *value,
         (Longhand::MarginTop, SpecifiedValue::Margin(value)) => {
-            style.margin_top = resolve_margin(*value, context);
+            style.margin_top = resolve_margin(value, context);
         }
         (Longhand::MarginRight, SpecifiedValue::Margin(value)) => {
-            style.margin_right = resolve_margin(*value, context);
+            style.margin_right = resolve_margin(value, context);
         }
         (Longhand::MarginBottom, SpecifiedValue::Margin(value)) => {
-            style.margin_bottom = resolve_margin(*value, context);
+            style.margin_bottom = resolve_margin(value, context);
         }
         (Longhand::MarginLeft, SpecifiedValue::Margin(value)) => {
-            style.margin_left = resolve_margin(*value, context);
+            style.margin_left = resolve_margin(value, context);
         }
         (Longhand::PaddingTop, SpecifiedValue::Padding(value)) => {
-            style.padding_top = resolve_padding(*value, context);
+            style.padding_top = resolve_padding(value, context);
         }
         (Longhand::PaddingRight, SpecifiedValue::Padding(value)) => {
-            style.padding_right = resolve_padding(*value, context);
+            style.padding_right = resolve_padding(value, context);
         }
         (Longhand::PaddingBottom, SpecifiedValue::Padding(value)) => {
-            style.padding_bottom = resolve_padding(*value, context);
+            style.padding_bottom = resolve_padding(value, context);
         }
         (Longhand::PaddingLeft, SpecifiedValue::Padding(value)) => {
-            style.padding_left = resolve_padding(*value, context);
+            style.padding_left = resolve_padding(value, context);
         }
         (
             Longhand::BorderTopWidth
@@ -1284,7 +1300,7 @@ fn apply_longhand(
             | Longhand::BorderLeftWidth,
             SpecifiedValue::BorderWidth(value),
         ) => {
-            let width = resolve_border_width(*value, context);
+            let width = resolve_border_width(value, context);
             match longhand {
                 Longhand::BorderTopWidth => style.border_top_width = width,
                 Longhand::BorderRightWidth => style.border_right_width = width,
@@ -1335,15 +1351,14 @@ fn apply_longhand(
             style.line_height = match value {
                 SpecifiedLineHeight::Normal => LineHeight::Normal,
                 SpecifiedLineHeight::Number(number) => LineHeight::Number(number.max(0.0)),
-                SpecifiedLineHeight::Length(LengthPercentage::Percent(percent)) => {
-                    LineHeight::Px((style.font_size * percent / 100.0).max(0.0))
-                }
-                SpecifiedLineHeight::Length(LengthPercentage::Length(length)) => {
-                    LineHeight::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
+                SpecifiedLineHeight::Length(length) => {
+                    let height = length.resolve(context, style.font_size);
+                    LineHeight::Px(height.unwrap_or(0.0).max(0.0))
                 }
             };
         }
         (Longhand::TextAlign, SpecifiedValue::TextAlign(value)) => style.text_align = *value,
+        (Longhand::WhiteSpace, SpecifiedValue::WhiteSpace(value)) => style.white_space = *value,
         (Longhand::Direction, SpecifiedValue::Direction(value)) => style.direction = *value,
         (Longhand::UnicodeBidi, SpecifiedValue::UnicodeBidi(value)) => style.unicode_bidi = *value,
         (Longhand::VerticalAlign, SpecifiedValue::VerticalAlign(value)) => {
@@ -1360,8 +1375,8 @@ fn apply_longhand(
             },
         ) => {
             style.border_spacing = BorderSpacing {
-                horizontal: horizontal.to_px(context).unwrap_or(0.0).max(0.0),
-                vertical: vertical.to_px(context).unwrap_or(0.0).max(0.0),
+                horizontal: resolve_length(horizontal, context),
+                vertical: resolve_length(vertical, context),
             };
         }
         (Longhand::ListStyleType, SpecifiedValue::ListStyleType(value)) => {
@@ -1383,12 +1398,11 @@ fn apply_longhand(
             style.flex_basis = match value {
                 SpecifiedFlexBasis::Auto => FlexBasis::Auto,
                 SpecifiedFlexBasis::Content => FlexBasis::Content,
-                SpecifiedFlexBasis::Length(LengthPercentage::Percent(percent)) => {
-                    FlexBasis::Percent(percent.max(0.0))
-                }
-                SpecifiedFlexBasis::Length(LengthPercentage::Length(length)) => {
-                    FlexBasis::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
-                }
+                SpecifiedFlexBasis::Length(length) => match length.compute(context) {
+                    LengthPercentage::Length(length) => FlexBasis::Px(length.value.max(0.0)),
+                    LengthPercentage::Percent(percent) => FlexBasis::Percent(percent.max(0.0)),
+                    LengthPercentage::Calc(calc) => FlexBasis::Calc(calc),
+                },
             };
         }
         (Longhand::JustifyContent, SpecifiedValue::JustifyContent(value)) => {
@@ -1414,10 +1428,10 @@ fn apply_longhand(
             style.grid_auto_flow = *value;
         }
         (Longhand::RowGap, SpecifiedValue::Gap(value)) => {
-            style.row_gap = resolve_padding(*value, context);
+            style.row_gap = resolve_padding(value, context);
         }
         (Longhand::ColumnGap, SpecifiedValue::Gap(value)) => {
-            style.column_gap = resolve_padding(*value, context);
+            style.column_gap = resolve_padding(value, context);
         }
         _ => {}
     }
@@ -1465,69 +1479,66 @@ fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
     }
 }
 
-fn resolve_size(value: SpecifiedSize, context: &LengthContext) -> Size {
+fn resolve_size(value: &SpecifiedSize, context: &LengthContext) -> Size {
     match value {
         SpecifiedSize::Auto => Size::Auto,
-        SpecifiedSize::Length(LengthPercentage::Percent(percent)) => {
-            Size::Percent(percent.max(0.0))
-        }
-        SpecifiedSize::Length(LengthPercentage::Length(length)) => {
-            Size::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
-        }
+        SpecifiedSize::Length(length) => match length.compute(context) {
+            LengthPercentage::Length(length) => Size::Px(length.value.max(0.0)),
+            LengthPercentage::Percent(percent) => Size::Percent(percent.max(0.0)),
+            LengthPercentage::Calc(calc) => Size::Calc(calc),
+        },
     }
 }
 
-fn resolve_margin(value: SpecifiedMargin, context: &LengthContext) -> MarginValue {
+fn resolve_margin(value: &SpecifiedMargin, context: &LengthContext) -> MarginValue {
     match value {
         SpecifiedMargin::Auto => MarginValue::Auto,
-        SpecifiedMargin::Length(LengthPercentage::Percent(percent)) => {
-            MarginValue::Percent(percent)
-        }
-        SpecifiedMargin::Length(LengthPercentage::Length(length)) => {
-            MarginValue::Px(length.to_px(context).unwrap_or(0.0))
-        }
+        SpecifiedMargin::Length(length) => match length.compute(context) {
+            LengthPercentage::Length(length) => MarginValue::Px(length.value),
+            LengthPercentage::Percent(percent) => MarginValue::Percent(percent),
+            LengthPercentage::Calc(calc) => MarginValue::Calc(calc),
+        },
     }
 }
 
-fn resolve_padding(value: LengthPercentage, context: &LengthContext) -> PaddingValue {
-    match value {
+fn resolve_padding(value: &LengthPercentage, context: &LengthContext) -> PaddingValue {
+    match value.compute(context) {
+        LengthPercentage::Length(length) => PaddingValue::Px(length.value.max(0.0)),
         LengthPercentage::Percent(percent) => PaddingValue::Percent(percent.max(0.0)),
-        LengthPercentage::Length(length) => {
-            PaddingValue::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
-        }
+        LengthPercentage::Calc(calc) => PaddingValue::Calc(calc),
     }
 }
 
-fn resolve_border_width(value: SpecifiedBorderWidth, context: &LengthContext) -> f32 {
+/// A length without a percentage.
+fn resolve_length(value: &LengthPercentage, context: &LengthContext) -> f32 {
+    value.resolve(context, 0.0).unwrap_or(0.0).max(0.0)
+}
+
+fn resolve_border_width(value: &SpecifiedBorderWidth, context: &LengthContext) -> f32 {
     match value {
         SpecifiedBorderWidth::Thin => 1.0,
         SpecifiedBorderWidth::Medium => 3.0,
         SpecifiedBorderWidth::Thick => 5.0,
-        SpecifiedBorderWidth::Length(length) => length.to_px(context).unwrap_or(0.0).max(0.0),
+        SpecifiedBorderWidth::Length(length) => resolve_length(length, context),
     }
 }
 
 fn resolve_grid_template(value: &SpecifiedGridTemplate, context: &LengthContext) -> GridTemplate {
-    match value {
-        SpecifiedGridTemplate::None => GridTemplate::None,
-        SpecifiedGridTemplate::Tracks(tracks) => GridTemplate::Tracks(
-            tracks
-                .iter()
-                .map(|track| match track {
-                    SpecifiedTrackSize::Length(LengthPercentage::Percent(percent)) => {
-                        TrackSize::Percent(percent.max(0.0))
-                    }
-                    SpecifiedTrackSize::Length(LengthPercentage::Length(length)) => {
-                        TrackSize::Px(length.to_px(context).unwrap_or(0.0).max(0.0))
-                    }
-                    SpecifiedTrackSize::Fr(value) => TrackSize::Fr(value.max(0.0)),
-                    SpecifiedTrackSize::Auto => TrackSize::Auto,
-                    SpecifiedTrackSize::MinContent => TrackSize::MinContent,
-                    SpecifiedTrackSize::MaxContent => TrackSize::MaxContent,
-                })
-                .collect(),
-        ),
-    }
+    let SpecifiedGridTemplate::Tracks(tracks) = value else {
+        return GridTemplate::None;
+    };
+    let tracks = tracks.iter().map(|track| match track {
+        SpecifiedTrackSize::Length(length) => match length.compute(context) {
+            LengthPercentage::Length(length) => TrackSize::Px(length.value.max(0.0)),
+            LengthPercentage::Percent(percent) => TrackSize::Percent(percent.max(0.0)),
+            LengthPercentage::Calc(calc) => TrackSize::Calc(calc),
+        },
+        SpecifiedTrackSize::Fr(value) => TrackSize::Fr(value.max(0.0)),
+        SpecifiedTrackSize::Auto => TrackSize::Auto,
+        SpecifiedTrackSize::MinContent => TrackSize::MinContent,
+        SpecifiedTrackSize::MaxContent => TrackSize::MaxContent,
+    });
+    GridTemplate::Tracks(tracks.collect())
 }
 
 fn bolder_weight(parent: u16) -> u16 {
@@ -1571,26 +1582,29 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::BackgroundColor => target.background_color = source.background_color,
         Longhand::Display => target.display = source.display,
         Longhand::Position => target.position = source.position,
-        Longhand::Top => target.top = source.top,
-        Longhand::Right => target.right = source.right,
-        Longhand::Bottom => target.bottom = source.bottom,
-        Longhand::Left => target.left = source.left,
-        Longhand::Width => target.width = source.width,
-        Longhand::Height => target.height = source.height,
-        Longhand::MinWidth => target.min_width = source.min_width,
-        Longhand::MaxWidth => target.max_width = source.max_width,
+        Longhand::Top => target.top = source.top.clone(),
+        Longhand::Right => target.right = source.right.clone(),
+        Longhand::Bottom => target.bottom = source.bottom.clone(),
+        Longhand::Left => target.left = source.left.clone(),
+        Longhand::Width => target.width = source.width.clone(),
+        Longhand::Height => target.height = source.height.clone(),
+        Longhand::MinWidth => target.min_width = source.min_width.clone(),
+        Longhand::MaxWidth => target.max_width = source.max_width.clone(),
+        Longhand::MinHeight => target.min_height = source.min_height.clone(),
+        Longhand::MaxHeight => target.max_height = source.max_height.clone(),
+        Longhand::BoxSizing => target.box_sizing = source.box_sizing,
         Longhand::VerticalAlign => target.vertical_align = source.vertical_align,
         Longhand::BorderCollapse => target.border_collapse = source.border_collapse,
         Longhand::BorderSpacing => target.border_spacing = source.border_spacing,
         Longhand::ListStyleType => target.list_style_type = source.list_style_type,
-        Longhand::MarginTop => target.margin_top = source.margin_top,
-        Longhand::MarginRight => target.margin_right = source.margin_right,
-        Longhand::MarginBottom => target.margin_bottom = source.margin_bottom,
-        Longhand::MarginLeft => target.margin_left = source.margin_left,
-        Longhand::PaddingTop => target.padding_top = source.padding_top,
-        Longhand::PaddingRight => target.padding_right = source.padding_right,
-        Longhand::PaddingBottom => target.padding_bottom = source.padding_bottom,
-        Longhand::PaddingLeft => target.padding_left = source.padding_left,
+        Longhand::MarginTop => target.margin_top = source.margin_top.clone(),
+        Longhand::MarginRight => target.margin_right = source.margin_right.clone(),
+        Longhand::MarginBottom => target.margin_bottom = source.margin_bottom.clone(),
+        Longhand::MarginLeft => target.margin_left = source.margin_left.clone(),
+        Longhand::PaddingTop => target.padding_top = source.padding_top.clone(),
+        Longhand::PaddingRight => target.padding_right = source.padding_right.clone(),
+        Longhand::PaddingBottom => target.padding_bottom = source.padding_bottom.clone(),
+        Longhand::PaddingLeft => target.padding_left = source.padding_left.clone(),
         Longhand::BorderTopWidth => target.border_top_width = source.border_top_width,
         Longhand::BorderRightWidth => target.border_right_width = source.border_right_width,
         Longhand::BorderBottomWidth => target.border_bottom_width = source.border_bottom_width,
@@ -1609,6 +1623,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::FontStyle => target.font_style = source.font_style,
         Longhand::LineHeight => target.line_height = source.line_height,
         Longhand::TextAlign => target.text_align = source.text_align,
+        Longhand::WhiteSpace => target.white_space = source.white_space,
         Longhand::Direction => target.direction = source.direction,
         Longhand::UnicodeBidi => target.unicode_bidi = source.unicode_bidi,
         Longhand::TextDecorationLine => {
@@ -1621,7 +1636,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::Opacity => target.opacity = source.opacity,
         Longhand::FlexGrow => target.flex_grow = source.flex_grow,
         Longhand::FlexShrink => target.flex_shrink = source.flex_shrink,
-        Longhand::FlexBasis => target.flex_basis = source.flex_basis,
+        Longhand::FlexBasis => target.flex_basis = source.flex_basis.clone(),
         Longhand::JustifyContent => target.justify_content = source.justify_content,
         Longhand::AlignItems => target.align_items = source.align_items,
         Longhand::AlignSelf => target.align_self = source.align_self,
@@ -1633,7 +1648,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
             target.grid_template_rows = source.grid_template_rows.clone();
         }
         Longhand::GridAutoFlow => target.grid_auto_flow = source.grid_auto_flow,
-        Longhand::RowGap => target.row_gap = source.row_gap,
-        Longhand::ColumnGap => target.column_gap = source.column_gap,
+        Longhand::RowGap => target.row_gap = source.row_gap.clone(),
+        Longhand::ColumnGap => target.column_gap = source.column_gap.clone(),
     }
 }

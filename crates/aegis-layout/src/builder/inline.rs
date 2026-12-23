@@ -6,9 +6,10 @@ use aegis_style::{ComputedStyle, Size, TextAlign, UnicodeBidi};
 use unicode_bidi::{BidiInfo, Level};
 
 use super::bidi::BidiText;
-use super::breaks::segments;
+use super::breaks::{BreakState, OBJECT};
+use super::white_space::{Piece, expand_item_tabs, pieces};
 use super::{
-    Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, is_css_space,
+    Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, resolve_edges,
 };
 use crate::error::LayoutError;
 use crate::text::TextMetrics;
@@ -108,6 +109,7 @@ struct InlineRun<'a> {
     line: InlineLine,
     /// White space that precedes the next item on the same line.
     space: Option<Space>,
+    breaks: BreakState,
     /// Whether `opening` holds the space before the next item, so that further
     /// white space collapses.
     collapsed: bool,
@@ -126,10 +128,11 @@ impl InlineRun<'_> {
         }
     }
 
-    fn add_space(&mut self, space: Space) {
+    fn add_space(&mut self, space: Space, wraps: bool) {
         if self.line.has_items && !self.collapsed && self.space.is_none() {
             self.space = Some(space);
         }
+        self.breaks.add_space(wraps);
     }
 
     fn start_element(&mut self, inline: InlineElement) {
@@ -176,14 +179,17 @@ impl InlineRun<'_> {
             .iter()
             .take_while(|item| matches!(item, FlowItem::InlineEnd { .. }))
             .count();
+        self.end_widths().take(count).sum()
+    }
+
+    /// Width at the end of every element that has started, innermost first.
+    fn end_widths(&self) -> impl Iterator<Item = f32> {
         let opening = self.opening.iter().map(|opening| &opening.inline);
         self.open
             .iter()
             .chain(opening)
             .rev()
-            .take(count)
-            .map(|inline| inline.end_width())
-            .sum()
+            .map(InlineElement::end_width)
     }
 }
 
@@ -204,8 +210,8 @@ struct InlineWord<'a> {
     start: usize,
     /// Whether it directly continues the previous word.
     joined: bool,
-    /// Width of the edges that directly follow it.
-    closing: f32,
+    /// Whether its lines wrap.
+    wraps: bool,
 }
 
 /// The content of a line being finished, as a tree.
@@ -389,6 +395,8 @@ impl Builder<'_> {
             return Err(LayoutError::LimitExceeded("inline layout depth"));
         }
         let base_metrics = self.measure("", parent_style);
+        let items = expand_item_tabs(items);
+        let items: &[FlowItem] = &items;
         let bidi = self.bidi_text(items, parent_style)?;
         let mut run = InlineRun {
             bidi: &bidi,
@@ -404,6 +412,7 @@ impl Builder<'_> {
                 .max(parent_style.font_size.max(0.0) * 0.8),
             line: InlineLine::default(),
             space: None,
+            breaks: BreakState::default(),
             collapsed: false,
             opening: Vec::new(),
             open: Vec::new(),
@@ -413,45 +422,52 @@ impl Builder<'_> {
         for (index, item) in items.iter().enumerate() {
             let next = &items[index + 1..];
             match item {
-                FlowItem::Text { owner, text } => {
+                FlowItem::Text {
+                    owner,
+                    text,
+                    white_space,
+                } => {
                     let style = self.element_style(*owner)?;
                     let space_width = self.measure(" ", &style).width;
-                    let text = bidi.text(index, text);
-                    let mut rest = text;
-                    while !rest.is_empty() {
-                        let word = rest.trim_start_matches(is_css_space);
-                        if word.len() < rest.len() {
-                            run.add_space(Space {
-                                width: space_width,
-                                level: bidi.level(index, text.len() - rest.len()),
-                            });
-                        }
-                        let end = word.find(is_css_space).unwrap_or(word.len());
-                        rest = &word[end..];
-                        if end > 0 {
-                            let mut parts = segments(&word[..end]).peekable();
-                            let mut start = text.len() - word.len();
-                            let mut joined = false;
-                            while let Some(part) = parts.next() {
-                                let closing = if rest.is_empty() && parts.peek().is_none() {
-                                    run.closing_width(next)
-                                } else {
-                                    0.0
+                    let wraps = white_space.wraps();
+                    let pieces = pieces(bidi.text(index, text), *white_space);
+                    let mut joined = false;
+                    for (position, &(start, piece)) in pieces.iter().enumerate() {
+                        let is_last = position + 1 == pieces.len();
+                        let next = if is_last { next } else { &[] };
+                        let (text, is_space) = match piece {
+                            Piece::Space => {
+                                let space = Space {
+                                    width: space_width,
+                                    level: bidi.level(index, start),
                                 };
-                                let part = InlineWord {
-                                    text: part,
-                                    item: index,
-                                    start,
-                                    joined,
-                                    closing,
-                                };
-                                self.push_inline_word(&mut run, *owner, &style, &part)?;
-                                start += part.text.len();
-                                joined = true;
+                                run.add_space(space, wraps);
+                                joined = false;
+                                continue;
                             }
+                            Piece::KeptSpace(text) => (text, true),
+                            Piece::Word(text) => (text, false),
+                        };
+                        let word = InlineWord {
+                            text,
+                            item: index,
+                            start,
+                            joined,
+                            wraps,
+                        };
+                        joined = true;
+                        if is_space {
+                            // It sticks out at the end of a line that is full.
+                            self.make_room(&mut run, None)?;
+                            let metrics = self.measure(text, &style);
+                            self.push_text(&mut run, *owner, &style, &word, metrics);
+                            run.breaks.add_space(true);
+                        } else {
+                            self.push_inline_word(&mut run, *owner, &style, &word, next)?;
                         }
                     }
                 }
+                FlowItem::WordBreak => run.breaks.add_space(true),
                 FlowItem::Break => {
                     run.space = None;
                     run.flush_opening();
@@ -460,7 +476,7 @@ impl Builder<'_> {
                 }
                 FlowItem::InlineStart { element, .. } => {
                     let style = self.element_style(*element)?;
-                    let edges = self.resolve_edges(&style, run.available);
+                    let edges = resolve_edges(&style, run.available);
                     run.start_element(InlineElement {
                         element: *element,
                         edges,
@@ -476,9 +492,8 @@ impl Builder<'_> {
                 }
                 FlowItem::InlineEnd { has_edges } => run.end_element(*has_edges),
                 FlowItem::Atomic { element } | FlowItem::Element { element } => {
-                    let closing = run.closing_width(next);
                     let level = bidi.level(index, 0);
-                    self.push_atomic(&mut run, *element, level, closing, depth)?;
+                    self.push_atomic(&mut run, *element, level, next, depth)?;
                 }
             }
         }
@@ -491,7 +506,7 @@ impl Builder<'_> {
         run: &mut InlineRun<'_>,
         element: NodeId,
         level: Level,
-        closing: f32,
+        next: &[FlowItem],
         depth: usize,
     ) -> Result<(), LayoutError> {
         let style = self.element_style(element)?;
@@ -513,7 +528,16 @@ impl Builder<'_> {
         let outer_width = child_box.outer_width();
         let outer_height = child_box.outer_height();
 
-        self.make_room(run, outer_width + closing)?;
+        let wraps = match self.document.node(element)?.parent() {
+            Some(parent) => self
+                .styles
+                .get(parent)
+                .is_none_or(|style| style.white_space.wraps()),
+            None => true,
+        };
+        let needed = self.needed_width(run, outer_width, (OBJECT, OBJECT), wraps, next)?;
+        self.make_room(run, needed)?;
+        run.breaks.add_text(OBJECT, wraps);
         let line = &mut run.line;
         self.translate_box(child, 0.0, line.y)?;
         line.frags.push(InlineFrag::Atomic {
@@ -528,9 +552,99 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Start a new line if an item of `width` no longer fits, and add what comes
-    /// before the item: starting elements and white space.
-    fn make_room(&mut self, run: &mut InlineRun<'_>, width: f32) -> Result<(), LayoutError> {
+    /// The width that has to be left on the line for an item, or `None` if the
+    /// line cannot end in front of it. `ends` are its first and last character.
+    fn needed_width(
+        &self,
+        run: &InlineRun<'_>,
+        width: f32,
+        ends: (char, char),
+        wraps: bool,
+        next: &[FlowItem],
+    ) -> Result<Option<f32>, LayoutError> {
+        if run.breaks.allows(ends.0, wraps) {
+            let attached = self.attached_width(run, ends.1, wraps, next)?;
+            return Ok(Some(width + attached));
+        }
+        // What belongs together is only divided if a whole line is too short.
+        Ok(wraps.then(|| width + run.closing_width(next)))
+    }
+
+    /// Width of the content that stays on the same line as the item before it:
+    /// the edges of elements that end, and text without a space in between.
+    fn attached_width(
+        &self,
+        run: &InlineRun<'_>,
+        last: char,
+        wraps: bool,
+        next: &[FlowItem],
+    ) -> Result<f32, LayoutError> {
+        let mut breaks = BreakState::default();
+        breaks.add_text(last, wraps);
+        let mut width = 0.0;
+        let mut ended = 0;
+        let mut started: Vec<f32> = Vec::new();
+        for item in next {
+            match item {
+                FlowItem::InlineStart { element, .. } => {
+                    let style = self.element_style(*element)?;
+                    let inline = InlineElement {
+                        element: *element,
+                        edges: resolve_edges(&style, run.available),
+                        rtl: style.direction.is_rtl(),
+                        isolated: None,
+                    };
+                    width += inline.start_width();
+                    started.push(inline.end_width());
+                }
+                FlowItem::InlineEnd { .. } => {
+                    width += started.pop().unwrap_or_else(|| {
+                        ended += 1;
+                        run.end_widths().nth(ended - 1).unwrap_or_default()
+                    });
+                }
+                FlowItem::Text {
+                    owner,
+                    text,
+                    white_space,
+                } => {
+                    let style = self.element_style(*owner)?;
+                    let wraps = white_space.wraps();
+                    for (_, piece) in pieces(text, *white_space) {
+                        let text = match piece {
+                            Piece::KeptSpace(_) => return Ok(width),
+                            Piece::Space if wraps => return Ok(width),
+                            Piece::Space => {
+                                breaks.add_space(false);
+                                width += self.measure(" ", &style).width;
+                                continue;
+                            }
+                            Piece::Word(text) => text,
+                        };
+                        let (first, last) = ends(text);
+                        if breaks.allows(first, wraps) {
+                            return Ok(width);
+                        }
+                        width += self.measure(text, &style).width;
+                        breaks.add_text(last, wraps);
+                    }
+                }
+                FlowItem::Atomic { .. }
+                | FlowItem::Element { .. }
+                | FlowItem::Break
+                | FlowItem::WordBreak => break,
+            }
+        }
+        Ok(width)
+    }
+
+    /// Start a new line if less than `needed` is left on the current one, and add
+    /// what comes before the next item: starting elements and white space.
+    fn make_room(
+        &mut self,
+        run: &mut InlineRun<'_>,
+        needed: Option<f32>,
+    ) -> Result<(), LayoutError> {
         let before: f32 = run
             .opening
             .iter()
@@ -539,7 +653,10 @@ impl Builder<'_> {
             })
             .sum();
         let before = before + run.space.map_or(0.0, |space| space.width);
-        if run.line.has_items && run.line.used + before + width > run.available + EPSILON {
+        if let Some(needed) = needed
+            && run.line.has_items
+            && run.line.used + before + needed > run.available + EPSILON
+        {
             self.finish_inline_line(run)?;
         }
         run.flush_opening();
@@ -555,13 +672,18 @@ impl Builder<'_> {
         owner: NodeId,
         style: &ComputedStyle,
         word: &InlineWord<'_>,
+        next: &[FlowItem],
     ) -> Result<(), LayoutError> {
         let metrics = self.measure(word.text, style);
-        self.make_room(run, metrics.width + word.closing)?;
-        if metrics.width > run.available + EPSILON {
-            return self.push_split_word(run, owner, style, word);
+        let ends = ends(word.text);
+        let needed = self.needed_width(run, metrics.width, ends, word.wraps, next)?;
+        self.make_room(run, needed)?;
+        if word.wraps && metrics.width > run.available + EPSILON {
+            self.push_split_word(run, owner, style, word)?;
+        } else {
+            self.push_text(run, owner, style, word, metrics);
         }
-        self.push_text(run, owner, style, word, metrics);
+        run.breaks.add_text(ends.1, word.wraps);
         Ok(())
     }
 
@@ -631,7 +753,7 @@ impl Builder<'_> {
                 item: word.item,
                 start: word.start + start,
                 joined: false,
-                closing: 0.0,
+                wraps: true,
             };
             self.push_text(run, owner, style, &chunk, self.measure(text, style));
             start = end;
@@ -651,6 +773,7 @@ impl Builder<'_> {
         let next_line = run.new_line(run.line.y);
         let line = std::mem::replace(&mut run.line, next_line);
         run.space = None;
+        run.breaks = BreakState::default();
         run.collapsed = false;
         for opening in &mut run.opening {
             opening.space = None;
@@ -917,4 +1040,11 @@ fn push_text_frag(
     line.height = line.height.max(height);
     line.ascent = line.ascent.max(metrics.ascent);
     line.has_items = true;
+}
+
+/// The first and the last character of a text.
+pub(super) fn ends(text: &str) -> (char, char) {
+    let mut chars = text.chars();
+    let first = chars.next().unwrap_or(OBJECT);
+    (first, chars.next_back().unwrap_or(first))
 }

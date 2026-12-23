@@ -7,14 +7,14 @@ use std::ops::Range;
 use aegis_core::{Point, Rect};
 use aegis_dom::{NodeId, NodeKind};
 use aegis_style::{
-    BorderCollapse, BorderSpacing, BorderStyle, ComputedStyle, Display, Position, Size,
+    BorderCollapse, BorderSpacing, BorderStyle, BoxSizing, ComputedStyle, Display, Position, Size,
     VerticalAlign,
 };
 
 use super::widths::ContentWidths;
 use super::{
-    Builder, ContainingBlock, ResolvedEdges, finite_extent, finite_nonneg, is_blank, limit_width,
-    resolve_size_height,
+    Builder, ContainingBlock, ResolvedEdges, finite_extent, finite_nonneg, is_blank,
+    limit_width, resolve_edges, resolve_size_height,
 };
 use crate::error::LayoutError;
 use crate::geometry::Edges;
@@ -526,7 +526,7 @@ impl Builder<'_> {
                 padding: Edges::default(),
             });
         };
-        let mut edges = self.resolve_edges(&self.element_style(node)?, width_basis);
+        let mut edges = resolve_edges(&self.element_style(node)?, width_basis);
         edges.margin = Edges::default();
         if let Some([top, right, bottom, left]) = cell.borders {
             edges.border = Edges::new(top.width, right.width, bottom.width, left.width);
@@ -586,7 +586,7 @@ impl Builder<'_> {
             match style.width {
                 Size::Px(width) => column.fixed = Some(finite_extent(width)),
                 Size::Percent(percent) => column.percent = Some(percent),
-                Size::Auto => {}
+                Size::Auto | Size::Calc(_) => {}
             }
             if let Size::Px(width) = style.min_width {
                 column.min = finite_extent(width);
@@ -670,17 +670,18 @@ impl Builder<'_> {
             percent: None,
         };
         if let Some(style) = style {
+            let outer = |width| outer_size(&style, width, extra);
             if let Size::Px(width) = style.min_width {
-                needs.min = needs.min.max(width + extra);
+                needs.min = needs.min.max(outer(width));
             }
             if let Size::Px(width) = style.max_width {
-                needs.max = needs.max.min(width + extra);
+                needs.max = needs.max.min(outer(width));
             }
             needs.max = needs.max.max(needs.min);
             match style.width {
-                Size::Px(width) => needs.fixed = Some((width + extra).max(needs.min)),
+                Size::Px(width) => needs.fixed = Some(outer(width).max(needs.min)),
                 Size::Percent(percent) => needs.percent = Some(percent),
-                Size::Auto => {}
+                Size::Auto | Size::Calc(_) => {}
             }
         }
         Ok(needs)
@@ -875,6 +876,7 @@ impl Builder<'_> {
     ) -> Result<PlacedCell, LayoutError> {
         let edges = self.cell_edges(cell, width_basis)?;
         let top = edges.border.top + edges.padding.top;
+        let extra = edges.border.vertical() + edges.padding.vertical();
         let content = ContainingBlock::new(
             Rect::new(
                 x + edges.border.left + edges.padding.left,
@@ -890,26 +892,29 @@ impl Builder<'_> {
                 let id = self.alloc_box(BoxKind::TableCell, Some(*node))?;
                 self.node_boxes.entry(*node).or_insert(id);
                 let height = self.layout_block_children(id, *node, &style, content, depth + 1)?;
-                let specified = resolve_size_height(style.height, None).unwrap_or(0.0);
-                (id, height, specified, style.vertical_align)
+                let smallest = [&style.height, &style.min_height]
+                    .into_iter()
+                    .filter_map(|size| resolve_size_height(size, None))
+                    .fold(0.0, f32::max);
+                let smallest = outer_size(&style, smallest, extra);
+                (id, height, smallest, style.vertical_align)
             }
             CellContent::Anonymous { parent, children } => {
                 let id = self.alloc_box(BoxKind::TableCell, None)?;
                 let items = self.collect_flow_items_of(*parent, children, depth + 1)?;
                 let height =
                     self.layout_flow(id, items, (false, false), table_style, content, depth + 1)?;
-                (id, height, 0.0, VerticalAlign::Baseline)
+                (id, height, extra, VerticalAlign::Baseline)
             }
         };
         let height = finite_extent(height);
-        let extra = edges.border.vertical() + edges.padding.vertical();
         let baseline = self.first_baseline(id)?.unwrap_or(top + height);
         Ok(PlacedCell {
             id,
             edges,
             width,
             height: height + extra,
-            min_height: finite_extent(min_height) + extra,
+            min_height: finite_extent(min_height),
             baseline,
             align,
         })
@@ -925,7 +930,7 @@ impl Builder<'_> {
         let mut heights = Vec::with_capacity(table.rows.len());
         for row in &table.rows {
             let specified = match row.node {
-                Some(node) => resolve_size_height(self.element_style(node)?.height, None),
+                Some(node) => resolve_size_height(&self.element_style(node)?.height, None),
                 None => None,
             };
             heights.push(specified.unwrap_or(0.0));
@@ -967,6 +972,14 @@ impl Builder<'_> {
             stretch(&mut heights, table_height - gaps - current);
         }
         Ok((heights, baselines))
+    }
+}
+
+/// Size of a cell with its padding and border, which add up to `extra`.
+fn outer_size(style: &ComputedStyle, size: f32, extra: f32) -> f32 {
+    match style.box_sizing {
+        BoxSizing::ContentBox => size + extra,
+        BoxSizing::BorderBox => size.max(extra),
     }
 }
 

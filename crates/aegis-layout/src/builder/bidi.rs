@@ -86,6 +86,7 @@ impl Builder<'_> {
                     );
                 }
                 FlowItem::Atomic { .. } | FlowItem::Element { .. } => text.push('\u{fffc}'),
+                FlowItem::WordBreak => {}
                 FlowItem::Break => {
                     text.push('\n');
                     text.push_str(block_start);
