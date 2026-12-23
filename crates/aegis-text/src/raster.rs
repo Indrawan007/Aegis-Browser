@@ -3,7 +3,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 
-use crate::Typeface;
+use crate::Glyph;
 
 /// Largest font size, in pixels per em, that is drawn. Bounds the memory that
 /// a single glyph can claim.
@@ -25,17 +25,17 @@ pub struct GlyphMask {
     pub coverage: Vec<u8>,
 }
 
-impl Typeface {
-    /// Rasterize `ch` with `size_x` by `size_y` pixels per em, shifted right by
+impl Glyph {
+    /// Rasterize the glyph with `size_x` by `size_y` pixels per em, shifted right by
     /// `offset_x` pixels. Returns `None` when there is nothing to draw, which
     /// includes sizes that are not positive or exceed [`MAX_GLYPH_SIZE`].
     #[must_use]
-    pub fn rasterize(self, ch: char, size_x: f32, size_y: f32, offset_x: f32) -> Option<GlyphMask> {
+    pub fn rasterize(self, size_x: f32, size_y: f32, offset_x: f32) -> Option<GlyphMask> {
         let drawable = |size: f32| size > 0.0 && size <= MAX_GLYPH_SIZE;
         if !drawable(size_x) || !drawable(size_y) || !(0.0..=1.0).contains(&offset_x) {
             return None;
         }
-        let (font, glyph) = self.glyph(ch)?;
+        let font = self.font();
         let mut outline = Outline {
             scale_x: size_x * font.em_scale,
             scale_y: size_y * font.em_scale,
@@ -47,10 +47,10 @@ impl Typeface {
         let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
         font.font
             .outline_glyphs()
-            .get(glyph)?
+            .get(self.id)?
             .draw(settings, &mut outline)
             .ok()?;
-        if self.needs_synthetic_bold(font) {
+        if self.synthetic_bold {
             outline.widen(size_x * SYNTHETIC_BOLD);
         }
         outline.fill()

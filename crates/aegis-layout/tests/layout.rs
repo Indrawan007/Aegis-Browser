@@ -949,3 +949,169 @@ fn chinese_text_shrinks_to_its_widest_unbreakable_part() {
     assert_close(rect_for(&document, &tree, "cell").width, 20.0);
     assert_close(rect_for(&document, &tree, "box").width, 36.0);
 }
+
+#[test]
+fn text_of_both_directions_is_reordered() {
+    let css = "body { margin: 0; font-size: 10px }";
+    let (_document, _styles, tree) = layout("<!doctype html><body><p>x אב גד! y", css);
+    for (text, x, rtl) in [
+        ("x", 0.0, false),
+        ("גד", 12.0, true),
+        ("אב", 38.0, true),
+        ("!", 58.0, false),
+        ("y", 70.0, false),
+    ] {
+        assert_close(text_rect(&tree, text).x, x);
+        let layout_box = tree
+            .boxes()
+            .iter()
+            .find(|layout_box| layout_box.text.as_deref() == Some(text));
+        assert_eq!(layout_box.map(|layout_box| layout_box.rtl), Some(rtl));
+    }
+
+    // Lines start on the right, but Latin text and numbers keep their order.
+    let html = "<!doctype html><body><p dir=rtl>אב abc 12<br>ג";
+    let (_document, _styles, tree) = layout(html, css);
+    for (text, x) in [("אב", 780.0), ("abc", 738.0), ("12", 762.0), ("ג", 790.0)] {
+        assert_close(text_rect(&tree, text).x, x);
+    }
+    let html = "<!doctype html><body><p dir=rtl style='text-align: end'>אב<p dir=rtl align=left>ג\
+                <p><bdo dir=rtl>abc</bdo>";
+    let (_document, _styles, tree) = layout(html, css);
+    assert_close(text_rect(&tree, "אב").x, 0.0);
+    assert_close(text_rect(&tree, "ג").x, 0.0);
+    assert!(
+        tree.boxes()
+            .iter()
+            .any(|layout_box| layout_box.text.as_deref() == Some("abc") && layout_box.rtl)
+    );
+}
+
+#[test]
+fn inline_elements_follow_the_order_of_their_text() {
+    let css = "body { margin: 0; font-size: 10px } #s { padding: 0 3px 0 4px }";
+    // The span is torn apart by the word after it.
+    let html = "<!doctype html><body>a <span id=s>bc אב</span> גד";
+    let (document, _styles, tree) = layout(html, css);
+    let parts = inline_parts(&document, &tree, "s");
+    let extents: Vec<_> = parts
+        .iter()
+        .map(|part| (part.rect.x.round(), part.rect.right().round()))
+        .collect();
+    assert_eq!(extents, [(12.0, 34.0), (60.0, 83.0)]);
+    assert_close(text_rect(&tree, "bc").x, 16.0);
+    assert_close(text_rect(&tree, "גד").x, 34.0);
+
+    // With a direction of its own, it is separate from the text around it.
+    let html = "<!doctype html><body>a <span id=s dir=rtl>bc אב</span> גד";
+    let (document, _styles, tree) = layout(html, css);
+    let parts = inline_parts(&document, &tree, "s");
+    assert_eq!(parts.len(), 1);
+    assert_close(parts[0].rect.x, 12.0);
+    assert_close(parts[0].rect.right(), 57.0);
+    assert_close(text_rect(&tree, "אב").x, 16.0);
+    assert_close(text_rect(&tree, "bc").x, 42.0);
+    assert_close(text_rect(&tree, "גד").x, 63.0);
+
+    // Edges belong to the start and the end of a wrapped element.
+    let html = "<!doctype html><body><div dir=rtl style='width: 24px'><span id=s>אב גד</span>";
+    let (document, _styles, tree) = layout(html, css);
+    let parts = inline_parts(&document, &tree, "s");
+    assert_eq!(parts.len(), 2);
+    assert_rect(parts[0].rect, Rect::new(1.0, 0.0, 23.0, 10.0));
+    assert_rect(parts[1].rect, Rect::new(0.0, 12.0, 24.0, 10.0));
+}
+
+#[test]
+fn arabic_letters_join_across_inline_elements() {
+    let texts = |html: &str| -> Vec<String> {
+        let html = format!("<!doctype html><body><p>{html}");
+        let (_document, _styles, tree) = layout(&html, "");
+        tree.boxes()
+            .iter()
+            .filter_map(|layout_box| layout_box.text.clone())
+            .collect()
+    };
+    // The boxes are in the order of the screen.
+    assert_eq!(
+        texts("ب<a>م</a>صر"),
+        ["\u{200d}صر", "\u{200d}م\u{200d}", "ب\u{200d}"]
+    );
+    // Not every letter joins the next one, and spaces and directions separate.
+    assert_eq!(texts("و<a>م</a>"), ["م", "و"]);
+    assert_eq!(texts("ب <a>م</a>"), ["م", "ب"]);
+    assert_eq!(texts("ب<a dir=rtl>م</a>"), ["ب", "م"]);
+    assert_eq!(texts("a<a>b</a>"), ["a", "b"]);
+}
+
+#[test]
+fn blocks_start_on_the_right_in_right_to_left_text() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body dir=rtl><div id=a></div><div id=auto></div>\
+         <div id=narrow><div id=wide></div></div><ol><li id=item>אב</ol>\
+         <div id=abs></div><div id=static>אב</div>",
+        "body { margin: 0; font-size: 10px } #a { width: 100px; margin: 0 10px 0 20px } \
+         #auto { width: 100px; margin: 0 auto } #narrow { width: 50px } #wide { width: 80px } \
+         #abs { position: absolute; width: 50px; left: 5px; right: 7px } \
+         #static { position: absolute }",
+    );
+    for (id, x) in [
+        ("a", 690.0),
+        ("auto", 350.0),
+        ("narrow", 750.0),
+        ("wide", 720.0),
+        ("item", 0.0),
+        ("abs", 743.0),
+        ("static", 780.0),
+    ] {
+        assert_close(rect_for(&document, &tree, id).x, x);
+    }
+    assert_close(rect_for(&document, &tree, "item").right(), 760.0);
+    assert_close(text_rect(&tree, ".1").x, 766.0);
+}
+
+#[test]
+fn columns_start_on_the_right_in_right_to_left_text() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body dir=rtl>\
+         <table><col width=30><tr><td id=a1><td id=a2><td id=a3>\
+           <tr><td id=b1 colspan=2><td id=b2></table>\
+         <div id=row><i id=r1></i><i id=r2></i></div>\
+         <div id=column><i id=c1></i></div>\
+         <div id=grid><i id=g1></i><i id=g2></i></div>",
+        "body { margin: 0; font-size: 10px } table { border-spacing: 0 } \
+         td { padding: 0; width: 20px } i { display: block; width: 40px } #row, #column { display: flex } \
+         #column { flex-direction: column; align-items: flex-start } \
+         #grid { display: grid; grid-template-columns: 100px 200px }",
+    );
+    for (id, x, width) in [
+        ("a1", 770.0, 30.0),
+        ("a2", 750.0, 20.0),
+        ("a3", 730.0, 20.0),
+        ("b1", 750.0, 50.0),
+        ("b2", 730.0, 20.0),
+        ("r1", 760.0, 40.0),
+        ("r2", 720.0, 40.0),
+        ("c1", 760.0, 40.0),
+        ("g1", 760.0, 40.0),
+        ("g2", 660.0, 40.0),
+    ] {
+        let rect = rect_for(&document, &tree, id);
+        assert_eq!((rect.x.round(), rect.width.round()), (x, width), "{id}");
+    }
+}
+
+#[test]
+fn collapsed_borders_follow_mirrored_columns() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><table dir=rtl><tr><td id=a>x<td id=b>y</table>",
+        "body { margin: 0 } table { border-collapse: collapse } \
+         #a { border-right: 6px solid } #b { border-left: 2px solid }",
+    );
+    let border = |id: &str| {
+        let node = by_id(&document, id);
+        tree.box_for_node(node).expect("cell").border
+    };
+    assert!(border("a").right > 0.0 && border("a").left == 0.0);
+    assert!(border("b").left > 0.0 && border("b").right == 0.0);
+}

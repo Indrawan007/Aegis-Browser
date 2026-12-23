@@ -71,6 +71,8 @@ pub struct LayoutBox {
     pub padding: Edges<f32>,
     pub children: Vec<LayoutBoxId>,
     pub text: Option<String>,
+    /// Whether `text` reads from right to left. All of it has the same direction.
+    pub rtl: bool,
     pub baseline: f32,
     pub scroll_width: f32,
     pub scroll_height: f32,

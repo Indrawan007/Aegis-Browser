@@ -8,11 +8,14 @@
 //!
 //! Chinese, Japanese, and emoji come from fallback fonts with a single weight.
 //!
-//! There is no shaping: every character maps to one glyph, without kerning,
-//! ligatures, or bidirectional reordering.
+//! Arabic is shaped, so that its letters join. Every other character maps to one
+//! glyph, without kerning or ligatures. Ordering text that mixes directions is up
+//! to the layout, which passes the direction of each run to [`Typeface::shape`].
 
 mod font;
 mod raster;
+mod shape;
 
-pub use font::{FontFamily, FontMetrics, Typeface};
+pub use font::{FontFamily, FontMetrics, Glyph, Typeface};
 pub use raster::{GlyphMask, MAX_GLYPH_SIZE};
+pub use shape::ShapedGlyph;

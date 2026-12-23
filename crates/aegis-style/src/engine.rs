@@ -8,13 +8,14 @@ use aegis_css::{
     BlockKind, Color, ComponentValue, Declaration, LengthContext, LengthPercentage, MediaContext,
     Rule, Specificity, Stylesheet, Token, parse_component_values, parse_declarations,
 };
-use aegis_dom::{Document, NodeId};
+use aegis_dom::{Document, NodeId, NodeKind};
 
 use crate::StyleError;
 use crate::computed::{
-    BorderSpacing, ComputedStyle, Display, FlexBasis, GridTemplate, LineHeight, MarginValue,
-    PaddingValue, Position, Size, TextAlign, TrackSize,
+    BorderSpacing, ComputedStyle, Direction, Display, FlexBasis, GridTemplate, LineHeight,
+    MarginValue, PaddingValue, Position, Size, TextAlign, TrackSize,
 };
+use crate::logical::physical_declarations;
 use crate::matching::matches_selector;
 use crate::parse::{
     ALL_LONGHANDS, CssWideKeyword, FontSizeKeyword, Longhand, SpecifiedBorderWidth, SpecifiedColor,
@@ -51,13 +52,15 @@ center { text-align: -webkit-center; }
 body { margin: 8px; }
 p, dl, ul, ol, pre { margin-top: 1em; margin-bottom: 1em; }
 blockquote, figure { margin: 1em 40px; }
-ul, ol { padding-left: 40px; }
+ul, ol { padding-inline-start: 40px; }
 ul { list-style-type: disc; }
 ol { list-style-type: decimal; }
 ul ul, ol ul { list-style-type: circle; }
 ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square; }
 ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0; }
-dd { margin-left: 40px; }
+dd { margin-inline-start: 40px; }
+bdi, [dir] { unicode-bidi: isolate; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
 hr { margin: 0.5em auto; border: 1px inset #808080; }
 strong, b { font-weight: bold; }
 em, i, cite, dfn { font-style: italic; }
@@ -426,6 +429,8 @@ impl StyleEngine {
             }
         }
         let custom_properties = resolve_custom_properties(parent, &custom_winners);
+        // Flow-relative properties depend on the direction.
+        let rtl = cascade_direction(&matched, &custom_properties, parent).is_rtl();
 
         // Cascade standard longhands in ascending priority order.
         let mut winners: HashMap<Longhand, SpecifiedValue> = HashMap::new();
@@ -441,21 +446,22 @@ impl StyleEngine {
                 &mut Vec::new(),
                 0,
             );
-            let Some(values) = values else {
-                apply_unset(name, &mut winners);
-                continue;
-            };
-            match parse_declaration_value(name, &values) {
-                Some(entries) => {
-                    for (longhand, value) in entries {
-                        winners.insert(longhand, value);
+            // A value that cannot be computed counts as `unset`.
+            let values = values.unwrap_or_else(|| parse_component_values("unset"));
+            let mut apply =
+                |name: &str, values: &[ComponentValue]| match parse_declaration_value(name, values)
+                {
+                    Some(entries) => winners.extend(entries),
+                    None if contains_var => apply_unset(name, &mut winners),
+                    None => {}
+                };
+            match physical_declarations(name, &values, rtl) {
+                Some(declarations) => {
+                    for (name, values) in &declarations {
+                        apply(name, values);
                     }
                 }
-                None => {
-                    if contains_var {
-                        apply_unset(name, &mut winners);
-                    }
-                }
+                None => apply(name, &values),
             }
         }
 
@@ -548,6 +554,14 @@ fn presentational_hints(
         }
     }
 
+    let dir = attribute("dir")?.map(str::to_ascii_lowercase);
+    match dir.as_deref() {
+        Some(dir @ ("ltr" | "rtl")) => hint("direction", dir),
+        Some("auto") => hint("direction", content_direction(document, element)?),
+        _ if tag == "bdi" => hint("direction", content_direction(document, element)?),
+        _ => {}
+    }
+
     let is_cell = matches!(tag, "td" | "th");
     let is_table_part = is_cell || matches!(tag, "tr" | "thead" | "tbody" | "tfoot");
     if is_table_part || matches!(tag, "table" | "body") {
@@ -635,6 +649,45 @@ fn presentational_hints(
     Ok(hints)
 }
 
+/// The direction of the first letter inside an element, for `dir=auto`. Parts
+/// with a direction of their own do not count.
+fn content_direction(document: &Document, element: NodeId) -> Result<&'static str, StyleError> {
+    let mut stack = vec![element];
+    while let Some(id) = stack.pop() {
+        let node = document.node(id)?;
+        match node.kind() {
+            NodeKind::Text(text) => {
+                let first = text
+                    .chars()
+                    .find(|&ch| ch.is_alphabetic() || matches!(ch, '\u{200e}' | '\u{200f}'));
+                match first {
+                    // Hebrew, Arabic, and other scripts of the Middle East.
+                    Some(
+                        '\u{590}'..='\u{8ff}'
+                        | '\u{200f}'
+                        | '\u{fb1d}'..='\u{fdff}'
+                        | '\u{fe70}'..='\u{feff}'
+                        | '\u{10800}'..='\u{10fff}'
+                        | '\u{1e800}'..='\u{1efff}',
+                    ) => return Ok("rtl"),
+                    Some(_) => return Ok("ltr"),
+                    None => {}
+                }
+            }
+            NodeKind::Element(data) => {
+                let is_separate = id != element
+                    && (matches!(data.name(), "bdi" | "script" | "style" | "textarea")
+                        || data.attribute("dir").is_some());
+                if !is_separate {
+                    stack.extend(node.children().iter().rev());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok("ltr")
+}
+
 /// A size in SVG is a CSS length that can lack its unit.
 fn parse_svg_length(value: &str) -> String {
     let value = value.trim();
@@ -708,6 +761,36 @@ fn propagate_text_decorations(
     } else {
         parent.and_then(|parent| parent.line_through)
     };
+}
+
+/// The winning `direction` among declarations in ascending priority order.
+fn cascade_direction(
+    matched: &[MatchedDeclaration],
+    custom_properties: &BTreeMap<String, String>,
+    parent: Option<&ComputedStyle>,
+) -> Direction {
+    let inherited = parent.map_or(Direction::Ltr, |parent| parent.direction);
+    let mut direction = inherited;
+    for item in matched {
+        if item.declaration.name != "direction" {
+            continue;
+        }
+        let value = &item.declaration.value;
+        let entries = match substitute_vars(value, custom_properties, &mut Vec::new(), 0) {
+            Some(values) => parse_declaration_value("direction", &values),
+            None => None,
+        };
+        match entries.as_deref() {
+            Some([(_, SpecifiedValue::Direction(value))]) => direction = *value,
+            Some([(_, SpecifiedValue::CssWide(CssWideKeyword::Initial))]) => {
+                direction = Direction::Ltr;
+            }
+            Some(_) => direction = inherited,
+            None if contains_var_function(value) => direction = inherited,
+            None => {}
+        }
+    }
+    direction
 }
 
 fn apply_unset(name: &str, winners: &mut HashMap<Longhand, SpecifiedValue>) {
@@ -1261,6 +1344,8 @@ fn apply_longhand(
             };
         }
         (Longhand::TextAlign, SpecifiedValue::TextAlign(value)) => style.text_align = *value,
+        (Longhand::Direction, SpecifiedValue::Direction(value)) => style.direction = *value,
+        (Longhand::UnicodeBidi, SpecifiedValue::UnicodeBidi(value)) => style.unicode_bidi = *value,
         (Longhand::VerticalAlign, SpecifiedValue::VerticalAlign(value)) => {
             style.vertical_align = *value;
         }
@@ -1524,6 +1609,8 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::FontStyle => target.font_style = source.font_style,
         Longhand::LineHeight => target.line_height = source.line_height,
         Longhand::TextAlign => target.text_align = source.text_align,
+        Longhand::Direction => target.direction = source.direction,
+        Longhand::UnicodeBidi => target.unicode_bidi = source.unicode_bidi,
         Longhand::TextDecorationLine => {
             target.text_decoration_line = source.text_decoration_line;
         }

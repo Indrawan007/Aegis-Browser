@@ -1,3 +1,4 @@
+mod bidi;
 mod breaks;
 mod inline;
 mod lists;
@@ -9,9 +10,9 @@ use std::collections::HashMap;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, BorderCollapse, ComputedStyle, Display, FlexBasis, FlexDirection,
-    FlexWrap, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow, PaddingValue,
-    Position, Size, TextAlign, TrackSize,
+    AlignItems, AlignSelf, BorderCollapse, ComputedStyle, Direction, Display, FlexBasis,
+    FlexDirection, FlexWrap, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow,
+    PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
 };
 
 use crate::ImageSizes;
@@ -264,6 +265,7 @@ impl<'a> Builder<'a> {
             padding: Edges::default(),
             children: Vec::new(),
             text: None,
+            rtl: false,
             baseline: 0.0,
             scroll_width: 0.0,
             scroll_height: 0.0,
@@ -400,16 +402,20 @@ impl<'a> Builder<'a> {
             let auto_count = usize::from(auto_left) + usize::from(auto_right);
             let fixed = if auto_left { 0.0 } else { margin.left }
                 + if auto_right { 0.0 } else { margin.right };
-            let available = (containing.rect.width
+            let free = containing.rect.width
                 - content_width
                 - edges.border.horizontal()
                 - edges.padding.horizontal()
-                - fixed)
-                .max(0.0);
-            if auto_count == 0 {
-                shift = match self.legacy_block_alignment(element, &style)? {
-                    Some(TextAlign::LegacyCenter) => available / 2.0,
-                    Some(TextAlign::LegacyRight) => available,
+                - fixed;
+            let available = free.max(0.0);
+            let parent_style = self.block_container_style(element, &style)?;
+            if auto_count == 0 || free < 0.0 {
+                shift = match parent_style.map(|parent| (parent.text_align, parent.direction)) {
+                    Some((TextAlign::LegacyLeft, _)) => 0.0,
+                    Some((TextAlign::LegacyCenter, _)) => available / 2.0,
+                    Some((TextAlign::LegacyRight, _)) => available,
+                    // A block that is too wide sticks out on the left.
+                    Some((_, Direction::Rtl)) => free,
                     _ => 0.0,
                 };
             } else {
@@ -507,13 +513,14 @@ impl<'a> Builder<'a> {
         Ok(id)
     }
 
-    /// How a parent with an `align` attribute, or `<center>`, places a block
-    /// that is narrower than itself.
-    fn legacy_block_alignment(
+    /// The style of the parent that places a block narrower than itself: on the
+    /// side where its lines start, or as an `align` attribute or `<center>`
+    /// tells.
+    fn block_container_style(
         &self,
         element: NodeId,
         style: &ComputedStyle,
-    ) -> Result<Option<TextAlign>, LayoutError> {
+    ) -> Result<Option<&ComputedStyle>, LayoutError> {
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             return Ok(None);
         }
@@ -530,8 +537,7 @@ impl<'a> Builder<'a> {
                         | Display::TableCell
                         | Display::TableCaption
                 )
-            })
-            .map(|parent| parent.text_align))
+            }))
     }
 
     fn layout_block_children(
@@ -687,7 +693,7 @@ impl<'a> Builder<'a> {
                     match style.display {
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let has_box = has_edges || paints_inline_box(&style);
+                            let has_box = has_edges || has_inline_box(&style);
                             if has_box {
                                 out.push(FlowItem::InlineStart {
                                     element: child,
@@ -762,7 +768,7 @@ impl<'a> Builder<'a> {
                         }
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let has_box = has_edges || paints_inline_box(&style);
+                            let has_box = has_edges || has_inline_box(&style);
                             if has_box {
                                 out.push(FlowItem::InlineStart {
                                     element: child,
@@ -829,11 +835,13 @@ impl<'a> Builder<'a> {
             style.flex_direction,
             FlexDirection::Row | FlexDirection::RowReverse
         );
+        // The horizontal axis starts on the right in right-to-left text.
+        let rtl = style.direction.is_rtl();
         let main_reverse = matches!(
             style.flex_direction,
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
-        );
-        let cross_reverse = style.flex_wrap == FlexWrap::WrapReverse;
+        ) != (row && rtl);
+        let cross_reverse = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
         let wrap = style.flex_wrap != FlexWrap::NoWrap;
         let available_main = if row {
             Some(content.rect.width)
@@ -1445,9 +1453,10 @@ impl<'a> Builder<'a> {
             row_gap,
         );
 
+        let rtl = style.direction.is_rtl();
         let mut row_y = content.rect.y;
         for (row_index, &row_height) in rows.iter().enumerate() {
-            let mut column_x = content.rect.x;
+            let mut column_start = 0.0;
             for (column_index, &column_width) in columns.iter().enumerate() {
                 if let Some(item) = items
                     .iter()
@@ -1512,6 +1521,11 @@ impl<'a> Builder<'a> {
                     } else {
                         None
                     };
+                    let column_x = if rtl {
+                        content.rect.right() - column_start - column_width
+                    } else {
+                        content.rect.x + column_start
+                    };
                     let area = Rect::new(column_x, row_y, column_width, row_height);
                     let child = match &item.source {
                         ItemSource::Text { owner, text } => {
@@ -1548,10 +1562,15 @@ impl<'a> Builder<'a> {
                         AlignItems::Center => ((row_height - outer_height) / 2.0).max(0.0),
                         _ => 0.0,
                     };
-                    self.translate_box(child, column_x, row_y + cross_offset)?;
+                    let x = if rtl {
+                        column_x + column_width - child_box.outer_width()
+                    } else {
+                        column_x
+                    };
+                    self.translate_box(child, x, row_y + cross_offset)?;
                     self.box_mut(parent)?.children.push(child);
                 }
-                column_x += column_width + column_gap;
+                column_start += column_width + column_gap;
             }
             row_y += row_height + row_gap;
         }
@@ -1639,10 +1658,14 @@ impl<'a> Builder<'a> {
             let child_box = self.box_ref(child)?;
             let outer_width = child_box.outer_width();
             let outer_height = child_box.outer_height();
-            let mx = if let Some(left) = left {
+            // With both offsets, the one at the start of the text counts.
+            let rtl = style.direction.is_rtl();
+            let mx = if let Some(left) = left.filter(|_| !rtl || right.is_none()) {
                 containing_block.x + left
             } else if let Some(right) = right {
                 containing_block.right() - right - outer_width
+            } else if rtl {
+                containing_block.right() - outer_width
             } else {
                 containing_block.x
             };
@@ -1686,7 +1709,11 @@ impl<'a> Builder<'a> {
         let right = resolve_inset(style.right, Some(containing.rect.width));
         let top = resolve_inset(style.top, containing.definite_height);
         let bottom = resolve_inset(style.bottom, containing.definite_height);
-        let dx = left.unwrap_or_else(|| -right.unwrap_or(0.0));
+        let dx = match (left, right) {
+            (Some(_), Some(right)) if style.direction.is_rtl() => -right,
+            (Some(left), _) => left,
+            (None, right) => -right.unwrap_or(0.0),
+        };
         let dy = top.unwrap_or_else(|| -bottom.unwrap_or(0.0));
         (dx, dy)
     }
@@ -2667,13 +2694,14 @@ fn is_blank_run(items: &[FlowItem]) -> bool {
     })
 }
 
-/// Whether something of an inline element shows apart from its content, or its
-/// content is painted as a group.
-fn paints_inline_box(style: &ComputedStyle) -> bool {
+/// Whether something of an inline element shows apart from its content, its
+/// content is painted as a group, or its text has a direction of its own.
+fn has_inline_box(style: &ComputedStyle) -> bool {
     style.background_color.a > 0
         || style.border_top_width > 0.0
         || style.border_bottom_width > 0.0
         || style.opacity < 1.0
+        || style.unicode_bidi != UnicodeBidi::Normal
 }
 
 fn is_blank(text: &str) -> bool {

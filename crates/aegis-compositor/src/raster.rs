@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use aegis_core::Rect;
-use aegis_text::{FontFamily, GlyphMask, Typeface};
+use aegis_text::{FontFamily, Glyph, GlyphMask, Typeface};
 
 use crate::display_list::{
     BorderStyle, DisplayItem, PaintBorder, TextPaint, Transform, union_rect,
@@ -508,20 +508,24 @@ fn paint_text(
     let origin = state.transform.apply_point(text.origin);
     // Whole-pixel baselines keep horizontal strokes sharp.
     let baseline = origin.y.round();
-    // No glyph reaches further than two ems from its origin.
+    // No glyph reaches further than two ems from its origin, apart from Arabic
+    // ligatures of whole phrases, which are up to ten ems wide.
     if baseline + 2.0 * size_y < clip.y || baseline - 2.0 * size_y > clip.bottom() {
         return;
     }
     let mut pen_x = origin.x;
-    for ch in text.text.chars() {
-        if pen_x + 2.0 * size_x >= clip.x && pen_x - 2.0 * size_x <= clip.right() {
-            let column = pen_x.floor();
+    for shaped in typeface.shape(&text.text, size_x, text.rtl) {
+        let x = pen_x + shaped.offset_x;
+        if let Some(glyph) = shaped.glyph
+            && x + 10.0 * size_x >= clip.x
+            && x - 2.0 * size_x <= clip.right()
+        {
+            let column = x.floor();
             let key = GlyphKey {
-                typeface,
-                ch,
+                glyph,
                 size_x: size_x.to_bits(),
                 size_y: size_y.to_bits(),
-                subpixel: ((pen_x - column) * SUBPIXEL_STEPS) as u8,
+                subpixel: ((x - column) * SUBPIXEL_STEPS) as u8,
             };
             if let Some(mask) = glyphs.get(key) {
                 draw_mask(
@@ -529,12 +533,12 @@ fn paint_text(
                     clip,
                     mask,
                     column as i32,
-                    baseline as i32,
+                    (baseline - shaped.rise * size_y).round() as i32,
                     text.color,
                 );
             }
         }
-        pen_x += typeface.advance(ch, size_x);
+        pen_x += shaped.advance;
     }
 }
 
@@ -568,8 +572,7 @@ const MAX_GLYPH_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GlyphKey {
-    typeface: Typeface,
-    ch: char,
+    glyph: Glyph,
     size_x: u32,
     size_y: u32,
     subpixel: u8,
@@ -585,8 +588,7 @@ struct GlyphCache {
 impl GlyphCache {
     fn get(&mut self, key: GlyphKey) -> Option<&GlyphMask> {
         if !self.masks.contains_key(&key) {
-            let mask = key.typeface.rasterize(
-                key.ch,
+            let mask = key.glyph.rasterize(
                 f32::from_bits(key.size_x),
                 f32::from_bits(key.size_y),
                 f32::from(key.subpixel) / SUBPIXEL_STEPS,

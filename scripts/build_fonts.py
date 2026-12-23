@@ -40,8 +40,7 @@ FONTS = {
     "Cousine-BoldItalic": ("2c8731f8a5ab7aa32b966b162d8dc60993dca8e6", None),
 }
 
-# Scripts that render correctly without shaping. Hebrew and Arabic are left out
-# because they need bidirectional layout.
+# Scripts that render correctly without shaping.
 RANGES = [
     (0x0020, 0x052F),  # Latin, IPA, combining marks, Greek, Cyrillic
     (0x1D00, 0x1DBF),  # phonetic extensions
@@ -54,6 +53,15 @@ RANGES = [
 # Fonts for characters that the ones above lack. They exist in one weight only.
 CJK_BLOB = "fb0637bafbcd804fe32152370a1225990745b4bc"  # Noto Sans SC
 EMOJI_BLOB = "c2c26ab612a88a8610ff9cfbb89299bf2aea6c7a"  # Noto Emoji
+ARABIC_BLOB = "f1d01edce4ebaedcbe9a06fc75fec07b304ec3df"  # Noto Sans Arabic
+
+ARABIC_RANGES = [
+    (0x0600, 0x06FF),  # Arabic, Persian, Urdu, and others
+    (0x0750, 0x077F),  # letters of more languages
+    (0x0870, 0x08FF),
+    (0xFB50, 0xFDFF),  # presentation forms
+    (0xFE70, 0xFEFC),
+]
 
 CJK_RANGES = [
     (0x2460, 0x24FF),  # enclosed alphanumerics
@@ -97,27 +105,38 @@ def fetch(blob: str) -> bytes:
     return data
 
 
-def main() -> None:
+def subset_options(*, shaped: bool) -> Options:
     options = Options()
     options.hinting = False
-    options.layout_features = []
-    options.drop_tables += ["GSUB", "GPOS", "GDEF", "STAT", "DSIG", "meta"]
+    options.layout_features = ["*"] if shaped else []
+    options.drop_tables += ["STAT", "DSIG", "meta"]
+    if not shaped:
+        options.drop_tables += ["GSUB", "GPOS", "GDEF"]
     options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14]
     options.notdef_outline = True
     options.recalc_timestamp = False
+    return options
+
+
+def main() -> None:
     common = expand(RANGES)
     fonts = {name: (*source, common) for name, source in FONTS.items()}
     fonts["NotoSansSC-Regular"] = (CJK_BLOB, 400, cjk_characters())
     # Skin tones are left out: without color they would only add a gray square.
     emoji = expand([(0x2000, 0x1F3FA), (0x1F400, 0x1FFFF)])
     fonts["NotoEmoji-Regular"] = (EMOJI_BLOB, 400, emoji)
+    arabic = expand(ARABIC_RANGES)
+    fonts["NotoSansArabic-Regular"] = (ARABIC_BLOB, 400, arabic)
+    fonts["NotoSansArabic-Bold"] = (ARABIC_BLOB, 700, arabic)
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for name, (blob, weight, unicodes) in fonts.items():
         font = TTFont(io.BytesIO(fetch(blob)), recalcTimestamp=False)
         if weight is not None:
-            instantiateVariableFont(font, {"wght": weight}, inplace=True)
-        subsetter = Subsetter(options)
+            location = {axis.axisTag: axis.defaultValue for axis in font["fvar"].axes}
+            instantiateVariableFont(font, location | {"wght": weight}, inplace=True)
+        # Arabic letters change their shape within a word.
+        subsetter = Subsetter(subset_options(shaped=unicodes is arabic))
         subsetter.populate(unicodes=unicodes)
         subsetter.subset(font)
         path = OUTPUT / f"{name}.ttf"

@@ -1,4 +1,4 @@
-use aegis_text::{FontFamily, GlyphMask, MAX_GLYPH_SIZE, Typeface};
+use aegis_text::{FontFamily, Glyph, GlyphMask, MAX_GLYPH_SIZE, ShapedGlyph, Typeface};
 
 const FAMILIES: [FontFamily; 3] = [
     FontFamily::SansSerif,
@@ -19,8 +19,13 @@ fn sans() -> Typeface {
 
 fn mask(typeface: Typeface, ch: char, size: f32) -> GlyphMask {
     typeface
-        .rasterize(ch, size, size, 0.0)
+        .glyph(ch)
+        .and_then(|glyph| glyph.rasterize(size, size, 0.0))
         .unwrap_or_else(|| panic!("{ch:?} should be drawn"))
+}
+
+fn draw(ch: char, size_x: f32, size_y: f32, offset_x: f32) -> Option<GlyphMask> {
+    sans().glyph(ch)?.rasterize(size_x, size_y, offset_x)
 }
 
 fn ink(mask: &GlyphMask) -> f32 {
@@ -108,9 +113,9 @@ fn ink_scales_with_size_and_survives_subpixel_offsets() {
     let small = ink(&mask(sans(), 'a', 40.0));
     let large = ink(&mask(sans(), 'a', 80.0));
     assert!((large / small - 4.0).abs() < 0.1, "{small} {large}");
-    let shifted = sans().rasterize('a', 40.0, 40.0, 0.75).expect("glyph");
+    let shifted = draw('a', 40.0, 40.0, 0.75).expect("glyph");
     assert!((ink(&shifted) - small).abs() < 1.0);
-    let wide = sans().rasterize('a', 80.0, 40.0, 0.0).expect("glyph");
+    let wide = draw('a', 80.0, 40.0, 0.0).expect("glyph");
     assert!((ink(&wide) / small - 2.0).abs() < 0.1);
 }
 
@@ -129,15 +134,15 @@ fn invisible_and_missing_characters() {
         '\u{e0067}',
     ] {
         assert_eq!(sans().advance(ch, 16.0), 0.0, "{ch:?}");
-        assert!(sans().rasterize(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
+        assert!(draw(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
     }
     for ch in [' ', '\u{a0}', '\t'] {
         assert!(sans().advance(ch, 16.0) > 0.0, "{ch:?}");
-        assert!(sans().rasterize(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
+        assert!(draw(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
     }
     // Unsupported scripts show the missing-glyph box and take up space.
     assert!(sans().advance('한', 16.0) > 0.0);
-    assert_eq!(mask(sans(), '한', 16.0), mask(sans(), 'م', 16.0));
+    assert_eq!(mask(sans(), '한', 16.0), mask(sans(), 'ש', 16.0));
 }
 
 #[test]
@@ -151,14 +156,12 @@ fn width_is_the_sum_of_advances() {
 #[test]
 fn rejects_sizes_that_cannot_be_drawn() {
     for size in [0.0, -1.0, f32::NAN, f32::INFINITY, MAX_GLYPH_SIZE + 1.0] {
-        assert!(sans().rasterize('a', size, 16.0, 0.0).is_none(), "{size}");
-        assert!(sans().rasterize('a', 16.0, size, 0.0).is_none(), "{size}");
+        assert!(draw('a', size, 16.0, 0.0).is_none(), "{size}");
+        assert!(draw('a', 16.0, size, 0.0).is_none(), "{size}");
     }
-    assert!(sans().rasterize('a', 16.0, 16.0, f32::NAN).is_none());
+    assert!(draw('a', 16.0, 16.0, f32::NAN).is_none());
     assert!(
-        sans()
-            .rasterize('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0)
-            .is_some()
+        draw('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0).is_some()
     );
 }
 
@@ -184,4 +187,74 @@ fn bold_ideographs_are_thicker_but_not_wider() {
     // The gaps inside stay open.
     assert!(thick.coverage.iter().filter(|&&c| c == 0).count() > thick.coverage.len() / 4);
     assert_eq!(bold.advance('国', 48.0), 48.0);
+}
+
+/// Letters of Arabic text from left to right, without their dots and marks.
+fn arabic_letters(text: &str) -> Vec<ShapedGlyph> {
+    let mut shaped = sans().shape(text, 100.0, true);
+    shaped.retain(|glyph| glyph.advance > 0.0);
+    shaped
+}
+
+#[test]
+fn arabic_letters_join() {
+    // Each letter takes a different form at the start, middle, and end of a
+    // word. The first letter is on the right.
+    let word = arabic_letters("ببب");
+    assert_eq!(word.len(), 3);
+    assert_ne!(word[0].glyph, word[1].glyph);
+    assert_ne!(word[1].glyph, word[2].glyph);
+    let single = arabic_letters("ب")[0];
+    assert!(word.iter().all(|letter| letter.glyph != single.glyph));
+    // A zero-width non-joiner separates them; a joiner has the opposite effect.
+    assert_eq!(arabic_letters("ب\u{200c}ب"), [single, single]);
+    assert_eq!(arabic_letters("ب\u{200d}")[0].glyph, word[2].glyph);
+    // Lam and alef have a special form together.
+    let width = |text| sans().text_width(text, 100.0);
+    assert!(width("لا") < 0.8 * (width("ل") + width("ا")));
+}
+
+#[test]
+fn arabic_marks_attach_to_letters_without_taking_space() {
+    let (plain, marked) = ("كتب", "كَتَبَ");
+    assert_eq!(arabic_letters(marked), arabic_letters(plain));
+    let shaped = |text| sans().shape(text, 100.0, true);
+    assert_eq!(shaped(marked).len(), shaped(plain).len() + 3);
+    // The marks are placed individually.
+    assert!(shaped(marked).iter().any(|mark| mark.rise > 0.1));
+}
+
+#[test]
+fn right_to_left_text_is_reversed_except_for_numbers() {
+    let glyphs = |text: &str, rtl| -> Vec<Option<Glyph>> {
+        let shaped = sans().shape(text, 16.0, rtl);
+        shaped.iter().map(|glyph| glyph.glyph).collect()
+    };
+    assert_eq!(glyphs("a(b", true), glyphs("b)a", false));
+    assert_eq!(glyphs("12", false), [sans().glyph('1'), sans().glyph('2')]);
+    assert_eq!(glyphs("٣٤", false), [sans().glyph('٣'), sans().glyph('٤')]);
+    // Punctuation follows on the left.
+    let sentence = glyphs("بيت!", true);
+    assert_eq!(sentence[0], sans().glyph('!'));
+    assert_eq!(sentence[1..], glyphs("بيت", true));
+    // Measured and drawn widths agree.
+    for text in ["(بيت)", "سنة٢٠٢٤", "a، b", "\u{200d}", "ﷺ", ""] {
+        for rtl in [false, true] {
+            let shaped = sans().shape(text, 16.0, rtl);
+            let width: f32 = shaped.iter().map(|glyph| glyph.advance).sum();
+            assert!((width - sans().text_width(text, 16.0)).abs() < 0.01, "{text}");
+        }
+    }
+}
+
+#[test]
+fn every_face_covers_arabic_persian_and_urdu() {
+    for typeface in typefaces() {
+        let missing = mask(typeface, '한', 32.0);
+        for ch in "ابجدپچگکیےٹںھ،؟؛ـ٣۴".chars() {
+            assert_ne!(mask(typeface, ch, 32.0), missing, "{ch:?} {typeface:?}");
+        }
+    }
+    let bold = Typeface::new(FontFamily::Serif, 700, false);
+    assert!(ink(&mask(bold, 'ا', 48.0)) > 1.2 * ink(&mask(sans(), 'ا', 48.0)));
 }

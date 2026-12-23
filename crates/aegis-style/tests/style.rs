@@ -2,9 +2,9 @@ use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
-    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
+    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Direction, Display, FlexBasis, FlexDirection, FlexWrap,
     FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
-    Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize, VerticalAlign,
+    Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign,
 };
 
 fn parse(html: &str) -> Document {
@@ -895,4 +895,71 @@ fn opacity_is_clamped_and_not_inherited() {
         assert_eq!(computed(html, &css, "outer").opacity, expected, "{value}");
         assert_eq!(computed(html, &css, "inner").opacity, 1.0);
     }
+}
+
+#[test]
+fn dir_attribute_sets_the_direction() {
+    let direction = |html: &str| computed(html, "", "x").direction;
+    for (html, expected) in [
+        ("<p id=x>", Direction::Ltr),
+        ("<div dir=RTL><p id=x></p></div>", Direction::Rtl),
+        ("<div dir=rtl><p id=x dir=ltr></p></div>", Direction::Ltr),
+        ("<p id=x dir=other>", Direction::Ltr),
+        ("<p id=x dir=auto>12 \u{645}\u{631} a</p>", Direction::Rtl),
+        ("<p id=x dir=auto>1 a \u{645}</p>", Direction::Ltr),
+        ("<p id=x dir=auto><b>\u{645}</b></p>", Direction::Rtl),
+        // Isolated parts do not count.
+        ("<p id=x dir=auto><bdi>\u{645}</bdi>a</p>", Direction::Ltr),
+        ("<p dir=ltr><bdi id=x>\u{645}</bdi></p>", Direction::Rtl),
+    ] {
+        assert_eq!(direction(html), expected, "{html}");
+    }
+    let bidi = |html: &str| computed(html, "", "x").unicode_bidi;
+    assert_eq!(bidi("<b id=x>"), UnicodeBidi::Normal);
+    assert_eq!(bidi("<b id=x dir=rtl>"), UnicodeBidi::Isolate);
+    assert_eq!(bidi("<bdo id=x dir=rtl>"), UnicodeBidi::IsolateOverride);
+    // Style sheets are stronger, and the property is inherited.
+    let html = "<div id=y dir=rtl><p id=x></p></div>";
+    let css = "#y { direction: ltr; unicode-bidi: embed }";
+    assert_eq!(computed(html, css, "x").direction, Direction::Ltr);
+    assert_eq!(computed(html, css, "x").unicode_bidi, UnicodeBidi::Normal);
+    assert_eq!(computed(html, css, "y").unicode_bidi, UnicodeBidi::Embed);
+}
+
+#[test]
+fn flow_relative_properties_follow_the_direction() {
+    let css = "p { margin-inline-start: 1px; padding-inline: 2px 3px; inset-inline-end: 4px;
+                   border-inline-start: 5px solid red; margin-block: 6px 7px;
+                   border-inline-width: 8px 9px; padding-inline-end: var(--none, 10px) }";
+    let ltr = computed("<p id=x>", css, "x");
+    let rtl = computed("<p id=x dir=rtl>", css, "x");
+    assert_eq!(ltr.margin_left, MarginValue::Px(1.0));
+    assert_eq!(rtl.margin_right, MarginValue::Px(1.0));
+    assert_eq!(
+        (ltr.padding_left, ltr.padding_right),
+        (PaddingValue::Px(2.0), PaddingValue::Px(10.0))
+    );
+    assert_eq!(
+        (rtl.padding_right, rtl.padding_left),
+        (PaddingValue::Px(2.0), PaddingValue::Px(10.0))
+    );
+    assert_eq!((ltr.right, rtl.left), (MarginValue::Px(4.0), MarginValue::Px(4.0)));
+    // The right border has no style in left-to-right text, and so no width.
+    assert_eq!((ltr.border_left_width, ltr.border_right_width), (8.0, 0.0));
+    assert_eq!((rtl.border_right_width, rtl.border_left_width), (8.0, 0.0));
+    assert_eq!(rtl.margin_bottom, MarginValue::Px(7.0));
+
+    // Physical and flow-relative declarations override each other in order.
+    let later = "p { margin-left: 1px; margin-inline-start: 2px } #x { margin: 3px }";
+    assert_eq!(computed("<p id=x>", later, "x").margin_left, MarginValue::Px(3.0));
+    assert_eq!(computed("<p id=y>", later, "y").margin_left, MarginValue::Px(2.0));
+    // Lists are indented on the side of their markers.
+    let list = computed("<ul id=x dir=rtl>", "", "x");
+    assert_eq!(list.padding_right, PaddingValue::Px(40.0));
+    assert_eq!(list.padding_left, PaddingValue::Px(0.0));
+    // Invalid at computed-value time, and invalid.
+    let list = computed("<ul id=x>", "ul { padding-inline-start: var(--none) }", "x");
+    assert_eq!(list.padding_left, PaddingValue::Px(0.0));
+    let list = computed("<ul id=x>", "ul { padding-inline: 1px 2px 3px }", "x");
+    assert_eq!(list.padding_left, PaddingValue::Px(40.0));
 }

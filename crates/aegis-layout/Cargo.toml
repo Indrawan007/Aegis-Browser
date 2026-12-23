@@ -11,6 +11,7 @@ aegis-core.workspace = true
 aegis-dom.workspace = true
 aegis-style.workspace = true
 thiserror.workspace = true
+unicode-bidi.workspace = true
 
 [dev-dependencies]
 aegis-html.workspace = true
