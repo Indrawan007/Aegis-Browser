@@ -3,19 +3,21 @@
 //! Drawings never load anything: references to files, addresses, and embedded
 //! images are ignored, and text is not drawn. Scripts in them do not run here.
 
+mod limits;
+
 use aegis_compositor::ImageBitmap;
 use aegis_core::Size;
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{ComputedStyle, Display, StyledDocument};
-use resvg::usvg::{ImageHrefResolver, Options, Resolvers, Tree};
-use resvg::{tiny_skia, usvg};
+use resvg::tiny_skia;
+use resvg::usvg::{self, ImageHrefResolver, Options, Resolvers, Tree, roxmltree};
 
 use crate::ImageError;
 
 /// Longest source of a single drawing in bytes.
 const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
-/// Deepest nesting of elements in a drawing. Parsing and drawing are recursive.
-const MAX_DEPTH: u32 = 128;
+/// Most elements, texts, and comments of a single drawing.
+const MAX_NODES: u32 = 500_000;
 /// Largest side of a rasterized drawing.
 const MAX_SIDE: u32 = 8192;
 
@@ -39,8 +41,28 @@ impl SvgImage {
         if source.len() > MAX_SOURCE_BYTES {
             return Err(ImageError::InvalidSvg("the source is too long".to_owned()));
         }
+        let source = std::str::from_utf8(source)
+            .map_err(|_| ImageError::InvalidSvg("the source is not UTF-8".to_owned()))?;
+        let result = limits::with_large_stack(|| Self::parse_tree(source));
+        let tree = result
+            .unwrap_or_else(|| Err("it could not be processed".to_owned()))
+            .map_err(ImageError::InvalidSvg)?;
+        Ok(Self { tree })
+    }
+
+    fn parse_tree(source: &str) -> Result<Tree, String> {
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: MAX_NODES,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let document = roxmltree::Document::parse_with_options(source, options)
+            .map_err(|error| error.to_string())?;
+        if limits::is_too_deep(&document) {
+            return Err("the elements nest too deeply".to_owned());
+        }
         let options = Options {
-            max_depth: MAX_DEPTH,
+            max_depth: limits::MAX_DEPTH,
             ..Options::default()
         };
         // The default resolver would read local files.
@@ -50,9 +72,8 @@ impl SvgImage {
                 resolve_string: Box::new(|_, _, _| None),
             },
         };
-        let tree = Tree::from_data(source, &options, &resolvers)
-            .map_err(|error: usvg::Error| ImageError::InvalidSvg(error.to_string()))?;
-        Ok(Self { tree })
+        Tree::from_xmltree(&document, &options, &resolvers)
+            .map_err(|error: usvg::Error| error.to_string())
     }
 
     /// Natural size in CSS pixels.
@@ -66,13 +87,13 @@ impl SvgImage {
     }
 
     /// Draw the image centered in a bitmap, as large as fits without distortion.
-    /// Returns `None` if a side is zero or too long.
+    /// Returns `None` if a side is zero or too long, or if drawing it would take
+    /// too much memory.
     #[must_use]
     pub fn rasterize(&self, width: u32, height: u32) -> Option<ImageBitmap> {
         if width > MAX_SIDE || height > MAX_SIDE {
             return None;
         }
-        let mut pixels = tiny_skia::Pixmap::new(width, height)?;
         let size = self.tree.size();
         let (box_width, box_height) = (width as f32, height as f32);
         let scale = (box_width / size.width()).min(box_height / size.height());
@@ -84,8 +105,15 @@ impl SvgImage {
             (box_width - size.width() * scale) / 2.0,
             (box_height - size.height() * scale) / 2.0,
         );
-        resvg::render(&self.tree, transform, &mut pixels.as_mut());
-        ImageBitmap::from_rgba8(width, height, &pixels.take_demultiplied())
+        limits::with_large_stack(|| {
+            let area = u64::from(width) * u64::from(height);
+            if !limits::fits_in_memory(self.tree.root(), transform, area) {
+                return None;
+            }
+            let mut pixels = tiny_skia::Pixmap::new(width, height)?;
+            resvg::render(&self.tree, transform, &mut pixels.as_mut());
+            ImageBitmap::from_rgba8(width, height, &pixels.take_demultiplied())
+        })?
     }
 }
 

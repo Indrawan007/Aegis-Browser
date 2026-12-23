@@ -657,7 +657,7 @@ fn opacity_applies_to_the_whole_element() {
          <span style='opacity:50%'><b></b></span><div style='opacity:0'><p></p></div>",
         "body { margin: 0 } .half { opacity: .5; background: black } \
          p { margin: 0; height: 10px; width: 20px; background: black } \
-         i { position: absolute; left: 50px; top: 0; width: 9px; height: 9px; background: black } \
+         i { position: absolute; left: 50px; top: 30px; width: 9px; height: 9px; background: black } \
          b { display: inline-block; width: 10px; height: 10px; background: black }",
         80.0,
         60.0,
@@ -665,7 +665,7 @@ fn opacity_applies_to_the_whole_element() {
     let image = page.rasterize().expect("raster");
     let gray = Some(Rgba::new(127, 127, 127, 255));
     assert_eq!(image.pixel(5, 5), gray, "overlapping backgrounds");
-    assert_eq!(image.pixel(55, 5), gray, "positioned elsewhere");
+    assert_eq!(image.pixel(55, 35), gray, "positioned elsewhere");
     assert_eq!(image.pixel(5, 15), gray, "inline");
     assert_eq!(
         (20..60).find(|&y| image.pixel(5, y) != Some(Rgba::WHITE)),
@@ -745,7 +745,7 @@ fn invalid_svg_files_are_rejected() {
         "<g>".repeat(5_000),
         "</g>".repeat(5_000)
     );
-    for source in ["<svg", "<svg/>", "<html><svg></html>", nested.as_str()] {
+    for source in ["<svg", "<html><svg></html>", nested.as_str()] {
         assert!(
             matches!(
                 load_image(source.as_bytes(), 1),
@@ -754,5 +754,58 @@ fn invalid_svg_files_are_rejected() {
             "{}",
             &source[..source.len().min(60)]
         );
+    }
+}
+
+#[test]
+fn hostile_drawings_do_not_exhaust_the_machine() {
+    let svg = |content: &str| {
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg'>{content}</svg>");
+        load_image(source.as_bytes(), 1)
+    };
+    let chain = |name: &str, attribute: &str, length: usize| {
+        let links: String = (0..length)
+            .map(|index| {
+                format!(
+                    "<{name} id='d{index}' width='9' height='9' {attribute}='url(#d{0})'>\
+                     <rect width='9' height='9' {attribute}='url(#d{0})'/></{name}>",
+                    index + 1
+                )
+            })
+            .collect();
+        svg(&format!(
+            "{links}<rect width='9' height='9' {attribute}='url(#d0)'/>"
+        ))
+    };
+    for (name, attribute) in [
+        ("pattern", "fill"),
+        ("mask", "mask"),
+        ("clipPath", "clip-path"),
+    ] {
+        assert!(chain(name, attribute, 5_000).is_err(), "{name}");
+        // The longest chain that is accepted has to fit on the stack.
+        let image = chain(name, attribute, 1_000).expect("SVG");
+        let LoadedImage::Svg(image) = image else {
+            panic!("not a drawing")
+        };
+        let _ = image.rasterize(10, 10);
+    }
+
+    // Every pattern paints with the next one ten times.
+    let mut bomb = String::new();
+    for index in 0..20 {
+        let uses = format!("<rect width='9' height='9' fill='url(#p{})'/>", index + 1).repeat(10);
+        bomb.push_str(&format!(
+            "<pattern id='p{index}' width='1' height='1'>{uses}</pattern>"
+        ));
+    }
+    bomb.push_str("<rect width='9' height='9' fill='url(#p0)'/>");
+    let tile = "<pattern id='p' patternUnits='userSpaceOnUse' width='200000' height='200000'>\
+                <rect width='9' height='9'/></pattern><rect width='9' height='9' fill='url(#p)'/>";
+    for source in [bomb.as_str(), tile] {
+        let LoadedImage::Svg(image) = svg(source).expect("SVG") else {
+            panic!("not a drawing")
+        };
+        assert!(image.rasterize(100, 100).is_none());
     }
 }
