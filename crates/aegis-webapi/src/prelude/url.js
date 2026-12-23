@@ -165,3 +165,32 @@ class TextEncoder {
   }
 }
 define('TextEncoder', TextEncoder);
+
+/** Bytes as a string with one character for each. */
+const toBinary = (bytes) => {
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 1024) {
+    text += String.fromCharCode(...bytes.subarray(i, i + 1024));
+  }
+  return text;
+};
+const fromBinary = (text) => Uint8Array.from(text, (char) => char.charCodeAt(0));
+
+/** A view of the bytes of a buffer or of another view. */
+const viewOf = (data) => (
+  ArrayBuffer.isView(data)
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data)
+);
+
+class TextDecoder {
+  constructor(label = 'utf-8') {
+    if (!/^\s*utf-?8\s*$/i.test(label)) throw new RangeError(`"${label}" is not supported`);
+  }
+
+  get encoding() { return 'utf-8'; }
+  get fatal() { return false; }
+  get ignoreBOM() { return false; }
+  decode(data = new Uint8Array()) { return host.decodeText(toBinary(viewOf(data))); }
+}
+define('TextDecoder', TextDecoder);

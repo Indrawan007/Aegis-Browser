@@ -10,7 +10,8 @@ ber-policy, JavaScript, dan renderer.
    berlaku. Alamat akhir setelah redirect menjadi first party halaman.
 2. Skrip klasik (inline dan `src`) dijalankan setelah parsing selesai, yang `defer`
    dan `async` paling akhir, lalu `DOMContentLoaded`, `load`, dan timer yang jatuh
-   tempo dalam 1 detik waktu virtual. Skrip yang disisipkan skrip lain ikut diambil.
+   tempo dalam 1 detik waktu virtual. Skrip yang disisipkan skrip lain ikut diambil,
+   dan permintaan `fetch` dikirim satu per satu.
 3. `<link rel="stylesheet">` yang berlaku diganti dengan elemen `<style>` di
    posisi yang sama, sehingga urutan cascade tetap benar.
 4. Gambar PNG, JPEG, dan SVG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
@@ -33,6 +34,7 @@ ber-policy, JavaScript, dan renderer.
 ## Batas
 
 - 64 skrip/stylesheet per halaman dan 60 detik total waktu jaringan.
+- 64 permintaan `fetch` per halaman, bersama-sama paling lama 15 detik dan 64 MiB.
 - 128 gambar berbeda per halaman (alamat `data:` tidak dihitung), 10 MB per file, dan 32 juta pixel untuk semua
   gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan. SVG
   punya batas sendiri; lihat `docs/layout-paint-support.md`.
@@ -45,8 +47,7 @@ ber-policy, JavaScript, dan renderer.
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
 - `@import`, atribut `media` pada `<style>`, dan `<base href>`.
-- ES modules (dilewati), `fetch` (skrip yang memakainya gagal dan dilaporkan sebagai
-  peringatan), dan ukuran elemen untuk skrip. Lihat `docs/js-webapi-support.md`.
+- ES modules (dilewati), `XMLHttpRequest`, dan ukuran elemen untuk skrip. Lihat `docs/js-webapi-support.md`.
 - Encoding selain UTF-8.
 - `--full-page` menata ulang halaman dengan viewport setinggi dokumen, sehingga
   media query tinggi mengikuti ukuran baru.

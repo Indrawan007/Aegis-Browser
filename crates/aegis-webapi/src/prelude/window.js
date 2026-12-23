@@ -562,4 +562,5 @@ host.setHooks(
       fire(globalThis, 'pageshow', {}, PageTransitionEvent);
     }
   },
+  finishFetch,
 );

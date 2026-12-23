@@ -4,16 +4,19 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use aegis_core::{CredentialMode, FetchMode, FetchRequest, RedirectMode};
 use aegis_css::MediaQueryList;
 use aegis_dom::{NodeId, NodeKind};
 use aegis_ipc::{ConsoleLevel, ConsoleMessage};
 use aegis_js::{HostFn, HostValue, JsError};
 use url::{Url, form_urlencoded, quirks};
 
-use crate::state::{RootKind, TimerEntry, WebState};
+use crate::state::{FetchId, RootKind, TimerEntry, WebState};
 use crate::{markup, query};
 
 const MAX_CONSOLE_MESSAGES: usize = 4_096;
+/// Requests that can wait for the host.
+const MAX_WAITING_FETCHES: usize = 256;
 
 type Outcome = Result<HostValue, JsError>;
 type Function = fn(&mut WebState, Args<'_>) -> Outcome;
@@ -75,7 +78,7 @@ pub(crate) fn functions(state: &Rc<RefCell<WebState>>) -> Vec<(&'static str, Hos
         let call: HostFn = Rc::new(move |args| function(&mut state.borrow_mut(), Args(args)));
         (*name, call)
     };
-    [NODES, ELEMENTS, PAGE]
+    [NODES, ELEMENTS, PAGE, FETCH]
         .iter()
         .flat_map(|functions| functions.iter())
         .map(bind)
@@ -373,6 +376,90 @@ const PAGE: &[(&str, Function)] = &[
         Ok(text.into())
     }),
 ];
+
+/// Requests, and text as bytes. Bytes travel as strings with one character each.
+const FETCH: &[(&str, Function)] = &[
+    ("startFetch", start_fetch),
+    ("stopFetch", |state, args| {
+        let id = args.number(0)?;
+        state.fetches.retain(|(other, _)| f64::from(other.0) != id);
+        Ok(HostValue::Undefined)
+    }),
+    ("bodyText", |state, args| {
+        Ok(decode_text(body(state, args)?).into())
+    }),
+    ("bodyBytes", |state, args| {
+        let bytes = body(state, args)?;
+        Ok(bytes
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect::<String>()
+            .into())
+    }),
+    ("decodeText", |_, args| {
+        Ok(decode_text(&to_bytes(args.text(0)?)?).into())
+    }),
+];
+
+fn body<'a>(state: &'a WebState, args: Args<'_>) -> Result<&'a [u8], JsError> {
+    let body = state.bodies.get(args.number(0)? as usize);
+    Ok(body.ok_or_else(|| JsError::host("unknown body"))?)
+}
+
+fn to_bytes(text: &str) -> Result<Vec<u8>, JsError> {
+    text.chars()
+        .map(|char| u8::try_from(char).map_err(error))
+        .collect()
+}
+
+fn decode_text(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Address, method, mode, credentials, redirect, body, and then the names and
+/// values of the headers.
+fn start_fetch(state: &mut WebState, args: Args<'_>) -> Outcome {
+    if state.fetches.len() >= MAX_WAITING_FETCHES {
+        return Err(JsError::host("too many requests"));
+    }
+    let mode = match args.text(2)? {
+        "no-cors" => FetchMode::NoCors,
+        "same-origin" => FetchMode::SameOrigin,
+        _ => FetchMode::Cors,
+    };
+    let credentials = match args.text(3)? {
+        "omit" => CredentialMode::Omit,
+        "include" => CredentialMode::Include,
+        _ => CredentialMode::SameOrigin,
+    };
+    let redirect = match args.text(4)? {
+        "error" => RedirectMode::Error,
+        "manual" => RedirectMode::Manual,
+        _ => RedirectMode::Follow,
+    };
+    let headers = (6..args.0.len()).step_by(2);
+    let request = FetchRequest {
+        url: Url::parse(args.text(0)?).map_err(error)?,
+        method: args.text(1)?.to_owned(),
+        headers: headers
+            .map(|index| {
+                Ok((
+                    args.text(index)?.to_owned(),
+                    args.text(index + 1)?.to_owned(),
+                ))
+            })
+            .collect::<Result<_, JsError>>()?,
+        body: to_bytes(args.text(5)?)?,
+        mode,
+        credentials,
+        redirect,
+    };
+    let id = state.next_fetch_id;
+    state.next_fetch_id = id.wrapping_add(1);
+    state.fetches.push((FetchId(id), request));
+    Ok(f64::from(id).into())
+}
 
 /// In the order of `URL_PARTS` in the prelude.
 fn url_parts(url: &Url) -> HostValue {

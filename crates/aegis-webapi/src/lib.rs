@@ -11,6 +11,7 @@
 //! - timers on a virtual clock, the console, URLs, and media queries
 //! - classic inline and external `<script>` loading through a host-provided
 //!   [`ScriptLoader`] (scripts never receive filesystem or socket access)
+//! - `fetch`, whose requests the host takes, sends, and answers
 //!
 //! See `docs/js-webapi-support.md` for the supported subset and deviations.
 //! Malformed or throwing scripts are reported as [`WebError`] values or
@@ -23,10 +24,12 @@ mod query;
 mod state;
 
 pub use error::WebError;
+pub use state::FetchId;
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+use aegis_core::{FetchRequest, FetchResponse, ResponseKind};
 use aegis_dom::{Document, NodeId};
 use aegis_ipc::ConsoleMessage;
 use aegis_js::{HostValue, JsEvaluation, JsLimits, JsRuntime};
@@ -42,6 +45,7 @@ const PRELUDE: &str = concat!(
     include_str!("prelude/dom.js"),
     include_str!("prelude/style.js"),
     include_str!("prelude/elements.js"),
+    include_str!("prelude/fetch.js"),
     include_str!("prelude/window.js"),
     "})",
 );
@@ -333,6 +337,52 @@ impl WebContext {
     #[must_use]
     pub fn has_new_scripts(&self) -> bool {
         self.state.borrow().has_new_scripts
+    }
+
+    /// Remove and return the requests that scripts made. The host answers each of
+    /// them with [`Self::finish_fetch`].
+    ///
+    /// The host decides whether to send them, and enforces what the page may
+    /// see of the responses.
+    #[must_use]
+    pub fn take_fetches(&mut self) -> Vec<(FetchId, FetchRequest)> {
+        std::mem::take(&mut self.state.borrow_mut().fetches)
+    }
+
+    /// Answer a request. An error is recorded like an uncaught one; scripts only
+    /// learn that the request failed, not why.
+    pub fn finish_fetch(&mut self, id: FetchId, result: Result<FetchResponse, String>) {
+        let mut args = vec![f64::from(id.0).into()];
+        let response = match result {
+            Ok(response) => Some(response),
+            Err(message) => {
+                self.record_error(message);
+                None
+            }
+        };
+        if let Some(response) = response {
+            let kind = match response.kind {
+                ResponseKind::Basic => "basic",
+                ResponseKind::Cors => "cors",
+                ResponseKind::Opaque => "opaque",
+                ResponseKind::OpaqueRedirect => "opaqueredirect",
+            };
+            let body = {
+                let bodies = &mut self.state.borrow_mut().bodies;
+                bodies.push(response.body);
+                (bodies.len() - 1) as f64
+            };
+            args.extend([
+                body.into(),
+                kind.into(),
+                response.url.as_ref().map_or("", |url| url.as_str()).into(),
+                response.is_redirected.into(),
+                f64::from(response.status).into(),
+            ]);
+            let headers = response.headers.into_iter();
+            args.extend(headers.flat_map(|(name, value)| [name.into(), value.into()]));
+        }
+        self.call_hook(Hook::FinishFetch, &args, "response");
     }
 
     /// Execute unexecuted classic `<script>` elements: first those that a parser

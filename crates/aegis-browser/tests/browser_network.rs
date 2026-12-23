@@ -3,7 +3,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
-use aegis_core::{Origin, RequestMethod, ResourceType, Site, UnixMillis};
+use aegis_core::{
+    CredentialMode, FetchMode, FetchRequest, Origin, RedirectMode, RequestMethod, ResourceType,
+    ResponseKind, Site, UnixMillis,
+};
 use aegis_network::{NetworkConfig, TlsTrust};
 use aegis_privacy::PrivacyConfig;
 use aegis_storage::{StorageConfig, StorageService};
@@ -169,6 +172,7 @@ async fn browser_network_applies_privacy_and_cookie_store() {
         resource_type: ResourceType::Document,
         is_user_initiated: true,
         is_top_level_navigation: true,
+        credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
     };
@@ -221,6 +225,7 @@ async fn browser_network_blocks_tracker_domain() {
         resource_type: ResourceType::Script,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
     };
@@ -289,6 +294,7 @@ async fn third_party_subresource_does_not_send_lax_cookie() {
         resource_type: ResourceType::Image,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
     };
@@ -441,6 +447,7 @@ async fn third_party_samesite_none_cookie_not_attached_under_default_policy() {
         resource_type: ResourceType::Image,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
     };
@@ -508,6 +515,7 @@ async fn blocked_request_event_does_not_persist_url_secrets() {
         resource_type: ResourceType::Script,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
     };
@@ -619,4 +627,207 @@ async fn same_origin_redirect_keeps_caller_credentials() {
         ]
     );
     let _ = shutdown.send(());
+}
+
+/// Requests that a server received: method, path, and the listed headers.
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// A server that agrees to requests as the path says, and notes what it gets.
+async fn spawn_cors_server(redirect_to: Option<String>) -> (u16, Seen, oneshot::Sender<()>) {
+    let seen = Seen::default();
+    let log = Arc::clone(&seen);
+    let (addr, shutdown) = spawn_http_server(move |request| {
+        let header = |name: &str| {
+            let value = request.headers().get(name);
+            value
+                .map_or("-", |value| value.to_str().unwrap())
+                .to_owned()
+        };
+        let path = request.uri().path().to_owned();
+        log.lock().unwrap().push(format!(
+            "{} {path} origin={} cookie={} key={} ask={}",
+            request.method(),
+            header("origin"),
+            header("cookie"),
+            header("x-key"),
+            header("access-control-request-headers"),
+        ));
+        let mut response = Response::builder().header("x-secret", "1");
+        response = match path.as_str() {
+            "/any" => response.header("access-control-allow-origin", "*"),
+            "/me" => response
+                .header("access-control-allow-origin", header("origin"))
+                .header("access-control-allow-credentials", "true")
+                .header("access-control-allow-headers", "X-Key")
+                .header("access-control-allow-methods", "PUT")
+                .header("access-control-expose-headers", "X-Secret")
+                .header("set-cookie", "third=1"),
+            "/go" => response
+                .status(302)
+                .header("access-control-allow-origin", "*")
+                .header("location", redirect_to.clone().unwrap_or_default()),
+            _ => response,
+        };
+        let response = response.body(Full::new(Bytes::from_static(b"data")));
+        async move { response.unwrap() }
+    })
+    .await;
+    (addr.port(), seen, shutdown)
+}
+
+fn script_request(url: &str) -> FetchRequest {
+    FetchRequest {
+        url: Url::parse(url).unwrap(),
+        method: "GET".into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        mode: FetchMode::Cors,
+        credentials: CredentialMode::SameOrigin,
+        redirect: RedirectMode::Follow,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scripts_only_read_other_origins_that_agree() {
+    let (third_port, third_seen, _third) = spawn_cors_server(None).await;
+    // Another port is another origin on the same site.
+    let target = format!("http://127.0.0.1:{third_port}/any");
+    let (port, seen, _other) = spawn_cors_server(Some(target)).await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let privacy = PrivacyConfig::default().with_tracker_domains(["tracker.test"]);
+    let browser = BrowserNetwork::new(privacy, NetworkConfig::default(), storage).unwrap();
+    let page = Origin::parse("http://page.test").unwrap();
+    let site = Site::parse("http://page.test").unwrap();
+    let base = format!("http://localhost:{port}");
+    let fetch = |request| browser.fetch_for_script(&site, &page, request);
+    let take = |seen: &Seen| std::mem::take(&mut *seen.lock().unwrap());
+
+    // The server gets the request, but the page gets nothing without agreement.
+    let error = fetch(script_request(&format!("{base}/no"))).await;
+    assert!(matches!(error, Err(BrowserError::Cors(_))), "{error:?}");
+    let plain = "cookie=- key=- ask=-";
+    assert_eq!(
+        take(&seen),
+        [format!("GET /no origin=http://page.test {plain}")]
+    );
+
+    let response = fetch(script_request(&format!("{base}/any#part")))
+        .await
+        .unwrap();
+    assert_eq!(response.kind, ResponseKind::Cors);
+    assert_eq!(response.body, b"data");
+    assert_eq!(response.url.unwrap().as_str(), format!("{base}/any"));
+    assert!(response.headers.iter().all(|(name, _)| name != "x-secret"));
+    take(&seen);
+
+    // `*` is not enough for a request that may carry credentials.
+    let mut request = script_request(&format!("{base}/any"));
+    request.credentials = CredentialMode::Include;
+    assert!(fetch(request).await.is_err());
+    take(&seen);
+
+    let hidden = fetch(FetchRequest {
+        mode: FetchMode::NoCors,
+        ..script_request(&format!("{base}/no"))
+    })
+    .await
+    .unwrap();
+    assert_eq!(hidden.kind, ResponseKind::Opaque);
+    assert_eq!((hidden.status, hidden.url), (0, None));
+    assert!(hidden.headers.is_empty() && hidden.body.is_empty());
+    take(&seen);
+
+    let denied = fetch(FetchRequest {
+        mode: FetchMode::SameOrigin,
+        ..script_request(&format!("{base}/any"))
+    });
+    assert!(denied.await.is_err());
+    assert!(take(&seen).is_empty());
+
+    // Unusual requests ask first. The page cannot set the browser's headers.
+    let unusual = |path: &str| FetchRequest {
+        method: "PUT".into(),
+        headers: [
+            ("X-Key", "1"),
+            ("Origin", "http://evil.test"),
+            ("Cookie", "a=b"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into(),
+        body: b"x".to_vec(),
+        credentials: CredentialMode::Include,
+        ..script_request(&format!("{base}{path}"))
+    };
+    let response = fetch(unusual("/me")).await.unwrap();
+    assert!(response.headers.iter().any(|(name, _)| name == "x-secret"));
+    assert!(
+        response
+            .headers
+            .iter()
+            .all(|(name, _)| name != "set-cookie")
+    );
+    assert_eq!(
+        take(&seen),
+        [
+            "OPTIONS /me origin=http://page.test cookie=- key=- ask=x-key",
+            "PUT /me origin=http://page.test cookie=- key=1 ask=-",
+        ]
+    );
+    assert!(fetch(unusual("/any")).await.is_err());
+    assert_eq!(take(&seen).len(), 1, "only the question is sent");
+
+    // A server that sends the request on hides where it came from.
+    take(&third_seen);
+    let response = fetch(script_request(&format!("{base}/go"))).await.unwrap();
+    assert!(response.is_redirected);
+    assert_eq!(take(&third_seen), [format!("GET /any origin=null {plain}")]);
+    let manual = fetch(FetchRequest {
+        redirect: RedirectMode::Manual,
+        ..script_request(&format!("{base}/go"))
+    });
+    assert_eq!(manual.await.unwrap().kind, ResponseKind::OpaqueRedirect);
+
+    let blocked = fetch(script_request("http://tracker.test/collect")).await;
+    assert!(matches!(
+        blocked,
+        Err(BrowserError::Blocked(aegis_core::BlockReason::Tracker))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scripts_send_cookies_only_to_the_origin_of_the_page() {
+    let (port, seen, _own) = spawn_cors_server(None).await;
+    let (other_port, other_seen, _other) = spawn_cors_server(None).await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    let own = Url::parse(&format!("http://127.0.0.1:{port}/me")).unwrap();
+    let (site, page) = (Site::from_url(&own).unwrap(), Origin::from_url(&own));
+    let fetch = |request| browser.fetch_for_script(&site, &page, request);
+
+    // The first response sets the cookie. Cookies do not depend on the port.
+    for _ in 0..2 {
+        let response = fetch(script_request(own.as_str())).await.unwrap();
+        assert_eq!(response.kind, ResponseKind::Basic);
+        assert!(response.headers.iter().any(|(name, _)| name == "x-secret"));
+    }
+    fetch(FetchRequest {
+        credentials: CredentialMode::Omit,
+        ..script_request(own.as_str())
+    })
+    .await
+    .unwrap();
+    let cookies = |seen: &Seen| -> Vec<bool> {
+        let seen = seen.lock().unwrap();
+        seen.iter().map(|line| line.contains("third=1")).collect()
+    };
+    assert_eq!(cookies(&seen), [false, true, false]);
+
+    let other = format!("http://127.0.0.1:{other_port}/me");
+    fetch(script_request(&other)).await.unwrap();
+    assert_eq!(cookies(&other_seen), [false]);
 }

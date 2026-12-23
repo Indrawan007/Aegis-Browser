@@ -1,3 +1,4 @@
+use aegis_core::{CredentialMode, FetchMode, FetchResponse, ResponseKind};
 use aegis_dom::NodeId;
 use aegis_html::parse_document;
 use aegis_ipc::ConsoleLevel;
@@ -69,7 +70,7 @@ fn scripts_cannot_access_process_filesystem_or_require() {
     let html = document("<!doctype html><html><body></body></html>");
     let mut ctx = WebContext::new(html).expect("context");
     let result = ctx
-        .eval("typeof process + '|' + typeof require + '|' + typeof fetch")
+        .eval("typeof process + '|' + typeof require + '|' + typeof host")
         .expect("eval");
     assert_eq!(
         result.value,
@@ -746,4 +747,71 @@ fn inserted_and_waiting_scripts_run() {
         "inline|inserted|true|late|external|loaded"
     );
     assert!(ctx.take_errors().is_empty());
+}
+
+#[test]
+fn fetch_waits_for_the_host() {
+    let html = document("<!doctype html><html><head></head><body></body></html>");
+    let mut ctx = WebContext::new(html).expect("context");
+    ctx.set_page(
+        &Url::parse("https://example.test/a/page.html").unwrap(),
+        800.0,
+        600.0,
+    );
+    ctx.eval(
+        r#"
+        globalThis.log = [];
+        fetch('data.json', { method: 'post', headers: { 'X-Key': '1' }, body: 'é' })
+          .then(async (response) => {
+            log.push(response.ok, response.url, response.headers.get('X-B'));
+            log.push((await response.clone().bytes()).length, (await response.json()).name);
+          });
+        fetch('/gone', { mode: 'no-cors', credentials: 'include' })
+          .catch((error) => log.push(error instanceof TypeError));
+        const controller = new AbortController();
+        fetch('/never', { signal: controller.signal }).catch((error) => log.push(error.name));
+        controller.abort();
+        fetch('/a', { body: 'x' }).catch((error) => log.push(error.message));
+        "#,
+    )
+    .expect("script");
+
+    let mut fetches = ctx.take_fetches();
+    assert!(ctx.take_fetches().is_empty());
+    assert_eq!(fetches.len(), 2);
+    let (failing, request) = fetches.pop().unwrap();
+    assert_eq!(request.url.as_str(), "https://example.test/gone");
+    assert_eq!(request.mode, FetchMode::NoCors);
+    assert_eq!(request.credentials, CredentialMode::Include);
+    let (id, request) = fetches.pop().unwrap();
+    assert_eq!(request.url.as_str(), "https://example.test/a/data.json");
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.body, "é".as_bytes());
+    let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        request.headers,
+        [
+            header("content-type", "text/plain;charset=UTF-8"),
+            header("x-key", "1")
+        ]
+    );
+
+    ctx.finish_fetch(failing, Err("a reason for the user".into()));
+    let response = FetchResponse {
+        kind: ResponseKind::Basic,
+        url: Some(request.url),
+        is_redirected: false,
+        status: 200,
+        headers: vec![header("x-b", "2")],
+        body: "{\"name\":\"é\"}".into(),
+    };
+    ctx.finish_fetch(id, Ok(response.clone()));
+    // A second answer has no effect.
+    ctx.finish_fetch(id, Ok(response));
+    assert_eq!(ctx.take_errors(), ["a reason for the user"]);
+    let log = ctx.eval("log.join('|')").expect("log");
+    assert_eq!(
+        log.text,
+        "a GET request has no body|AbortError|true|true|https://example.test/a/data.json|2|13|é"
+    );
 }

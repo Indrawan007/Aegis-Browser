@@ -7,12 +7,14 @@
 //! ownership boundary (policy + cookies/storage) without moving DB access into
 //! the network crate.
 
+mod cors;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aegis_core::{
-    Origin, PolicyDecision, RequestContext, RequestId, RequestMethod, ResourceType, Site,
-    UnixMillis, Url,
+    CredentialMode, Origin, PolicyDecision, RequestContext, RequestId, RequestMethod, ResourceType,
+    Site, UnixMillis, Url,
 };
 use aegis_network::{
     CookieRequestMode, CookieStore, NetworkClient, NetworkError, NetworkRequest, NetworkResponse,
@@ -37,6 +39,8 @@ pub enum BrowserError {
     RedirectMissingLocation,
     #[error("https downgrade redirect blocked: {0}")]
     HttpsDowngrade(String),
+    #[error("blocked by the rules for other origins: {0}")]
+    Cors(&'static str),
 }
 
 pub struct StorageCookieStore {
@@ -107,6 +111,8 @@ pub struct BrowserRequest {
     pub resource_type: ResourceType,
     pub is_user_initiated: bool,
     pub is_top_level_navigation: bool,
+    /// The most that may be attached. The policy can still attach less.
+    pub credentials: CredentialMode,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -124,6 +130,7 @@ impl BrowserRequest {
             resource_type: ResourceType::Document,
             is_user_initiated: true,
             is_top_level_navigation: true,
+            credentials: CredentialMode::Include,
             headers: Vec::new(),
             body: Vec::new(),
         }
@@ -153,87 +160,14 @@ impl BrowserNetwork {
         &self.privacy
     }
 
+    /// Send a request and follow its redirects.
     pub async fn fetch(
         &self,
         mut request: BrowserRequest,
     ) -> Result<NetworkResponse, BrowserError> {
         let mut redirects = 0usize;
         loop {
-            let now = UnixMillis::now();
-            let request_id = RequestId::new(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-            let target_site = Site::from_url(&request.url);
-
-            // Top-level navigations are modeled as first-party requests to the
-            // destination site so cookie/credential policy applies to that site.
-            let (effective_top_level, effective_initiator, is_third_party) =
-                if request.is_top_level_navigation {
-                    let top = target_site
-                        .clone()
-                        .unwrap_or_else(|| request.top_level_site.clone());
-                    let origin_str = request.url.origin().ascii_serialization();
-                    let initiator =
-                        Origin::parse(&origin_str).unwrap_or_else(|_| request.initiator.clone());
-                    (top, initiator, false)
-                } else {
-                    let is_third_party = target_site
-                        .as_ref()
-                        .is_some_and(|site| site != &request.top_level_site);
-                    (
-                        request.top_level_site.clone(),
-                        request.initiator.clone(),
-                        is_third_party,
-                    )
-                };
-
-            let context = RequestContext {
-                request_id,
-                top_level_site: effective_top_level.clone(),
-                initiator: effective_initiator.clone(),
-                target: request.url.clone(),
-                resource_type: request.resource_type,
-                is_third_party,
-                method: request.method.clone(),
-                is_user_initiated: request.is_user_initiated,
-            };
-            let response = match self.privacy.evaluate(&context, now) {
-                PolicyDecision::Allow(authorization) => {
-                    let network_request = NetworkRequest {
-                        url: request.url.clone(),
-                        method: request.method.clone(),
-                        headers: request.headers.clone(),
-                        body: request.body.clone(),
-                        authorization,
-                        cookie_mode: CookieRequestMode {
-                            is_top_level_navigation: request.is_top_level_navigation,
-                            is_safe_method: matches!(
-                                request.method,
-                                RequestMethod::Get | RequestMethod::Head
-                            ),
-                            include_http_only: true,
-                        },
-                    };
-                    self.network
-                        .execute(network_request)
-                        .await
-                        .map_err(BrowserError::from)?
-                }
-                PolicyDecision::Block(reason) => {
-                    if let Ok(storage) = self.storage.lock() {
-                        let _ = storage.record_privacy_event(
-                            now,
-                            "request_blocked",
-                            Some(&context.top_level_site),
-                            Some(&context.initiator),
-                            &format!("{reason:?} {}", redacted_target(&context.target)),
-                        );
-                    }
-                    return Err(BrowserError::Blocked(reason));
-                }
-                PolicyDecision::Modify(_) => {
-                    return Err(BrowserError::Blocked(aegis_core::BlockReason::Policy));
-                }
-            };
-
+            let response = self.send(&request).await?;
             let Some(redirect) = response.redirect.clone() else {
                 return Ok(response);
             };
@@ -261,20 +195,92 @@ impl BrowserNetwork {
                 if let Some(site) = Site::from_url(&redirect.location) {
                     request.top_level_site = site;
                 }
-                let origin_str = redirect.location.origin().ascii_serialization();
-                if let Ok(origin) = Origin::parse(&origin_str) {
-                    request.initiator = origin;
-                }
-            } else {
-                // Keep effective context aligned for subresource redirects.
-                request.top_level_site = effective_top_level;
-                request.initiator = effective_initiator;
+                request.initiator = Origin::from_url(&redirect.location);
             }
             request.url = redirect.location;
             // Preserve method/body for 301/302/307/308 in our simple model only for GET/HEAD.
             // (Network layer doesn't auto-follow; we do controlled follow-up.)
-            continue;
         }
+    }
+
+    /// Ask the policy about one request and send it. Does not follow redirects.
+    async fn send(&self, request: &BrowserRequest) -> Result<NetworkResponse, BrowserError> {
+        let now = UnixMillis::now();
+        let request_id = RequestId::new(self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let target_site = Site::from_url(&request.url);
+        let target_origin = Origin::from_url(&request.url);
+
+        // Top-level navigations are modeled as first-party requests to the
+        // destination site so cookie/credential policy applies to that site.
+        let (top_level_site, initiator, is_third_party) = if request.is_top_level_navigation {
+            let top = target_site.unwrap_or_else(|| request.top_level_site.clone());
+            (top, target_origin.clone(), false)
+        } else {
+            let is_third_party = target_site.is_some_and(|site| site != request.top_level_site);
+            (
+                request.top_level_site.clone(),
+                request.initiator.clone(),
+                is_third_party,
+            )
+        };
+
+        let context = RequestContext {
+            request_id,
+            top_level_site,
+            initiator,
+            target: request.url.clone(),
+            resource_type: request.resource_type,
+            is_third_party,
+            method: request.method.clone(),
+            is_user_initiated: request.is_user_initiated,
+        };
+        let mut authorization = match self.privacy.evaluate(&context, now) {
+            PolicyDecision::Allow(authorization) => authorization,
+            PolicyDecision::Block(reason) => {
+                if let Ok(storage) = self.storage.lock() {
+                    let _ = storage.record_privacy_event(
+                        now,
+                        "request_blocked",
+                        Some(&context.top_level_site),
+                        Some(&context.initiator),
+                        &format!("{reason:?} {}", redacted_target(&context.target)),
+                    );
+                }
+                return Err(BrowserError::Blocked(reason));
+            }
+            PolicyDecision::Modify(_) => {
+                return Err(BrowserError::Blocked(aegis_core::BlockReason::Policy));
+            }
+        };
+        // The request can ask for fewer credentials than the policy allows,
+        // never for more.
+        let is_without_credentials = match request.credentials {
+            CredentialMode::Omit => true,
+            CredentialMode::SameOrigin => target_origin != context.initiator,
+            CredentialMode::Include => false,
+        };
+        if is_without_credentials {
+            authorization.credentials = CredentialMode::Omit;
+        }
+        let response = self
+            .network
+            .execute(NetworkRequest {
+                url: request.url.clone(),
+                method: request.method.clone(),
+                headers: request.headers.clone(),
+                body: request.body.clone(),
+                authorization,
+                cookie_mode: CookieRequestMode {
+                    is_top_level_navigation: request.is_top_level_navigation,
+                    is_safe_method: matches!(
+                        request.method,
+                        RequestMethod::Get | RequestMethod::Head
+                    ),
+                    include_http_only: true,
+                },
+            })
+            .await?;
+        Ok(response)
     }
 }
 

@@ -13,7 +13,7 @@ This document records the JavaScript runtime and Web API subset implemented by
 ## Security / boundary model
 
 - Scripts only reach what the host registers. There is no `require`, `process`,
-  `fetch`, socket, or dynamic module loading, and Boa's default module loader,
+  socket, or dynamic module loading, and Boa's default module loader,
   which reads local files, is replaced.
 - The classes that pages see are written in JavaScript
   (`crates/aegis-webapi/src/prelude/`). They run before any script and call a
@@ -22,6 +22,9 @@ This document records the JavaScript runtime and Web API subset implemented by
   object.
 - External script bodies are fetched only through the host-provided
   `ScriptLoader` trait. The web API layer never opens files or network sockets.
+- `fetch` only puts a request into a queue (`WebContext::take_fetches`). The host
+  sends it with `BrowserNetwork::fetch_for_script`, which applies the privacy
+  policy to every request, and answers with what the page may see.
 - Every user gets the same answers from `navigator`, and the time zone is UTC.
 - Storage and `document.cookie` live as long as the page. They are never written
   to disk, and cookies set by scripts are never sent.
@@ -73,6 +76,23 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `CSS`, `console`
 - `IntersectionObserver`, which reports everything as visible
 
+### `fetch`
+
+- `fetch`, `Request`, `Response`, `Headers`, `Blob`, `TextDecoder` (UTF-8 only),
+  with `method`, `headers`, `body`, `mode`, `credentials`, `redirect`, and
+  `signal`
+- Other origins: `crates/aegis-browser/src/cors.rs` follows the CORS rules of the
+  Fetch standard. It asks the server first where needed, checks every redirect,
+  and removes hidden headers and bodies before the page gets the response.
+- Cookies go to the origin of the page, and with `credentials: 'include'` to other
+  origins of the same site. The policy never sends them to other sites.
+- An `Authorization` header only goes to the origin of the page, and not with
+  `credentials: 'omit'`.
+- `Referer` is never sent. `Origin` is, as CORS needs it. `User-Agent` is the same
+  for every user, and scripts cannot change it.
+- When a request fails, the page only sees a `TypeError`. The reason, such as a
+  blocked tracker, is reported to the user.
+
 ### Script loading
 
 - Classic scripts run in document order, those with `src` and `defer` or `async`
@@ -84,8 +104,13 @@ This document records the JavaScript runtime and Web API subset implemented by
 
 ## Known limitations
 
-- No ES modules, dynamic `import()`, `fetch`, XHR, WebSocket, Workers, Service
+- No ES modules, dynamic `import()`, XHR, WebSocket, Workers, Service
   Workers, Streams, or shadow DOM.
+- `fetch` has no `FormData`, `data:` and `blob:` addresses, or `statusText`. The
+  options `cache`, `keepalive`, `integrity`, and `referrer` have no effect. Answers
+  to CORS questions are not remembered.
+- Pages on the internet can send requests to the local network, as with images and
+  scripts. They cannot read the responses without CORS.
 - Scripts run before the style and the layout. `getBoundingClientRect` and
   offsets are zero, `clientWidth` and `clientHeight` are only known for the page
   itself, and `getComputedStyle` only knows the `style` attribute.

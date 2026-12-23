@@ -384,3 +384,39 @@ fn style_images_are_loaded_relative_to_their_stylesheet() {
     assert_eq!(server.requests(), expected);
     assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
 }
+
+#[test]
+fn scripts_fetch_data_but_not_from_servers_that_do_not_agree() {
+    let other = Server::start(vec![("/data.json", "application/json", "[1]".to_owned())]);
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            format!(
+                "<html><head><style>{BOX_CSS}</style></head><body><div id=a></div><div id=b></div>
+                 <script>
+                 fetch('/data.json').then((response) => response.json())
+                   .then((data) => {{ document.getElementById('a').className = data.color; }});
+                 fetch('http://localhost:{}/data.json')
+                   .then(() => {{ document.getElementById('b').className = 'red'; }})
+                   .catch(() => {{ document.getElementById('b').className = 'blue'; }});
+                 </script></body></html>",
+                other.port
+            ),
+        ),
+        (
+            "/data.json",
+            "application/json",
+            "{\"color\":\"green\"}".to_owned(),
+        ),
+    ]);
+
+    let page = render(&server);
+
+    assert_eq!(page.image.pixel(10, 10), Some(GREEN));
+    assert_eq!(page.image.pixel(10, 60), Some(BLUE));
+    assert_eq!(server.requests(), ["/", "/data.json"]);
+    assert_eq!(other.requests(), ["/data.json"]);
+    assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
+    assert!(page.warnings[0].contains("does not allow this page"));
+}
