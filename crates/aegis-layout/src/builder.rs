@@ -434,9 +434,7 @@ impl<'a> Builder<'a> {
         );
 
         let layout_height = match kind {
-            BoxKind::Replaced => {
-                replaced_size.map_or(0.0, |(_, height)| finite_extent(height))
-            }
+            BoxKind::Replaced => replaced_size.map_or(0.0, |(_, height)| finite_extent(height)),
             BoxKind::Flex => {
                 self.layout_flex_children(id, element, &style, child_content, depth + 1)?
             }
@@ -513,10 +511,8 @@ impl<'a> Builder<'a> {
                 collapse_margins(pending_margin, margins.top)
             };
             // `layout_element` adds the element's own margin.
-            let own_top = resolve_margin_value(
-                self.element_style(element)?.margin_top,
-                content.rect.width,
-            );
+            let own_top =
+                resolve_margin_value(self.element_style(element)?.margin_top, content.rect.width);
             let child = self.layout_element(
                 element,
                 content,
@@ -1483,7 +1479,8 @@ impl<'a> Builder<'a> {
                 if let Some(height) = resolve_size_height(style.height, content.definite_height) {
                     finite_nonneg(height) + cross_edges
                 } else if replaced {
-                    self.replaced_size(child, &style, content.rect.width, Some(base_main), None).1
+                    self.replaced_size(child, &style, content.rect.width, Some(base_main), None)
+                        .1
                         + cross_edges
                 } else {
                     let width_basis = if base_main > EPSILON {
@@ -1503,7 +1500,8 @@ impl<'a> Builder<'a> {
             } else if let Some(width) = resolve_size_width(style.width, content.rect.width) {
                 finite_nonneg(width) + cross_edges
             } else if replaced {
-                self.replaced_size(child, &style, content.rect.width, None, Some(base_main)).0
+                self.replaced_size(child, &style, content.rect.width, None, Some(base_main))
+                    .0
                     + cross_edges
             } else {
                 finite_nonneg(self.intrinsic_width(child, content.rect.width, depth + 1)?)
@@ -2178,7 +2176,8 @@ impl<'a> Builder<'a> {
                     {
                         finite_nonneg(width)
                     } else if self.is_replaced(item_style, *child)? {
-                        self.replaced_size(*child, item_style, available_width, None, None).0
+                        self.replaced_size(*child, item_style, available_width, None, None)
+                            .0
                     } else {
                         self.intrinsic_width(*child, available_width, depth + 1)?
                     };
@@ -2186,7 +2185,8 @@ impl<'a> Builder<'a> {
                         if let Some(height) = resolve_size_height(item_style.height, None) {
                             finite_nonneg(height)
                         } else if self.is_replaced(item_style, *child)? {
-                            self.replaced_size(*child, item_style, available_width, None, None).1
+                            self.replaced_size(*child, item_style, available_width, None, None)
+                                .1
                         } else {
                             self.intrinsic_height(*child, inner_width, depth + 1)?
                         };
@@ -2360,7 +2360,8 @@ impl<'a> Builder<'a> {
                         if let Some(height) = resolve_size_height(item_style.height, None) {
                             finite_extent(height)
                         } else if self.is_replaced(item_style, *child)? {
-                            self.replaced_size(*child, item_style, column_width, None, None).1
+                            self.replaced_size(*child, item_style, column_width, None, None)
+                                .1
                         } else {
                             self.intrinsic_height(*child, content_width, depth + 1)?
                         };
@@ -2441,7 +2442,11 @@ impl<'a> Builder<'a> {
             Display::Grid | Display::InlineGrid => inline_width.max(max_width),
             _ => max_width.max(inline_width),
         };
-        Ok(limit_width(finite_nonneg(width), style.max_width, available))
+        Ok(limit_width(
+            finite_nonneg(width),
+            style.max_width,
+            available,
+        ))
     }
 
     fn intrinsic_height(
@@ -2461,7 +2466,9 @@ impl<'a> Builder<'a> {
             return Ok(finite_extent(height));
         }
         if self.is_replaced(&style, element)? {
-            return Ok(self.replaced_size(element, &style, available_width, None, None).1);
+            return Ok(self
+                .replaced_size(element, &style, available_width, None, None)
+                .1);
         }
         match style.display {
             Display::Flex | Display::InlineFlex => {
@@ -2526,10 +2533,8 @@ impl<'a> Builder<'a> {
                         }
                         let child_height =
                             self.intrinsic_height(child, available_width, depth + 1)?;
-                        height += gap
-                            + child_height
-                            + edges.border.vertical()
-                            + edges.padding.vertical();
+                        height +=
+                            gap + child_height + edges.border.vertical() + edges.padding.vertical();
                         pending_margin = margins.bottom;
                         at_open_top = false;
                     }
@@ -2589,7 +2594,7 @@ impl<'a> Builder<'a> {
 
         let width = width.or_else(|| resolve_size_width(style.width, container_width));
         let height = height.or_else(|| resolve_size_height(style.height, None));
-        let used_width = width.unwrap_or_else(|| match (height, ratio) {
+        let used_width = width.unwrap_or(match (height, ratio) {
             (Some(height), Some(ratio)) => height * ratio,
             _ => natural_width,
         });

@@ -38,8 +38,10 @@ impl ImageBitmap {
             return None;
         }
         let pixels = rgba
-            .chunks_exact(4)
-            .map(|pixel| Rgba::new(pixel[0], pixel[1], pixel[2], pixel[3]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, a]| Rgba::new(r, g, b, a))
             .collect();
         let mut levels = vec![Level {
             width,

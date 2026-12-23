@@ -177,9 +177,8 @@ impl LoadedFont {
         let font = FontRef::new(data).expect("bundled fonts are valid");
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let em_scale = 1.0 / f32::from(metrics.units_per_em);
-        let (underline_offset, decoration_thickness) = metrics
-            .underline
-            .map_or((0.1, 0.05), |line| {
+        let (underline_offset, decoration_thickness) =
+            metrics.underline.map_or((0.1, 0.05), |line| {
                 (-line.offset * em_scale, line.thickness * em_scale)
             });
         let strikeout_offset = metrics.strikeout.map_or(0.3, |line| line.offset * em_scale);

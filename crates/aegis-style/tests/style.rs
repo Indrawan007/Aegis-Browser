@@ -767,10 +767,7 @@ fn user_agent_spacing_and_link_decoration_apply() {
     let outer = computed(list, "", "outer");
     assert_eq!(outer.margin_top, MarginValue::Px(16.0));
     assert_eq!(outer.padding_left, PaddingValue::Px(40.0));
-    assert_eq!(
-        computed(list, "", "inner").margin_top,
-        MarginValue::Px(0.0)
-    );
+    assert_eq!(computed(list, "", "inner").margin_top, MarginValue::Px(0.0));
 }
 
 #[test]

@@ -549,10 +549,7 @@ fn propagate_text_decorations(
     let isolated = matches!(style.position, Position::Absolute | Position::Fixed)
         || matches!(
             style.display,
-            Display::InlineBlock
-                | Display::InlineFlex
-                | Display::InlineGrid
-                | Display::InlineTable
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
         );
     let parent = parent.filter(|_| !isolated);
     let line = style.text_decoration_line;
