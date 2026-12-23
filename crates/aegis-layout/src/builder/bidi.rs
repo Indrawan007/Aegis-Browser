@@ -73,7 +73,7 @@ impl Builder<'_> {
         let joined = self.join_texts(items)?;
         let mut text = String::from(block_start);
         let mut offsets = Vec::with_capacity(items.len());
-        let mut open = Vec::new();
+        let mut open: Vec<(&str, &str)> = Vec::new();
         for (index, item) in items.iter().enumerate() {
             offsets.push(text.len());
             match item {
@@ -181,12 +181,8 @@ const fn controls(bidi: UnicodeBidi, direction: Direction) -> (&'static str, &'s
         (UnicodeBidi::BidiOverride, Direction::Rtl) => ("\u{202e}", "\u{202c}"),
         (UnicodeBidi::Isolate, Direction::Ltr) => ("\u{2066}", "\u{2069}"),
         (UnicodeBidi::Isolate, Direction::Rtl) => ("\u{2067}", "\u{2069}"),
-        (UnicodeBidi::IsolateOverride, Direction::Ltr) => {
-            ("\u{2066}\u{202d}", "\u{202c}\u{2069}")
-        }
-        (UnicodeBidi::IsolateOverride, Direction::Rtl) => {
-            ("\u{2067}\u{202e}", "\u{202c}\u{2069}")
-        }
+        (UnicodeBidi::IsolateOverride, Direction::Ltr) => ("\u{2066}\u{202d}", "\u{202c}\u{2069}"),
+        (UnicodeBidi::IsolateOverride, Direction::Rtl) => ("\u{2067}\u{202e}", "\u{202c}\u{2069}"),
         (UnicodeBidi::Plaintext, _) => ("\u{2068}", "\u{2069}"),
     }
 }

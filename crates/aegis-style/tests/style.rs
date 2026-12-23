@@ -2,9 +2,10 @@ use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
-    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Direction, Display, FlexBasis, FlexDirection, FlexWrap,
-    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
-    Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign,
+    AlignItems, AlignSelf, BorderStyle, ComputedStyle, Direction, Display, FlexBasis,
+    FlexDirection, FlexWrap, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight,
+    ListStyleType, MarginValue, Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize,
+    UnicodeBidi, VerticalAlign,
 };
 
 fn parse(html: &str) -> Document {
@@ -943,7 +944,10 @@ fn flow_relative_properties_follow_the_direction() {
         (rtl.padding_right, rtl.padding_left),
         (PaddingValue::Px(2.0), PaddingValue::Px(10.0))
     );
-    assert_eq!((ltr.right, rtl.left), (MarginValue::Px(4.0), MarginValue::Px(4.0)));
+    assert_eq!(
+        (ltr.right, rtl.left),
+        (MarginValue::Px(4.0), MarginValue::Px(4.0))
+    );
     // The right border has no style in left-to-right text, and so no width.
     assert_eq!((ltr.border_left_width, ltr.border_right_width), (8.0, 0.0));
     assert_eq!((rtl.border_right_width, rtl.border_left_width), (8.0, 0.0));
@@ -951,8 +955,14 @@ fn flow_relative_properties_follow_the_direction() {
 
     // Physical and flow-relative declarations override each other in order.
     let later = "p { margin-left: 1px; margin-inline-start: 2px } #x { margin: 3px }";
-    assert_eq!(computed("<p id=x>", later, "x").margin_left, MarginValue::Px(3.0));
-    assert_eq!(computed("<p id=y>", later, "y").margin_left, MarginValue::Px(2.0));
+    assert_eq!(
+        computed("<p id=x>", later, "x").margin_left,
+        MarginValue::Px(3.0)
+    );
+    assert_eq!(
+        computed("<p id=y>", later, "y").margin_left,
+        MarginValue::Px(2.0)
+    );
     // Lists are indented on the side of their markers.
     let list = computed("<ul id=x dir=rtl>", "", "x");
     assert_eq!(list.padding_right, PaddingValue::Px(40.0));

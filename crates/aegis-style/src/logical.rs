@@ -33,8 +33,7 @@ pub(crate) fn physical_declarations(
     } else {
         (vec![start, end], rest)
     };
-    if !(suffix.is_empty()
-        || base == "border" && matches!(suffix, "-width" | "-style" | "-color"))
+    if !(suffix.is_empty() || base == "border" && matches!(suffix, "-width" | "-style" | "-color"))
     {
         return None;
     }

@@ -160,9 +160,7 @@ fn rejects_sizes_that_cannot_be_drawn() {
         assert!(draw('a', 16.0, size, 0.0).is_none(), "{size}");
     }
     assert!(draw('a', 16.0, 16.0, f32::NAN).is_none());
-    assert!(
-        draw('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0).is_some()
-    );
+    assert!(draw('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0).is_some());
 }
 
 #[test]
@@ -242,7 +240,10 @@ fn right_to_left_text_is_reversed_except_for_numbers() {
         for rtl in [false, true] {
             let shaped = sans().shape(text, 16.0, rtl);
             let width: f32 = shaped.iter().map(|glyph| glyph.advance).sum();
-            assert!((width - sans().text_width(text, 16.0)).abs() < 0.01, "{text}");
+            assert!(
+                (width - sans().text_width(text, 16.0)).abs() < 0.01,
+                "{text}"
+            );
         }
     }
 }
