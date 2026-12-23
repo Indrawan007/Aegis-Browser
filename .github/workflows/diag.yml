@@ -76,7 +76,7 @@ jobs:
       - name: shot3
         if: always()
         run: |
-          (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 640 https://example.com shot3.png) > o.txt 2>&1 || true
+          (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 760 https://example.com shot3.png) > o.txt 2>&1 || true
           ls -l shot3.png >> o.txt || true; python3 .github/emit.py shot3log o.txt; python3 .github/q.py; base64 -w0 shot3.png > shot3.b || true
       - name: shot3png
         if: always()

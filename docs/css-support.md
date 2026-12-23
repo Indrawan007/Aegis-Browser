@@ -43,7 +43,7 @@ diketahui. Belum ada JavaScript, networking, atau binary browser.
   `MediaType`, `MediaContext`, `ColorScheme`, `Orientation`,
   `LengthComparison`, `MediaFeature`.
 - Nilai: `Color` (named color, hex 3/4/6/8 digit, `rgb()`/`rgba()`,
-  `hsl()`/`hsla()`, alpha), `Length`/`LengthUnit`/`LengthContext` (`px`, `em`,
+  `hsl()`/`hsla()`, `light-dark()` yang selalu memilih warna terang, alpha), `Length`/`LengthUnit`/`LengthContext` (`px`, `em`,
   `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`,
   `q`), `LengthPercentage`, serta helper `parse_ident`, `parse_number`,
   `parse_integer`, `parse_percentage`, `is_color_ident`.
@@ -131,13 +131,15 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 - Color: `color`, `background-color`, `background` (color + keyword/URL
   gambar yang dikenali); hanya warna yang masuk ke computed style.
 - Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `width`,
-  `height`, `max-width`, `margin` (+ longhand), `padding` (+ longhand), `border`,
+  `height`, `min-width`, `max-width`, `margin` (+ longhand), `padding` (+ longhand), `border`,
   `border-top/right/bottom/left`,
   `border-width`, `border-style`, `border-color` (+ longhand per sisi).
 - Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
   `line-height`, `font` shorthand, `text-align`, `text-decoration`/
   `text-decoration-line` (`underline`, `line-through`, `none`; nilai lain yang sah
   diterima tanpa efek).
+- Tabel dan daftar: `vertical-align` (`baseline`/`top`/`middle`/`bottom`),
+  `border-collapse`, `border-spacing`, `list-style-type`, dan `list-style`.
 - Overflow: `overflow`, `overflow-x`, `overflow-y`.
 - Flexbox: `flex-direction`, `flex-wrap`, `flex-flow`, `flex`,
   `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`,
@@ -156,8 +158,16 @@ italic, heading ukuran/bold, `pre/code/kbd/samp` monospace,
 `s/strike/del` dicoret, serta margin bawaan untuk paragraf, heading, daftar,
 `blockquote`, `figure`, `dd`, `pre`, dan `hr`.
 
-Atribut `width`/`height` pada `<img>` menjadi declaration author berspesifisitas
-nol sebelum stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya.
+Atribut tampilan HTML menjadi declaration author berspesifisitas nol sebelum
+stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya:
+
+- `width`/`height` pada `img`, `svg`, tabel, sel, `col`, dan `tr` (hanya yang berlaku).
+- `bgcolor` pada `body`, tabel, dan bagiannya; `align` dan `valign`.
+- `cellpadding`, `cellspacing`, dan `border` pada `table`.
+- `type` pada `ol`, `ul`, dan `li`.
+
+`align` pada bagian tabel dan `div`, serta `<center>`, juga menggeser block yang lebih
+sempit dari induknya (`-webkit-left`/`-webkit-right`/`-webkit-center`).
 
 ## 6. Media query
 
@@ -225,7 +235,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
   tetapi `var()` di dalam nama property atau media/selector tidak didukung.
 - **Computed style:** belum ada penanganan `box-sizing`, `opacity`, `z-index`,
-  `transform`, `float`/`clear`, `white-space`, `list-style`, `cursor`, unit
+  `transform`, `float`/`clear`, `white-space`, `cursor`, unit
   viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
 - **Layout:** M3 sudah memiliki box tree, line breaking, text measurement,
   flex/grid, scroll, dan paint; properti M2 yang belum ada (`box-sizing`,

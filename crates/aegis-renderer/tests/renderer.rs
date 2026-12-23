@@ -599,7 +599,7 @@ fn jpeg_orientation_is_applied() {
 
 #[test]
 fn table_backgrounds_and_collapsed_borders_are_painted() {
-    let mut page = renderer(
+    let page = renderer(
         "<!doctype html><body><table cellpadding=0 cellspacing=10><tr bgcolor=red>\
          <td width=20 height=20><td width=20></table>\
          <table class=c><tr><td><td class=blue></table>",

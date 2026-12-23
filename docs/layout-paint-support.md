@@ -45,8 +45,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `padding`, `children`, `text`, `baseline`, `scroll_width`, `scroll_height`,
   `scrollable_x`, `scrollable_y`. Metode bantu: `padding_box()`,
   `margin_box()`, `outer_width()`, `outer_height()`.
-- `BoxKind`: `Block`, `InlineBlock`, `Flex`, `Grid`, `Line`, `Text`,
-  `Replaced`, `AnonymousBlock`.
+- `BoxKind`: `Block`, `InlineBlock`, `Flex`, `Grid`, `Table`, `TableRowGroup`,
+  `TableRow`, `TableCell`, `Line`, `Text`, `Replaced`, `AnonymousBlock`. Pada sel
+  dengan border yang digabung, `border_sources` menunjuk elemen asal tiap sisinya.
 - `LayoutLimits`: `max_boxes`, `max_depth`, `max_text_fragments`,
   `max_inline_items` (default 250k box, depth 512, 1M fragmen, 1M inline
   item). Pelanggaran mengembalikan `LayoutError::LimitExceeded`.
@@ -97,8 +98,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   content box (perilaku `content-box`).
 - Margin horizontal `auto` pada block dengan lebar eksplisit membagi ruang
   tersisa dan mendukung centering, begitu juga block yang dipersempit
-  `max-width` (`px`, persen, atau `none`).
-- Elemen `img` adalah replaced element. Atribut `width`/`height` setara dengan
+  `max-width` (`px`, persen, atau `none`). `min-width` mengalahkan `max-width`.
+- Elemen `img` dan `svg` adalah replaced element. Isi SVG belum digambar; hanya
+  ruangnya yang disediakan. Atribut `width`/`height` setara dengan
   CSS yang paling lemah; sisi yang tidak ditentukan mengikuti rasio aspek gambar,
   dan tanpa ukuran sama sekali dipakai ukuran aslinya. Selama gambar belum ada,
   rasio diambil dari kedua atribut itu, dan ukuran bawaannya 300x150.
@@ -138,7 +140,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   box pada line box.
 - Baseline teks memakai `TextShaper`. Atomic box pada baris saat ini
   diletakkan dengan aproksimasi alignment bawah terhadap baseline gabungan;
-  vertikal-align CSS belum ada.
+  `vertical-align` baru berlaku pada sel tabel.
 - Elemen `display: inline` biasa belum menghasilkan box sendiri, sehingga
   background, border, padding, dan offset `position: relative` pada elemen
   inline yang di-flatten belum dipaint/diterapkan. Gunakan `inline-block`
@@ -155,7 +157,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Anak teks langsung (bukan whitespace) menjadi anonymous flex item.
 - Grow/shrink memakai distribusi proporsional sederhana terhadap free space.
   Shrink tidak melakukan clamping bertahap terhadap min-content, dan belum ada
-  `min-width`/`min-height`/`max-height`, `align-content`, atau
+  `min-height`/`max-height`, `align-content`, atau
   `flex` basis intrinsic yang sepenuhnya sesuai spesifikasi.
 
 ### Grid dasar (FR-LAYOUT-005)
@@ -171,6 +173,30 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Belum ada penempatan eksplisit (`grid-row`/`grid-column`), named lines,
   `grid-template-areas`, `repeat()`, `minmax()`, `justify-items`, atau
   `align-content`/`justify-content` grid.
+
+### Tabel
+
+- Lebar kolom mengikuti isi: tiap kolom mendapat minimal kata terpanjangnya, lalu
+  ruang dibagi menurut lebar persen, lebar tetap, dan lebar ideal isi. Tabel tanpa
+  `width` hanya selebar isinya dan tidak pernah lebih sempit dari isi minimumnya.
+- `colspan`, `rowspan` (0 berarti sampai akhir grup), `<caption>` di atas tabel,
+  `<col>`/`<colgroup>`, `thead` di awal dan `tfoot` di akhir. Isi yang salah tempat
+  dibungkus sel anonim. Batas 1000 kolom.
+- `vertical-align` `top`, `middle`, `bottom`, dan `baseline` pada sel;
+  `border-spacing` serta `border-collapse`. Border yang digabung mengikuti aturan
+  konflik CSS, tetapi satu garis sepenuhnya menjadi milik sel atas atau kiri, bukan
+  dibagi dua. Lebih dari 1.000.000 slot, border tidak digabung.
+- Belum ada `table-layout: fixed`, `caption-side`, `empty-cells`, dan tinggi persen
+  pada sel atau baris.
+
+### Daftar
+
+- `display: list-item` diberi penanda di kiri baris pertama menurut
+  `list-style-type`: `disc`, `circle`, `square`, `decimal`, `lower-alpha`/
+  `upper-alpha`, `lower-roman`/`upper-roman`, dan `none`. Nama lain memakai angka.
+- `<ol start>`, `<ol reversed>`, `<li value>`, dan atribut `type` didukung.
+  Penanda selalu di luar kotak; `list-style-position: inside`, `list-style-image`,
+  dan `::marker` belum didukung.
 
 ### Text measurement (FR-LAYOUT-006)
 
@@ -234,15 +260,14 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ## 4. Batasan dan deviasi yang diketahui
 
-- Belum ada `box-sizing`, `min-width`, `min/max-height`, `object-fit`, `float`/`clear`, `white-space: pre`,
-  `vertical-align`, `z-index`, `opacity`, `transform` CSS, `list-style`,
+- Belum ada `box-sizing`, `min/max-height`, `object-fit`, `float`/`clear`, `white-space: pre`,
+  `vertical-align` di luar tabel, `z-index`, `opacity`, `transform` CSS,
   pseudo-element, atau animasi/transition.
 - Elemen inline biasa tidak memiliki box dekorasi sendiri (lihat §3 inline).
 - Static position untuk absolute/fixed dengan inset `auto` belum menghitung
   posisi flow asli; nilainya memakai origin containing block.
 - Margin persen yang di-collapse melalui parent dihitung terhadap lebar container
   luar, bukan parent itu sendiri.
-- Penanda daftar (`<ul>`/`<ol>`) belum digambar.
 - Gambar hanya PNG dan JPEG dari `<img src>`: belum ada GIF, WebP, SVG, `srcset`,
   `<picture>`, `background-image`, atau teks `alt`. Profil warna diabaikan.
 - Absolute/fixed di dalam flex/grid tidak memengaruhi track; namun karena
@@ -258,7 +283,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ## 5. Verifikasi
 
 - `crates/aegis-layout/tests/layout.rs`: box model, auto margin centering,
-  margin collapse, `max-width`, ukuran gambar, inline wrapping/overlong split, `<br>` dan `text-align`,
+  margin collapse, `max-width`, tabel, penanda daftar, ukuran gambar, inline wrapping/overlong split, `<br>` dan `text-align`,
   inline-block flow, flex grow/column/wrap/anonymous text, grid px/fr/auto/
   gap/align, positioning relatif/absolute/fixed, overflow dan scroll clamp,
   viewport scroll, text metrics, resource limit, malformed HTML/CSS smoke,
@@ -272,7 +297,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - `crates/aegis-renderer/tests/renderer.rs`: pipeline end-to-end, ekstraksi
   `<style>` dan media query viewport, invalidasi DOM bertahap, scroll
   viewport/container tanpa relayout, scroll offset bertahan setelah relayout,
-  malformed HTML/CSS, garis dekorasi teks, background kanvas, decoding gambar
+  malformed HTML/CSS, garis dekorasi teks, latar dan border tabel, background kanvas, decoding gambar
   beserta batasnya, dan golden layout/pixel hash dengan fixture
   `tests/corpus/golden.{html,css}`.
 - `fuzz/fuzz_targets/image_decode.rs`: byte sembarang → decoder PNG/JPEG dengan
