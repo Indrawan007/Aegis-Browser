@@ -41,10 +41,10 @@ jobs:
           http.server.HTTPServer(("127.0.0.1",8099),S).serve_forever()
           PY
           cat > page.html <<'H'
-          <!doctype html><body style="margin:12px;font:16px Arial"><h1>Halo, Dunia! Àéîõü ß ñ</h1><p>Teks <b>tebal</b>, <i>miring</i>, dan <code>monospace()</code> dalam satu paragraf yang cukup panjang supaya baris terpotong.</p><p style="font-family:Georgia">Serif: Ελληνικά, Русский, Tiếng Việt “kutipan” — €10 → ✓</p><p style="font-size:11px;line-height:2;color:#555">Kecil 11px dengan line-height 2. 中文 عربي</p></body>
+          <!doctype html><body style="margin:12px;font:15px Arial"><h1>Halo, Dunia! Àéîõü ß ñ</h1><p>Teks <b>tebal</b>, <i>miring</i>, dan <code>monospace()</code> dalam satu paragraf yang cukup panjang supaya baris terpotong.</p><p style="font-family:Georgia">Serif: Ελληνικά, Русский, Tiếng Việt “kutipan” — €10 → ✓</p><p style="font-size:11px;line-height:2;color:#555">Kecil 11px dengan line-height 2. 中文 عربي</p></body>
           H
           python3 page.py & sleep 1
-          cargo run -q -p aegis-snapshot -- --no-sandbox --width 520 --height 260 http://127.0.0.1:8099/ a.png > o.txt 2>&1 || true
+          cargo run -q -p aegis-snapshot -- --no-sandbox --width 470 --height 235 http://127.0.0.1:8099/ a.png > o.txt 2>&1 || true
           ls -l a.png >> o.txt || true; python3 .github/emit.py shot1log o.txt; base64 -w0 a.png > b.txt; python3 .github/emit.py shot1png b.txt
       - name: shot2
         if: always()

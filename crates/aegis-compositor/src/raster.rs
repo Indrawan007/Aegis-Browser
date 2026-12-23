@@ -345,7 +345,14 @@ fn paint_text(
                 subpixel: ((pen_x - column) * SUBPIXEL_STEPS) as u8,
             };
             if let Some(mask) = glyphs.get(key) {
-                draw_mask(image, clip, mask, column as i32, baseline as i32, text.color);
+                draw_mask(
+                    image,
+                    clip,
+                    mask,
+                    column as i32,
+                    baseline as i32,
+                    text.color,
+                );
             }
         }
         pen_x += typeface.advance(ch, size_x);

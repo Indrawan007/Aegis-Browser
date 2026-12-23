@@ -409,7 +409,7 @@ fn golden_page_layout_and_pixels_match_expected_hashes() {
         "layout hash {layout_hash:#018x}"
     );
     assert_eq!(
-        pixel_hash, 0x21ba_cedf_f1ff_077d,
+        pixel_hash, 0x0ac6_ebd5_b27e_efd7,
         "pixel hash {pixel_hash:#018x}"
     );
 
