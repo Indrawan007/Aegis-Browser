@@ -244,7 +244,7 @@ aegis/
 | `aegis-style` | Selector matching, cascade, inheritance, computed style | `aegis-core`, `aegis-css`, `aegis-dom` | Layout, renderer, network |
 | `aegis-layout` | Box tree, block/inline/flex/grid, text measurement, scroll | `aegis-core`, `aegis-dom`, `aegis-style` | Renderer, network, storage |
 | `aegis-js` | Boa wrapper, realm, event loop hook, resource limit | `aegis-core`, Boa | DOM, WebAPI, network |
-| `aegis-webapi` | DOM/Web API bindings, event, timer, fetch client, permission client | `aegis-core`, `aegis-dom`, `aegis-js`, `aegis-ipc` | Storage/network implementation |
+| `aegis-webapi` | DOM/Web API bindings, event, timer, fetch client, permission client | `aegis-core`, `aegis-css`, `aegis-dom`, `aegis-html`, `aegis-js`, `aegis-ipc`, `aegis-style` | Storage/network implementation |
 | `aegis-compositor` | Display list, layer/tile, frame encoding, damage | `aegis-core` | DOM, layout, network |
 | `aegis-renderer` | Orkestrasi pipeline dokumen dan frame | Semua crate engine renderer + `aegis-ipc` | Storage, network, privacy implementation |
 | `aegis-network` | HTTP/TLS/DNS/cache, request execution | `aegis-core`, `aegis-ipc`, Hyper, Rustls | DOM, renderer, storage, privacy |
