@@ -1,0 +1,403 @@
+// The kinds of HTML elements and the members that mirror their attributes.
+
+const defineAttribute = (prototype, property, attribute, read, write = String) => {
+  Object.defineProperty(prototype, property, {
+    get() { return read(this.getAttribute(attribute), this); },
+    set(value) {
+      const text = write(value);
+      if (text === null) this.removeAttribute(attribute);
+      else this.setAttribute(attribute, text);
+    },
+    enumerable: true,
+    configurable: true,
+  });
+};
+
+const absoluteUrl = (value) => (
+  value === null ? '' : host.parseUrl(value, pageUrl.href)?.[0] ?? value
+);
+
+const ATTRIBUTE_NAMES = {
+  acceptCharset: 'accept-charset', defaultValue: 'value', defaultChecked: 'checked',
+  htmlFor: 'for', httpEquiv: 'http-equiv',
+};
+
+/** Mirror attributes, given as space-separated names of members. */
+const reflect = (prototype, { text = '', flags = '', urls = '', numbers = '' }) => {
+  const each = (names, read, write) => {
+    for (const name of names.split(' ').filter(Boolean)) {
+      const attribute = ATTRIBUTE_NAMES[name] ?? name.toLowerCase();
+      defineAttribute(prototype, name, attribute, read, write);
+    }
+  };
+  each(text, (value) => value ?? '');
+  each(flags, (value) => value !== null, (value) => (value ? '' : null));
+  each(urls, absoluteUrl);
+  each(numbers, (value) => parseInt(value, 10) || 0);
+};
+
+reflect(HTMLElement.prototype, {
+  text: 'title lang dir accessKey autocapitalize contentEditable enterKeyHint inputMode nonce',
+  flags: 'hidden inert autofocus draggable',
+});
+
+const defineElement = (name, tags, attributes = {}, parent = HTMLElement) => {
+  const ElementClass = { [name]: class extends parent {} }[name];
+  reflect(ElementClass.prototype, attributes);
+  for (const tag of tags.split(' ').filter(Boolean)) interfaces.set(tag, ElementClass);
+  define(name, ElementClass);
+  return ElementClass;
+};
+
+for (const tag of ('abbr acronym address article aside b bdi bdo big center cite code dd dfn dt em'
+  + ' figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript'
+  + ' plaintext rp rt ruby s samp search section small strike strong sub summary sup tt u var wbr'
+).split(' ')) {
+  interfaces.set(tag, HTMLElement);
+}
+
+const HTMLAnchorElement = defineElement('HTMLAnchorElement', 'a', {
+  text: 'target download rel hreflang type name referrerPolicy', urls: 'href',
+});
+const HTMLAreaElement = defineElement('HTMLAreaElement', 'area', {
+  text: 'alt coords shape target download rel', urls: 'href',
+});
+for (const { prototype } of [HTMLAnchorElement, HTMLAreaElement]) {
+  for (const part of URL_PARTS.slice(1)) {
+    Object.defineProperty(prototype, part, {
+      get() { return URL.parse(this.href)?.[part] ?? ''; },
+      set(value) {
+        const url = URL.parse(this.href);
+        if (!url) return;
+        url[part] = value;
+        this.href = url.href;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  prototype.toString = function () { return this.href; };
+  defineAttribute(prototype, 'relList', 'rel', (_, element) => (
+    member(element, 'relList', () => new DOMTokenList(constructing, element, 'rel'))
+  ));
+}
+Object.defineProperty(HTMLAnchorElement.prototype, 'text', {
+  get() { return this.textContent; },
+  set(text) { this.textContent = text; },
+  configurable: true,
+});
+
+defineElement('HTMLBaseElement', 'base', { text: 'target', urls: 'href' });
+defineElement('HTMLBodyElement', 'body', { text: 'bgColor text' });
+defineElement('HTMLBRElement', 'br');
+defineElement('HTMLCanvasElement', 'canvas', { numbers: 'width height' })
+  .prototype.getContext = () => null;
+defineElement('HTMLDataElement', 'data', { text: 'value' });
+defineElement('HTMLDataListElement', 'datalist');
+defineElement('HTMLDetailsElement', 'details', { text: 'name', flags: 'open' });
+const HTMLDialogElement = defineElement('HTMLDialogElement', 'dialog', { flags: 'open' });
+Object.assign(HTMLDialogElement.prototype, {
+  returnValue: '',
+  show() { this.open = true; },
+  showModal() { this.open = true; },
+  close(value) {
+    if (value !== undefined) this.returnValue = String(value);
+    this.open = false;
+  },
+});
+defineElement('HTMLDivElement', 'div', { text: 'align' });
+defineElement('HTMLDListElement', 'dl');
+defineElement('HTMLEmbedElement', 'embed', { text: 'type width height', urls: 'src' });
+defineElement('HTMLFontElement', 'font', { text: 'color face size' });
+defineElement('HTMLFrameSetElement', 'frameset');
+defineElement('HTMLHeadElement', 'head');
+defineElement('HTMLHeadingElement', 'h1 h2 h3 h4 h5 h6', { text: 'align' });
+defineElement('HTMLHRElement', 'hr');
+defineElement('HTMLHtmlElement', 'html');
+const HTMLIFrameElement = defineElement('HTMLIFrameElement', 'iframe frame', {
+  text: 'name allow width height loading srcdoc referrerPolicy', flags: 'allowFullscreen',
+  urls: 'src',
+});
+Object.assign(HTMLIFrameElement.prototype, { contentWindow: null, contentDocument: null });
+defineElement('HTMLLegendElement', 'legend');
+defineElement('HTMLLIElement', 'li', { numbers: 'value' });
+defineElement('HTMLMapElement', 'map', { text: 'name' });
+defineElement('HTMLMetaElement', 'meta', { text: 'name content httpEquiv media charset' });
+defineElement('HTMLModElement', 'del ins', { text: 'dateTime', urls: 'cite' });
+defineElement('HTMLObjectElement', 'object', { text: 'type width height name', urls: 'data' });
+defineElement('HTMLOListElement', 'ol', { text: 'type', flags: 'reversed', numbers: 'start' });
+defineElement('HTMLParagraphElement', 'p', { text: 'align' });
+defineElement('HTMLPictureElement', 'picture');
+defineElement('HTMLPreElement', 'pre listing xmp');
+defineElement('HTMLQuoteElement', 'blockquote q', { urls: 'cite' });
+defineElement('HTMLSlotElement', 'slot', { text: 'name' });
+defineElement('HTMLSourceElement', 'source', { text: 'srcset sizes type media', urls: 'src' });
+defineElement('HTMLSpanElement', 'span');
+defineElement('HTMLStyleElement', 'style', { text: 'media type', flags: 'disabled' });
+defineElement('HTMLTimeElement', 'time', { text: 'dateTime' });
+defineElement('HTMLTitleElement', 'title');
+defineElement('HTMLTrackElement', 'track', { text: 'kind label srclang', urls: 'src' });
+defineElement('HTMLUListElement', 'ul', { text: 'type' });
+
+const HTMLLinkElement = defineElement('HTMLLinkElement', 'link', {
+  text: 'rel media type hreflang as sizes integrity crossOrigin referrerPolicy',
+  flags: 'disabled', urls: 'href',
+});
+defineAttribute(HTMLLinkElement.prototype, 'relList', 'rel', (_, element) => (
+  member(element, 'relList', () => new DOMTokenList(constructing, element, 'rel'))
+));
+
+const HTMLImageElement = defineElement('HTMLImageElement', 'img', {
+  text: 'alt srcset sizes loading decoding name useMap crossOrigin referrerPolicy fetchPriority',
+  flags: 'isMap', urls: 'src', numbers: 'width height',
+});
+Object.defineProperties(HTMLImageElement.prototype, Object.getOwnPropertyDescriptors({
+  // Images load after the scripts.
+  get complete() { return !this.hasAttribute('src'); },
+  get currentSrc() { return this.src; },
+  get naturalWidth() { return 0; },
+  get naturalHeight() { return 0; },
+  decode() { return Promise.resolve(); },
+}));
+define('Image', function Image(width, height) {
+  const image = document.createElement('img');
+  if (width !== undefined) image.width = width;
+  if (height !== undefined) image.height = height;
+  return image;
+});
+
+const HTMLScriptElement = defineElement('HTMLScriptElement', 'script', {
+  text: 'type charset integrity crossOrigin referrerPolicy', flags: 'defer async noModule',
+  urls: 'src',
+});
+HTMLScriptElement.supports = (type) => type === 'classic';
+Object.defineProperty(HTMLScriptElement.prototype, 'text', {
+  get() { return this.textContent; },
+  set(text) { this.textContent = text; },
+  configurable: true,
+});
+
+const HTMLTemplateElement = defineElement('HTMLTemplateElement', 'template');
+Object.defineProperty(HTMLTemplateElement.prototype, 'content', {
+  get() { return wrap(host.templateContent(handleOf(this))); },
+  configurable: true,
+});
+
+const HTMLMediaElement = defineElement('HTMLMediaElement', '', {
+  text: 'preload crossOrigin', flags: 'autoplay controls loop defaultMuted', urls: 'src',
+});
+Object.assign(HTMLMediaElement.prototype, {
+  paused: true, ended: false, muted: false, volume: 1, currentTime: 0, duration: NaN,
+  readyState: 0, networkState: 0, playbackRate: 1,
+  canPlayType() { return ''; },
+  load() {},
+  pause() {},
+  play() { return Promise.reject(new DOMException('media is not supported', 'NotSupportedError')); },
+});
+defineElement('HTMLAudioElement', 'audio', {}, HTMLMediaElement);
+defineElement('HTMLVideoElement', 'video', {
+  numbers: 'width height', flags: 'playsInline', urls: 'poster',
+}, HTMLMediaElement);
+
+// Tables.
+
+const defineCollections = (prototype, collections) => {
+  for (const [name, selector] of Object.entries(collections)) {
+    Object.defineProperty(prototype, name, {
+      get() { return wrapAll(host.select(handleOf(this), selector), HTMLCollection); },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+};
+const childrenNamed = (element, ...names) => (
+  Object.setPrototypeOf(
+    element.children.filter((child) => names.includes(child.localName)), HTMLCollection.prototype,
+  )
+);
+
+const HTMLTableElement = defineElement('HTMLTableElement', 'table', {
+  text: 'align bgColor border cellPadding cellSpacing width',
+});
+Object.defineProperties(HTMLTableElement.prototype, Object.getOwnPropertyDescriptors({
+  get caption() { return childrenNamed(this, 'caption')[0] ?? null; },
+  get tHead() { return childrenNamed(this, 'thead')[0] ?? null; },
+  get tFoot() { return childrenNamed(this, 'tfoot')[0] ?? null; },
+  get tBodies() { return childrenNamed(this, 'tbody'); },
+  get rows() {
+    const rows = this.children.flatMap((child) => (
+      child.localName === 'tr' ? [child] : childrenNamed(child, 'tr')
+    ));
+    return Object.setPrototypeOf(rows, HTMLCollection.prototype);
+  },
+}));
+const HTMLTableSectionElement = defineElement('HTMLTableSectionElement', 'thead tbody tfoot');
+Object.defineProperty(HTMLTableSectionElement.prototype, 'rows', {
+  get() { return childrenNamed(this, 'tr'); },
+  configurable: true,
+});
+const HTMLTableRowElement = defineElement('HTMLTableRowElement', 'tr');
+Object.defineProperties(HTMLTableRowElement.prototype, Object.getOwnPropertyDescriptors({
+  get cells() { return childrenNamed(this, 'td', 'th'); },
+  get rowIndex() { return this.closest('table')?.rows.indexOf(this) ?? -1; },
+}));
+const HTMLTableCellElement = defineElement('HTMLTableCellElement', 'td th', {
+  text: 'abbr align headers scope',
+});
+for (const name of ['colSpan', 'rowSpan']) {
+  defineAttribute(HTMLTableCellElement.prototype, name, name.toLowerCase(), (value) => (
+    parseInt(value, 10) || 1
+  ));
+}
+defineElement('HTMLTableColElement', 'col colgroup', { numbers: 'span' });
+defineElement('HTMLTableCaptionElement', 'caption');
+
+// Forms. The state of a control is kept in its attributes, where the style and
+// the layout look for it.
+
+const HTMLFormElement = defineElement('HTMLFormElement', 'form', {
+  text: 'name method target enctype acceptCharset autocomplete rel', flags: 'noValidate',
+  urls: 'action',
+});
+defineCollections(HTMLFormElement.prototype, {
+  elements: 'button, fieldset, input:not([type=image]), object, output, select, textarea',
+});
+Object.defineProperties(HTMLFormElement.prototype, Object.getOwnPropertyDescriptors({
+  get length() { return this.elements.length; },
+  checkValidity() { return true; },
+  reportValidity() { return true; },
+  requestSubmit() { fire(this, 'submit', { bubbles: true, cancelable: true }); },
+  submit() {},
+  reset() { fire(this, 'reset', { bubbles: true, cancelable: true }); },
+}));
+
+const defineControl = (name, tags, attributes) => {
+  const ControlClass = defineElement(name, tags, attributes);
+  Object.defineProperties(ControlClass.prototype, Object.getOwnPropertyDescriptors({
+    get form() {
+      const id = this.getAttribute('form');
+      return id === null ? this.closest('form') : document.getElementById(id);
+    },
+    get labels() {
+      const labels = this.id ? [...document.querySelectorAll(`label[for="${CSS.escape(this.id)}"]`)]
+        : [];
+      const parent = this.closest('label');
+      return parent && !labels.includes(parent) ? [...labels, parent] : labels;
+    },
+    validationMessage: '',
+    willValidate: false,
+    validity: Object.freeze({ valid: true }),
+    checkValidity() { return true; },
+    reportValidity() { return true; },
+    setCustomValidity() {},
+  }));
+  return ControlClass;
+};
+
+const HTMLButtonElement = defineControl('HTMLButtonElement', 'button', {
+  text: 'name value formMethod formTarget', flags: 'disabled', urls: 'formAction',
+});
+defineAttribute(HTMLButtonElement.prototype, 'type', 'type', (value) => (
+  ['button', 'reset'].includes(value) ? value : 'submit'
+));
+defineControl('HTMLFieldSetElement', 'fieldset', { text: 'name', flags: 'disabled' });
+defineControl('HTMLOutputElement', 'output', { text: 'name' });
+
+const HTMLInputElement = defineControl('HTMLInputElement', 'input', {
+  text: 'accept alt autocomplete defaultValue list max min name pattern placeholder step',
+  flags: 'checked defaultChecked disabled formNoValidate multiple readOnly required',
+  urls: 'src formAction', numbers: 'maxLength minLength size width height',
+});
+defineAttribute(HTMLInputElement.prototype, 'type', 'type', (value) => (
+  value?.toLowerCase() || 'text'
+));
+defineAttribute(HTMLInputElement.prototype, 'value', 'value', (value, input) => (
+  value ?? (['checkbox', 'radio'].includes(input.type) ? 'on' : '')
+));
+defineAttribute(
+  HTMLInputElement.prototype, 'valueAsNumber', 'value', (value) => parseFloat(value),
+);
+
+const HTMLTextAreaElement = defineControl('HTMLTextAreaElement', 'textarea', {
+  text: 'autocomplete name placeholder wrap', flags: 'disabled readOnly required',
+  numbers: 'cols rows maxLength minLength',
+});
+Object.defineProperties(HTMLTextAreaElement.prototype, Object.getOwnPropertyDescriptors({
+  get type() { return 'textarea'; },
+  get value() { return this.textContent; },
+  set value(text) { this.textContent = text ?? ''; },
+  get defaultValue() { return this.textContent; },
+  set defaultValue(text) { this.textContent = text ?? ''; },
+}));
+for (const { prototype } of [HTMLInputElement, HTMLTextAreaElement]) {
+  Object.assign(prototype, {
+    selectionStart: 0, selectionEnd: 0, select() {}, setSelectionRange() {},
+  });
+}
+
+const HTMLOptionElement = defineElement('HTMLOptionElement', 'option', {
+  flags: 'disabled defaultSelected',
+});
+Object.defineProperties(HTMLOptionElement.prototype, Object.getOwnPropertyDescriptors({
+  get value() { return this.getAttribute('value') ?? this.text; },
+  set value(value) { this.setAttribute('value', value); },
+  get label() { return this.getAttribute('label') ?? this.text; },
+  set label(value) { this.setAttribute('label', value); },
+  get text() { return this.textContent.trim().replace(/\s+/g, ' '); },
+  set text(text) { this.textContent = text; },
+  get index() { return this.closest('select')?.options.indexOf(this) ?? 0; },
+  get selected() { return this.closest('select')?.selectedOptions.includes(this) ?? false; },
+  set selected(value) {
+    const select = this.closest('select');
+    if (value && select && !select.multiple) {
+      for (const option of select.options) option.removeAttribute('selected');
+    }
+    this.toggleAttribute('selected', value);
+  },
+}));
+define('Option', function Option(text = '', value = undefined, _ = false, selected = false) {
+  const option = document.createElement('option');
+  option.text = text;
+  if (value !== undefined) option.value = value;
+  if (selected) option.setAttribute('selected', '');
+  return option;
+});
+defineElement('HTMLOptGroupElement', 'optgroup', { text: 'label', flags: 'disabled' });
+
+const HTMLSelectElement = defineControl('HTMLSelectElement', 'select', {
+  text: 'name autocomplete', flags: 'disabled multiple required', numbers: 'size',
+});
+defineCollections(HTMLSelectElement.prototype, { options: 'option' });
+Object.defineProperties(HTMLSelectElement.prototype, Object.getOwnPropertyDescriptors({
+  get type() { return this.multiple ? 'select-multiple' : 'select-one'; },
+  get length() { return this.options.length; },
+  get selectedOptions() {
+    const { options } = this;
+    const selected = options.filter((option) => option.hasAttribute('selected'));
+    if (this.multiple) return selected;
+    const option = selected.at(-1) ?? options.find((option) => !option.disabled);
+    return option ? [option] : [];
+  },
+  get selectedIndex() { return this.options.indexOf(this.selectedOptions[0]); },
+  set selectedIndex(index) {
+    this.options.forEach((option, other) => option.toggleAttribute('selected', other === index));
+  },
+  get value() { return this.selectedOptions[0]?.value ?? ''; },
+  set value(value) {
+    this.selectedIndex = this.options.findIndex((option) => option.value === String(value));
+  },
+  add(option, before = null) {
+    this.insertBefore(option, typeof before === 'number' ? this.options[before] ?? null : before);
+  },
+}));
+
+const HTMLLabelElement = defineElement('HTMLLabelElement', 'label', { text: 'htmlFor' });
+Object.defineProperty(HTMLLabelElement.prototype, 'control', {
+  get() {
+    return this.htmlFor ? document.getElementById(this.htmlFor)
+      : this.querySelector('button, input, meter, output, progress, select, textarea');
+  },
+  configurable: true,
+});
+defineElement('HTMLMeterElement', 'meter', { numbers: 'value min max' });
+defineElement('HTMLProgressElement', 'progress', { numbers: 'value max' });

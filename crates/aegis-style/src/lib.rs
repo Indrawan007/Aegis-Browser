@@ -30,6 +30,14 @@ pub use matching::matches_selector;
 
 use aegis_dom::NodeId;
 
+/// Whether the engine understands a declaration. Custom properties always count.
+#[must_use]
+pub fn supports(property: &str, value: &str) -> bool {
+    let values = aegis_css::parse_component_values(value);
+    property.starts_with("--")
+        || parse::parse_declaration_value(&property.to_ascii_lowercase(), &values).is_some()
+}
+
 /// Errors returned by style computation.
 #[derive(Debug, thiserror::Error)]
 pub enum StyleError {

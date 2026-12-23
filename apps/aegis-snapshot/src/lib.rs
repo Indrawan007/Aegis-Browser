@@ -26,7 +26,7 @@ use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 use aegis_renderer::{LoadedImage, RenderError, Renderer, load_image};
 use aegis_storage::{StorageConfig, StorageError, StorageService};
-use aegis_webapi::{ScriptLoader, WebContext, WebError};
+use aegis_webapi::{ReadyState, ScriptLoader, WebContext, WebError};
 
 /// Maximum number of scripts and stylesheets fetched for one page.
 const MAX_SUBRESOURCES: usize = 64;
@@ -139,6 +139,7 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
     let document = parse_document(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
 
     let mut context = WebContext::new(document)?;
+    context.set_page(&page_url, options.width as f32, options.height as f32);
     run_scripts(&mut context, &page_url, &mut loader)?;
     warnings.extend(context.take_errors());
     let console = context
@@ -363,7 +364,7 @@ fn check_content_type(
     Ok(())
 }
 
-/// Run the page's scripts, `DOMContentLoaded`, and timers due within
+/// Run the page's scripts, the events that follow them, and timers due within
 /// [`SETTLE_MS`] of virtual time.
 fn run_scripts(
     context: &mut WebContext,
@@ -371,10 +372,13 @@ fn run_scripts(
     loader: &mut PageLoader,
 ) -> Result<(), WebError> {
     run_pending_scripts(context, page_url, loader)?;
-    let root = context.document().root();
-    context.dispatch_event(root, "DOMContentLoaded", true, false)?;
-    context.run_jobs();
+    context.set_ready_state(ReadyState::Interactive);
+    run_pending_scripts(context, page_url, loader)?;
+    context.set_ready_state(ReadyState::Complete);
     for _ in 0..SETTLE_MS / SETTLE_STEP_MS {
+        if context.has_new_scripts() {
+            run_pending_scripts(context, page_url, loader)?;
+        }
         context.advance_time(SETTLE_STEP_MS, MAX_TIMER_CALLBACKS_PER_STEP)?;
     }
     run_pending_scripts(context, page_url, loader)
@@ -392,7 +396,6 @@ fn run_pending_scripts(
         {
             break;
         }
-        context.run_jobs();
     }
     Ok(())
 }

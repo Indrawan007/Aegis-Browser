@@ -150,8 +150,10 @@ Ini bukan implementasi WHATWG HTML5 penuh; belum diklaim lulus html5lib.
 - **Script data escaped/double escaped states**: `script` diperlakukan
   sebagai rawtext sederhana; `<!--` dan `</script>` di dalam script tidak
   mengikuti state escaped penuh. `noscript` tidak memiliki perilaku
-  scripting-enabled; `template` tidak diimplementasikan (diabaikan di
-  head/body).
+  scripting-enabled.
+- **Template**: isi `template` diparse (termasuk potongan tabel) dan tetap
+  menjadi anak elemennya di DOM; `aegis-webapi` yang memisahkannya menjadi
+  fragment. `template` di antara `</head>` dan `<body>` masuk ke body.
 - **Select/option/optgroup** disederhanakan; tidak ada mode "in select"
   khusus, `select` ditutup oleh end tag biasa dan nested select tidak
   ditangani seperti spesifikasi.

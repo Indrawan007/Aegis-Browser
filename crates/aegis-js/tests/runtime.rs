@@ -1,10 +1,7 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use aegis_js::{
-    FunctionId, HostMethod, HostObjectRef, HostObjectType, HostProperty, HostValue, JsError,
-    JsLimits, JsRuntime,
-};
+use aegis_js::{FunctionId, HostFn, HostValue, JsError, JsLimits, JsRuntime};
 
 fn number(value: &HostValue) -> Result<f64, JsError> {
     value
@@ -117,7 +114,7 @@ fn host_functions_bridge_values_and_errors() {
         .register_function(
             "add",
             2,
-            Rc::new(|_call, args| {
+            Rc::new(|args| {
                 let left = args.first().map(number).transpose()?.unwrap_or(0.0);
                 let right = args.get(1).map(number).transpose()?.unwrap_or(0.0);
                 Ok(HostValue::Number(left + right))
@@ -125,11 +122,7 @@ fn host_functions_bridge_values_and_errors() {
         )
         .expect("register add");
     runtime
-        .register_function(
-            "fail",
-            0,
-            Rc::new(|_call, _| Err(JsError::host("host failure"))),
-        )
+        .register_function("fail", 0, Rc::new(|_| Err(JsError::host("host failure"))))
         .expect("register fail");
 
     assert_eq!(
@@ -152,7 +145,7 @@ fn retains_and_calls_javascript_callback_handles() {
         .register_function(
             "saveCallback",
             1,
-            Rc::new(move |_call, args| {
+            Rc::new(move |args| {
                 let id = args
                     .first()
                     .and_then(HostValue::as_function)
@@ -177,107 +170,46 @@ fn retains_and_calls_javascript_callback_handles() {
 }
 
 #[test]
-fn host_objects_have_stable_identity_and_live_properties() {
+fn prelude_gets_functions_that_scripts_cannot_reach() {
     let mut runtime = JsRuntime::new().expect("runtime");
-    let count = Rc::new(Cell::new(1));
-    let get_count = Rc::clone(&count);
-    let set_count = Rc::clone(&count);
-    let method_count = Rc::clone(&count);
-
-    let spec = HostObjectType::new("Counter")
-        .property(
-            "count",
-            HostProperty::accessor(
-                Rc::new(move |_| Ok(HostValue::Number(f64::from(get_count.get())))),
-                Rc::new(move |_, value| {
-                    let number = value
-                        .as_number()
-                        .ok_or_else(|| JsError::host("expected number"))?;
-                    set_count.set(number as i32);
-                    Ok(())
-                }),
-            ),
-        )
-        .method(HostMethod::new(
-            "increment",
-            0,
-            Rc::new(move |_, _call, _| {
-                let next = method_count.get() + 1;
-                method_count.set(next);
-                Ok(HostValue::Number(f64::from(next)))
-            }),
-        ));
-    runtime.register_host_type(spec).expect("register type");
+    let join: HostFn = Rc::new(|args| {
+        let texts: Vec<HostValue> = args.iter().rev().cloned().collect();
+        Ok(HostValue::List(texts))
+    });
     runtime
-        .register_global_object("counter", HostObjectRef::new("Counter", "main"))
-        .expect("register global object");
-
-    assert_eq!(
-        runtime.eval("counter.count").expect("getter").value,
-        HostValue::Number(1.0)
-    );
-    runtime.eval("counter.count = 10").expect("setter");
-    assert_eq!(count.get(), 10);
-    assert_eq!(
-        runtime.eval("counter.increment()").expect("method").value,
-        HostValue::Number(11.0)
-    );
+        .run_prelude(
+            "(function (host) { globalThis.reversed = (...all) => host.reverse(...all).join(); })",
+            [("reverse", join)],
+        )
+        .expect("prelude");
     assert_eq!(
         runtime
-            .eval("counter === counter && counter.count")
-            .expect("identity")
+            .eval("reversed(1, null, 'x') + typeof host")
+            .expect("call")
             .value,
-        HostValue::Number(11.0)
-    );
-
-    runtime.eval("globalThis.saved = counter;").expect("save");
-    count.set(5);
-    assert_eq!(
-        runtime.eval("saved.count").expect("saved getter").value,
-        HostValue::Number(5.0)
+        HostValue::String("x,,1undefined".into())
     );
     assert!(matches!(
-        runtime.eval("counter.missing()"),
+        runtime.run_prelude("1", []),
         Err(JsError::Runtime { .. })
     ));
 }
 
 #[test]
-fn rejects_duplicate_host_types_and_unknown_objects() {
+fn collects_errors_of_promises_without_a_handler() {
     let mut runtime = JsRuntime::new().expect("runtime");
     runtime
-        .register_host_type(HostObjectType::new("Thing"))
-        .expect("first registration");
-    assert!(matches!(
-        runtime.register_host_type(HostObjectType::new("Thing")),
-        Err(JsError::InvalidHostBinding { .. })
-    ));
-    assert!(matches!(
-        runtime.register_global_object("ghost", HostObjectRef::new("Missing", "x")),
-        Err(JsError::InvalidHostBinding { .. })
-    ));
-}
-
-#[test]
-fn global_values_and_window_alias_work() {
-    let mut runtime = JsRuntime::new().expect("runtime");
-    runtime
-        .register_global_value("answer", &HostValue::Number(42.0))
-        .expect("global value");
-    runtime
-        .register_global_alias("window")
-        .expect("global alias");
-    assert_eq!(
-        runtime.eval("window.answer").expect("alias").value,
-        HostValue::Number(42.0)
-    );
-    assert_eq!(
-        runtime
-            .eval("window === globalThis")
-            .expect("identity")
-            .value,
-        HostValue::Bool(true)
-    );
+        .eval(
+            "Promise.reject(new Error('lost'));\n\
+             Promise.reject(new Error('found')).catch(() => {});\n\
+             (async () => { await null; missing(); })(); 1",
+        )
+        .expect("script");
+    let errors = runtime.take_uncaught_errors();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|error| error.contains("lost")));
+    assert!(errors.iter().any(|error| error.contains("missing")));
+    assert!(runtime.take_uncaught_errors().is_empty());
 }
 
 #[test]

@@ -2,7 +2,7 @@ use aegis_dom::NodeId;
 use aegis_html::parse_document;
 use aegis_ipc::ConsoleLevel;
 use aegis_js::{HostValue, JsError, JsLimits};
-use aegis_webapi::{MemoryScriptLoader, ScriptLoader, WebConfig, WebContext, WebError};
+use aegis_webapi::{MemoryScriptLoader, ReadyState, ScriptLoader, WebConfig, WebContext, WebError};
 use url::Url;
 
 fn document(html: &str) -> aegis_dom::Document {
@@ -142,12 +142,10 @@ fn event_listeners_capture_bubble_once_and_cancellation_work() {
         HostValue::String("outer-capture:1,inner:true:2,inner-once,outer-bubble:true:3".into())
     );
 
-    // The object-form `{ once: true }` option is not inspected by the minimal
-    // bindings, so the second listener remains. Verify regular re-dispatch.
     ctx.dispatch_event(inner, "click", true, true)
         .expect("second dispatch");
     let second = ctx.eval("log.length").expect("length");
-    assert_eq!(second.value, HostValue::Number(8.0));
+    assert_eq!(second.value, HostValue::Number(7.0));
 }
 
 #[test]
@@ -167,7 +165,7 @@ fn stop_propagation_and_js_dispatch_event_work() {
             event.stopPropagation();
         }, false);
         inner.addEventListener('custom', () => log.push('inner2'), false);
-        const event = document.createEvent('custom', true, true);
+        const event = new CustomEvent('custom', { bubbles: true, cancelable: true });
         const result = inner.dispatchEvent(event);
         log.push('result:' + result);
         "#,
@@ -514,4 +512,238 @@ fn svg_markup_keeps_its_rules_inside_a_drawing() {
         .expect("script");
     assert_eq!(result.value, HostValue::String("3|1|2|2".into()));
     ctx.document().check_invariants().expect("DOM invariants");
+}
+
+/// Run `script` on a page with `html` and return what it evaluates to.
+fn run(html: &str, script: &str) -> String {
+    let mut ctx = WebContext::new(document(html)).expect("context");
+    let url = Url::parse("https://example.test/a/page.html?q=1#top").expect("url");
+    ctx.set_page(&url, 800.0, 600.0);
+    let result = ctx.eval(script).expect("script");
+    assert_eq!(ctx.take_errors(), Vec::<String>::new());
+    ctx.document().check_invariants().expect("DOM invariants");
+    result.text
+}
+
+#[test]
+fn elements_have_classes_and_mirror_attributes() {
+    let facts = run(
+        "<!doctype html><body><a id=a href='../x?y#z'>go</a><input id=i type=checkbox></body>",
+        r#"
+        const a = document.getElementById('a');
+        const input = document.querySelector('input');
+        input.checked = true;
+        a.hidden = true;
+        a.dataset.someName = 5;
+        [a instanceof HTMLAnchorElement, a instanceof HTMLElement, a instanceof Node, a.href,
+         a.hash, a.pathname, input.matches(':checked'), a.outerHTML, input.value, a.title === '',
+         Object.keys(a.dataset), Object.prototype.toString.call(document.body.children).length > 0,
+        ].join('|')
+        "#,
+    );
+    assert_eq!(
+        facts,
+        "true|true|true|https://example.test/x?y#z|#z|/x|true|\
+         <a id=\"a\" href=\"../x?y#z\" hidden=\"\" data-some-name=\"5\">go</a>|on|true|someName|true"
+    );
+}
+
+#[test]
+fn class_lists_and_styles_change_attributes() {
+    let facts = run(
+        "<!doctype html><html class='js light'><body><p id=p style='color: red'></p></body></html>",
+        r#"
+        const { classList } = document.documentElement;
+        classList.remove('light');
+        classList.add('dark', 'x');
+        const toggled = classList.toggle('x');
+        const { style } = document.getElementById('p');
+        style.marginTop = '2px';
+        style.setProperty('--size', '3px', 'important');
+        style.display = 'none';
+        style.display = '';
+        [document.documentElement.className, toggled, classList.contains('dark'), classList.length,
+         style.cssText, style.color, style.getPropertyValue('--size'), style.nothing,
+         getComputedStyle(document.getElementById('p')).color].join('|')
+        "#,
+    );
+    assert_eq!(
+        facts,
+        "js dark|false|true|2|color: red; margin-top: 2px; --size: 3px !important;|red|3px||red"
+    );
+}
+
+#[test]
+fn custom_elements_run_their_callbacks() {
+    let facts = run(
+        "<!doctype html><body><my-box size=1><b>x</b></my-box></body>",
+        r#"
+        const log = [];
+        customElements.define('my-box', class extends HTMLElement {
+            static observedAttributes = ['size'];
+            constructor() { super(); this.ready = true; }
+            connectedCallback() { log.push('in ' + this.ready + this.children.length); }
+            disconnectedCallback() { log.push('out'); }
+            attributeChangedCallback(name, old, value) { log.push(name + old + value); }
+        });
+        const box = document.querySelector('my-box');
+        box.setAttribute('size', 2);
+        box.remove();
+        document.body.innerHTML = '<div><my-box></my-box></div>';
+        const Box = customElements.get('my-box');
+        const made = new Box();
+        document.body.append(made);
+        log.push(made.localName, made instanceof Box, document.querySelectorAll('my-box').length);
+        log.join('|')
+        "#,
+    );
+    assert_eq!(
+        facts,
+        "sizenull1|in true1|size12|out|in true0|in true0|my-box|true|2"
+    );
+}
+
+#[test]
+fn fragments_templates_and_parsed_pages_are_separate_trees() {
+    let facts = run(
+        "<!doctype html><body><template id=t><p>1</p><p>2</p></template><ul></ul></body>",
+        r#"
+        const { content } = document.getElementById('t');
+        const list = document.querySelector('ul');
+        list.append(content.cloneNode(true));
+        const fragment = document.createDocumentFragment();
+        fragment.append('a', document.createElement('i'));
+        const page = new DOMParser().parseFromString('<title>T</title><p class=x>y', 'text/html');
+        const facts = [list.innerHTML, content.childNodes.length, fragment.childNodes.length,
+            fragment.nodeType, fragment.firstChild.isConnected, page.title,
+            page.querySelector('.x').textContent, page.nodeType, page.body.parentNode.parentNode === page];
+        list.replaceChildren(fragment);
+        const rows = document.createElement('template');
+        rows.innerHTML = '<tr><td>1</td></tr>';
+        facts.concat(list.innerHTML, fragment.childNodes.length, document.querySelectorAll('p').length,
+            rows.content.firstChild.localName, rows.cloneNode(true).outerHTML).join('|')
+        "#,
+    );
+    assert_eq!(
+        facts,
+        "<p>1</p><p>2</p>|2|2|11|false|T|y|9|true|a<i></i>|0|0|tr|\
+         <template><tr><td>1</td></tr></template>"
+    );
+}
+
+#[test]
+fn window_knows_its_address_and_viewport() {
+    let facts = run(
+        "<!doctype html><body></body>",
+        r#"
+        localStorage.setItem('theme', 'dark');
+        localStorage.size = 3;
+        history.replaceState(null, '', '#new');
+        const url = new URL('b/../c?x=1&y=a%20b', location.href);
+        url.searchParams.set('x', '2 3');
+        [location.hash, location.origin, document.URL, innerWidth, matchMedia('(min-width: 700px)').matches,
+         matchMedia('(max-width: 700px)').matches, localStorage.theme, Object.keys(localStorage),
+         localStorage.getItem('none'), url.href, url.searchParams.get('y'),
+         URL.canParse('nope'), atob(btoa('hey')), new TextEncoder().encode('\u00e9').join(),
+         window instanceof Window, typeof addEventListener,
+         'a-b'.replace(/(\w)-(\w)/, () => RegExp.$2 + RegExp.$1 + RegExp.$3),
+         (/(c)/.exec('c').pop(), RegExp.$1), new DOMException('', 'InvalidCharacterError').code].join('|')
+        "#,
+    );
+    assert_eq!(
+        facts,
+        "#new|https://example.test|https://example.test/a/page.html?q=1#new|800|true|false|dark|\
+         theme,size||https://example.test/a/c?x=2+3&y=a+b|a b|false|hey|195,169|true|function|ba|c|5"
+    );
+}
+
+#[test]
+fn page_events_reach_every_kind_of_listener() {
+    let mut ctx = WebContext::new(document(
+        "<!doctype html><body onload='log.push(event.type)'><p id=p onclick='log.push(this.id)'></p></body>",
+    ))
+    .expect("context");
+    ctx.eval(
+        r#"
+        var log = [document.readyState];
+        document.addEventListener('DOMContentLoaded', () => log.push(document.readyState));
+        addEventListener('load', { handleEvent(event) { log.push(event.target === window); } });
+        window.addEventListener('click', (event) => {
+            log.push(event.composedPath().length, event.currentTarget === window);
+        }, { once: true });
+        const controller = new AbortController();
+        document.addEventListener('click', () => log.push('never'), { signal: controller.signal });
+        controller.abort();
+        "#,
+    )
+    .expect("listeners");
+    ctx.set_ready_state(ReadyState::Interactive);
+    ctx.set_ready_state(ReadyState::Complete);
+    ctx.eval("document.getElementById('p').click(); document.getElementById('p').click();")
+        .expect("click");
+    assert_eq!(
+        ctx.eval("log.join('|')").expect("log").text,
+        "loading|interactive|true|load|p|5|true|p"
+    );
+    assert!(ctx.take_errors().is_empty());
+}
+
+#[test]
+fn mutation_observers_report_changes_together() {
+    let mut ctx =
+        WebContext::new(document("<!doctype html><body><p id=p>x</p></body>")).expect("context");
+    ctx.eval(
+        r#"
+        var log = [];
+        const observer = new MutationObserver((records) => log.push(records.map((record) => (
+            record.type + record.addedNodes.length + record.removedNodes.length + record.oldValue
+        )).join()));
+        observer.observe(document.body, {
+            childList: true, attributes: true, attributeOldValue: true, subtree: true,
+        });
+        const p = document.getElementById('p');
+        p.id = 'q';
+        p.textContent = 'y';
+        "#,
+    )
+    .expect("script");
+    assert_eq!(
+        ctx.eval("log.join('|')").expect("log").text,
+        "attributes00p,childList01null,childList10null"
+    );
+}
+
+#[test]
+fn inserted_and_waiting_scripts_run() {
+    let mut ctx = WebContext::new(document(
+        r#"<!doctype html><head>
+        <script defer src="late.js"></script>
+        <script>
+            var order = ['inline'];
+            const script = document.createElement('script');
+            script.textContent = 'order.push("inserted"); var made = document.currentScript';
+            document.head.append(script);
+            const external = document.createElement('script');
+            external.src = 'external.js';
+            external.onload = () => order.push('loaded');
+            document.head.append(external);
+            order.push(made === script);
+        </script></head>"#,
+    ))
+    .expect("context");
+    let base = Url::parse("https://example.test/").expect("base");
+    let mut loader = MemoryScriptLoader::new()
+        .insert("https://example.test/late.js", "order.push('late')")
+        .insert("https://example.test/external.js", "order.push('external')");
+    ctx.run_document_scripts(Some(&base), &mut loader)
+        .expect("scripts");
+    assert!(ctx.has_new_scripts());
+    ctx.run_document_scripts(Some(&base), &mut loader)
+        .expect("scripts");
+    assert!(!ctx.has_new_scripts());
+    assert_eq!(
+        ctx.eval("order.join('|')").expect("order").text,
+        "inline|inserted|true|late|external|loaded"
+    );
+    assert!(ctx.take_errors().is_empty());
 }

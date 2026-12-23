@@ -1,227 +1,179 @@
 use std::collections::{HashMap, HashSet};
 
-use aegis_dom::{Document, NodeId};
+use aegis_css::MediaContext;
+use aegis_dom::{Document, DomError, NodeId};
 use aegis_ipc::ConsoleMessage;
-use aegis_js::{FunctionId, HostObjectRef, HostValue, JsError};
+use aegis_js::{FunctionId, JsError};
 
-pub(crate) const DOCUMENT_KEY: &str = "document";
+const MAX_ERRORS: usize = 4_096;
 
 /// Per-document state owned by the scripting layer.
 ///
-/// The state is shared with host callbacks through `Rc<RefCell<..>>`. Host
-/// callbacks only borrow it for short bookkeeping operations and never hold a
-/// borrow across a nested JavaScript call, because scripts may re-enter any
-/// host function.
+/// Host functions borrow it while they run. They never call JavaScript.
 pub(crate) struct WebState {
     pub(crate) document: Document,
-    pub(crate) nodes: HashMap<String, NodeId>,
-    pub(crate) listeners: Vec<ListenerEntry>,
-    pub(crate) next_listener_id: u64,
-    pub(crate) events: HashMap<u64, EventState>,
-    pub(crate) next_event_id: u64,
+    /// Scripts know nodes by their position in this list. The document itself
+    /// is the first one.
+    nodes: Vec<NodeId>,
+    handles: HashMap<NodeId, u32>,
+    /// Elements that stand for the root of a tree outside of the document.
+    pub(crate) roots: HashMap<NodeId, RootKind>,
+    /// `<template>` elements with the fragments that hold their content. The
+    /// elements themselves have no children, so that scripts and selectors do
+    /// not find what is inside.
+    templates: HashMap<NodeId, NodeId>,
+    /// Prelude functions that the host calls, in the order of [`Hook`].
+    pub(crate) hooks: Vec<FunctionId>,
     pub(crate) timers: Vec<TimerEntry>,
-    pub(crate) next_timer_id: u64,
+    pub(crate) next_timer_id: u32,
+    pub(crate) max_timers: usize,
     pub(crate) now_ms: u64,
+    pub(crate) media: MediaContext,
     pub(crate) console: Vec<ConsoleMessage>,
     pub(crate) errors: Vec<String>,
     pub(crate) executed_scripts: HashSet<NodeId>,
-    pub(crate) max_timers: usize,
+    /// A script that must be fetched was inserted since the last look.
+    pub(crate) has_new_scripts: bool,
 }
 
-impl WebState {
-    pub(crate) fn new(document: Document, max_timers: usize) -> Self {
-        Self {
-            document,
-            nodes: HashMap::new(),
-            listeners: Vec::new(),
-            next_listener_id: 1,
-            events: HashMap::new(),
-            next_event_id: 1,
-            timers: Vec::new(),
-            next_timer_id: 1,
-            now_ms: 0,
-            console: Vec::new(),
-            errors: Vec::new(),
-            executed_scripts: HashSet::new(),
-            max_timers,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RootKind {
+    Document,
+    Fragment,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ListenerEntry {
-    pub(crate) id: u64,
-    pub(crate) target: NodeId,
-    pub(crate) event_type: String,
-    pub(crate) capture: bool,
-    pub(crate) once: bool,
-    pub(crate) callback: FunctionId,
+/// Functions that the prelude passes to `host.setHooks`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Hook {
+    DispatchEvent,
+    RunTimer,
+    SetUrl,
+    SetCurrentScript,
+    SetReadyState,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct EventState {
-    pub(crate) event_type: String,
-    pub(crate) bubbles: bool,
-    pub(crate) cancelable: bool,
-    pub(crate) target: Option<NodeId>,
-    pub(crate) current_target: Option<NodeId>,
-    /// 0 = NONE, 1 = CAPTURING, 2 = AT_TARGET, 3 = BUBBLING.
-    pub(crate) phase: u8,
-    pub(crate) default_prevented: bool,
-    pub(crate) propagation_stopped: bool,
-    pub(crate) immediate_stopped: bool,
-}
-
-impl EventState {
-    pub(crate) fn new(event_type: String, bubbles: bool, cancelable: bool) -> Self {
-        Self {
-            event_type,
-            bubbles,
-            cancelable,
-            target: None,
-            current_target: None,
-            phase: 0,
-            default_prevented: false,
-            propagation_stopped: false,
-            immediate_stopped: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TimerEntry {
-    pub(crate) id: u64,
-    pub(crate) callback: FunctionId,
-    pub(crate) args: Vec<HostValue>,
+    pub(crate) id: u32,
     pub(crate) due_ms: u64,
     pub(crate) interval_ms: Option<u64>,
 }
 
-pub(crate) fn document_value() -> HostValue {
-    HostValue::Object(HostObjectRef::new("Document", DOCUMENT_KEY))
-}
-
-pub(crate) fn create_event(
-    state: &mut WebState,
-    event_type: String,
-    bubbles: bool,
-    cancelable: bool,
-) -> (u64, HostValue) {
-    let id = state.next_event_id;
-    state.next_event_id = state.next_event_id.saturating_add(1).max(1);
-    state
-        .events
-        .insert(id, EventState::new(event_type, bubbles, cancelable));
-    (id, event_value(id))
-}
-
-pub(crate) fn event_value(event_id: u64) -> HostValue {
-    HostValue::Object(HostObjectRef::new("Event", format!("e{event_id}")))
-}
-
-pub(crate) fn node_key(node: NodeId) -> String {
-    format!("{}:{}", node.index(), node.generation())
-}
-
-/// Expose a DOM node to JavaScript, assigning it a stable host-object key.
-pub(crate) fn expose_node(state: &mut WebState, node: NodeId) -> HostValue {
-    if node == state.document.root() {
-        return document_value();
+impl WebState {
+    pub(crate) fn new(document: Document, max_timers: usize) -> Self {
+        let root = document.root();
+        Self {
+            document,
+            nodes: vec![root],
+            handles: HashMap::from([(root, 0)]),
+            roots: HashMap::new(),
+            templates: HashMap::new(),
+            hooks: Vec::new(),
+            timers: Vec::new(),
+            next_timer_id: 1,
+            max_timers,
+            now_ms: 0,
+            media: MediaContext::default(),
+            console: Vec::new(),
+            errors: Vec::new(),
+            executed_scripts: HashSet::new(),
+            has_new_scripts: false,
+        }
     }
-    let key = node_key(node);
-    state.nodes.insert(key.clone(), node);
-    HostValue::Object(HostObjectRef::new("Node", key))
-}
 
-/// Resolve a host object reference that points at a node or the document.
-pub(crate) fn resolve_node_ref(
-    state: &WebState,
-    reference: &HostObjectRef,
-) -> Result<NodeId, JsError> {
-    match reference.type_name.as_str() {
-        "Document" if reference.key == DOCUMENT_KEY => Ok(state.document.root()),
-        "Node" => state
-            .nodes
-            .get(&reference.key)
-            .copied()
-            .ok_or_else(|| JsError::host("unknown DOM node")),
-        _ => Err(JsError::host("value is not a DOM node")),
+    pub(crate) fn handle(&mut self, node: NodeId) -> u32 {
+        *self.handles.entry(node).or_insert_with(|| {
+            self.nodes.push(node);
+            u32::try_from(self.nodes.len() - 1).expect("the DOM has at most u32::MAX nodes")
+        })
     }
-}
 
-pub(crate) fn resolve_event_ref(
-    state: &WebState,
-    reference: &HostObjectRef,
-) -> Result<u64, JsError> {
-    if reference.type_name != "Event" {
-        return Err(JsError::host("value is not an Event"));
+    pub(crate) fn node(&self, handle: f64) -> Option<NodeId> {
+        self.nodes.get(handle as usize).copied()
     }
-    let id = reference
-        .key
-        .strip_prefix('e')
-        .and_then(|value| value.parse::<u64>().ok())
-        .ok_or_else(|| JsError::host("invalid Event handle"))?;
-    if state.events.contains_key(&id) {
-        Ok(id)
-    } else {
-        Err(JsError::host("unknown Event"))
-    }
-}
 
-/// Convert a host value to a string using JavaScript-like coercion for the
-/// primitives supported by the host bridge.
-pub(crate) fn stringify(value: &HostValue) -> String {
-    match value {
-        HostValue::Undefined => "undefined".into(),
-        HostValue::Null => "null".into(),
-        HostValue::Bool(value) => value.to_string(),
-        HostValue::Number(value) => format_number(*value),
-        HostValue::String(value) => value.clone(),
-        HostValue::Function(_) => "function () { [native code] }".into(),
-        HostValue::Object(reference) => format!("[object {}]", reference.type_name),
-        HostValue::List(values) => values.iter().map(stringify).collect::<Vec<_>>().join(","),
+    /// Create the root of a tree outside of the document.
+    pub(crate) fn create_root(&mut self, kind: RootKind) -> Result<NodeId, JsError> {
+        let root = self
+            .document
+            .create_element("aegis-root")
+            .map_err(|error| JsError::host(error.to_string()))?;
+        self.roots.insert(root, kind);
+        Ok(root)
     }
-}
 
-fn format_number(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".into();
+    /// The node that holds what is written inside of `node`.
+    pub(crate) fn container(&self, node: NodeId) -> NodeId {
+        self.templates.get(&node).copied().unwrap_or(node)
     }
-    if value.is_infinite() {
-        return if value.is_sign_positive() {
-            "Infinity".into()
-        } else {
-            "-Infinity".into()
-        };
-    }
-    if value.fract() == 0.0 && value.abs() < 1e21 {
-        return format!("{value:.0}");
-    }
-    value.to_string()
-}
 
-pub(crate) fn arg_string(args: &[HostValue], index: usize, what: &str) -> Result<String, JsError> {
-    match args.get(index) {
-        Some(HostValue::String(value)) => Ok(value.clone()),
-        Some(value) => Err(JsError::host(format!(
-            "{what} must be a string, got {value:?}"
-        ))),
-        None => Err(JsError::host(format!("missing {what} argument"))),
+    /// Like [`Self::container`], but gives a new `<template>` its fragment.
+    pub(crate) fn container_mut(&mut self, node: NodeId) -> Result<NodeId, JsError> {
+        if self.document.tag_name(node) != Ok("template") {
+            return Ok(node);
+        }
+        if let Some(&content) = self.templates.get(&node) {
+            return Ok(content);
+        }
+        let content = self.create_root(RootKind::Fragment)?;
+        self.templates.insert(node, content);
+        Ok(content)
+    }
+
+    /// Take the content of all templates out of the parsed document.
+    pub(crate) fn separate_templates(&mut self) -> Result<(), JsError> {
+        let error = |error: DomError| JsError::host(error.to_string());
+        let nodes = self.document.descendants(self.document.root());
+        let templates: Vec<NodeId> = nodes
+            .map_err(error)?
+            .filter(|&node| self.document.tag_name(node) == Ok("template"))
+            .collect();
+        for template in templates {
+            let content = self.container_mut(template)?;
+            let template = self.document.node(template).map_err(error)?;
+            let children = template.children().to_vec();
+            for child in children {
+                self.document.append_child(content, child).map_err(error)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_error(&mut self, message: String) {
+        if self.errors.len() < MAX_ERRORS {
+            self.errors.push(message);
+        }
+    }
+
+    /// Whether a node belongs to the page, not to a tree outside of it.
+    pub(crate) fn is_connected(&self, node: NodeId) -> bool {
+        let last =
+            std::iter::successors(Some(node), |&node| self.document.node(node).ok()?.parent())
+                .last();
+        last == Some(self.document.root())
+    }
+
+    /// Whether a node is a script that could run now or once it is fetched.
+    pub(crate) fn is_runnable_script(&self, node: NodeId) -> bool {
+        self.document.tag_name(node) == Ok("script")
+            && !self.executed_scripts.contains(&node)
+            && is_classic_script_type(self.document.attribute(node, "type").ok().flatten())
     }
 }
 
-pub(crate) fn arg_bool(args: &[HostValue], index: usize) -> bool {
-    matches!(args.get(index), Some(HostValue::Bool(true)))
-}
-
-pub(crate) fn arg_function(
-    args: &[HostValue],
-    index: usize,
-    what: &str,
-) -> Result<FunctionId, JsError> {
-    match args.get(index) {
-        Some(HostValue::Function(id)) => Ok(*id),
-        Some(_) => Err(JsError::host(format!("{what} must be a function"))),
-        None => Err(JsError::host(format!("missing {what} argument"))),
-    }
+fn is_classic_script_type(value: Option<&str>) -> bool {
+    let mime = value
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "" | "text/javascript"
+            | "application/javascript"
+            | "application/ecmascript"
+            | "text/ecmascript"
+            | "text/jscript"
+            | "application/x-javascript"
+    )
 }
