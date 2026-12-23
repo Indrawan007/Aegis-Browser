@@ -11,37 +11,18 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: collect
+      - name: clippy
+        if: always()
         run: |
-          export CARGO_TERM_COLOR=never
-          emit() { python3 - "$1" "$2" <<'PY'
-          import sys
-          t=open(sys.argv[2],errors="replace").read()
-          for n,i in enumerate(range(0,min(len(t),90000),30000)):
-              c=t[i:i+30000].replace("%","%25").replace("\r","%0D").replace("\n","%0A")
-              print(f"::notice title={sys.argv[1]}-{n}::{c}")
-          PY
-          }
-          rustc --version > v.txt; emit rustc v.txt
-          cargo fmt --all -- --check > fmt.txt 2>&1 || true; emit fmt fmt.txt
-          cargo clippy --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading) ' > clippy.txt || true; emit clippy clippy.txt
+          cargo fmt --all -- --check > o.txt 2>&1 || true
+          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading) ' >> o.txt || true
+          python3 .github/emit.py clippy o.txt
       - name: test
         run: |
-          cargo test --workspace --no-fail-fast > test.txt 2>&1 || true
-          python3 - <<'PY'
-          import re
-          t=open("test.txt",errors="replace").read()
-          k="\n".join(l for l in t.splitlines() if re.search(r"^error|FAILED|panicked|test result|left:|right:|-->|assertion",l))[:30000]
-          print("::notice title=test::"+k.replace("%","%25").replace("\n","%0A"))
-          PY
+          cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
+          grep -E '^error|FAILED|panicked|test result|left:|right:|^  *-->|assertion' o.txt > k.txt; python3 .github/emit.py test k.txt
       - name: deny
         run: |
           curl -sL https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | grep -oE 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1 | xargs curl -sL | tar xz --strip-components=1
-          ./cargo-deny --color never check > deny.txt 2>&1 || true
-          python3 - <<'PY'
-          import re
-          t=open("deny.txt",errors="replace").read()
-          t="\n\n".join(b for b in re.split(r"\n\s*\n",t) if not b.startswith("warning[duplicate]"))
-          for n,i in enumerate(range(0,min(len(t),90000),30000)):
-              print(f"::notice title=deny-{n}::"+t[i:i+30000].replace("%","%25").replace("\n","%0A"))
-          PY
+          ./cargo-deny --color never check --hide-inclusion-graph > o.txt 2>&1 && r=0 || r=$?; echo "exit $r" >> o.txt
+          python3 .github/emit.py deny o.txt 'warning[duplicate]'

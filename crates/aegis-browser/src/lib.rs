@@ -224,7 +224,7 @@ impl BrowserNetwork {
                             "request_blocked",
                             Some(&context.top_level_site),
                             Some(&context.initiator),
-                            &format!("{reason:?} {}", context.target),
+                            &format!("{reason:?} {}", redacted_target(&context.target)),
                         );
                     }
                     return Err(BrowserError::Blocked(reason));
@@ -248,6 +248,12 @@ impl BrowserNetwork {
                 return Ok(response);
             }
             redirects += 1;
+            // Caller-supplied credentials belong to the origin they were
+            // issued for. The per-hop policy cannot catch this for top-level
+            // navigations because each hop becomes its own first party.
+            if redirect.cross_origin {
+                request.headers.retain(|(name, _)| !is_credential_header(name));
+            }
             // For top-level navigation, update top-level site/origin to the redirected destination.
             if request.is_top_level_navigation {
                 if let Some(site) = Site::from_url(&redirect.location) {
@@ -266,6 +272,45 @@ impl BrowserNetwork {
             // Preserve method/body for 301/302/307/308 in our simple model only for GET/HEAD.
             // (Network layer doesn't auto-follow; we do controlled follow-up.)
             continue;
+        }
+    }
+}
+
+fn is_credential_header(name: &str) -> bool {
+    ["authorization", "cookie", "proxy-authorization"]
+        .iter()
+        .any(|credential| name.eq_ignore_ascii_case(credential))
+}
+
+/// Reduce a blocked URL to what may be persisted in the privacy event log.
+///
+/// Userinfo, path, query, and fragment can all carry identifiers or tokens, so
+/// only the origin is kept (or the scheme alone for URLs without a host origin).
+fn redacted_target(url: &Url) -> String {
+    let origin = url.origin();
+    if origin.is_tuple() {
+        origin.ascii_serialization()
+    } else {
+        format!("{}:", url.scheme())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacted_target_keeps_only_origin_or_scheme() {
+        for (input, expected) in [
+            (
+                "https://user:pass@t.example:8443/p?q=1#f",
+                "https://t.example:8443",
+            ),
+            ("http://t.example/p", "http://t.example"),
+            ("file:///home/user/private.txt", "file:"),
+            ("data:text/plain,private", "data:"),
+        ] {
+            assert_eq!(redacted_target(&Url::parse(input).unwrap()), expected);
         }
     }
 }
