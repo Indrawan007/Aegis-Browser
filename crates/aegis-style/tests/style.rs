@@ -755,3 +755,94 @@ fn malformed_css_and_html_fuzz_smoke_is_deterministic_and_panic_free() {
         }
     }
 }
+
+#[test]
+fn user_agent_spacing_and_link_decoration_apply() {
+    let p = computed("<p id=x>text</p>", "", "x");
+    assert_eq!(p.margin_top, MarginValue::Px(16.0));
+    assert_eq!(p.margin_bottom, MarginValue::Px(16.0));
+    let h2 = computed("<h2 id=x>text</h2>", "h2 { font-size: 100px; }", "x");
+    assert_eq!(h2.margin_top, MarginValue::Px(83.0));
+    let list = "<ul id=outer><li><ol id=inner><li>x</li></ol></li></ul>";
+    let outer = computed(list, "", "outer");
+    assert_eq!(outer.margin_top, MarginValue::Px(16.0));
+    assert_eq!(outer.padding_left, PaddingValue::Px(40.0));
+    assert_eq!(
+        computed(list, "", "inner").margin_top,
+        MarginValue::Px(0.0)
+    );
+}
+
+#[test]
+fn text_decoration_applies_to_descendants_but_not_to_atomic_inlines() {
+    let document = parse(
+        "<a id=link href=/><b id=bold>x</b><span id=atomic>x</span></a>\
+         <a id=plain href=/ style='text-decoration: none'>x</a><a id=anchor>x</a>\
+         <s id=struck><u id=both>x</u></s>",
+    );
+    let mut engine = StyleEngine::new();
+    engine.add_author_css("#atomic { display: inline-block; }");
+    let styles = engine.compute_styles(&document).expect("styles");
+    let lines = |id| {
+        let style = styles.get(by_id(&document, id)).expect("style");
+        (style.underline, style.line_through)
+    };
+    let link = Some(by_id(&document, "link"));
+    assert_eq!(lines("link"), (link, None));
+    assert_eq!(lines("bold"), (link, None));
+    for id in ["atomic", "plain", "anchor"] {
+        assert_eq!(lines(id), (None, None), "{id}");
+    }
+    assert_eq!(
+        lines("both"),
+        (
+            Some(by_id(&document, "both")),
+            Some(by_id(&document, "struck"))
+        )
+    );
+}
+
+#[test]
+fn text_decoration_values_parse() {
+    for (value, underline, line_through) in [
+        ("underline", true, false),
+        ("underline dotted rgb(255, 0, 0) 2px", true, false),
+        ("line-through UNDERLINE", true, true),
+        ("none", false, false),
+        ("initial", false, false),
+        // Invalid values leave the user-agent underline.
+        ("underline wibble", true, false),
+        ("12", true, false),
+    ] {
+        let style = computed(
+            "<a id=x href=/>x</a>",
+            &format!("a {{ text-decoration: {value}; }}"),
+            "x",
+        );
+        let line = style.text_decoration_line;
+        assert_eq!(
+            (line.underline, line.line_through),
+            (underline, line_through),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn image_size_attributes_are_weaker_than_author_css() {
+    let html = "<img id=x width=40 height=' 50% '>";
+    let style = computed(html, "", "x");
+    assert_eq!(style.width, Size::Px(40.0));
+    assert_eq!(style.height, Size::Percent(50.0));
+    let style = computed(html, "* { height: auto; max-width: 100%; }", "x");
+    assert_eq!(style.width, Size::Px(40.0));
+    assert_eq!(style.height, Size::Auto);
+    assert_eq!(style.max_width, Size::Percent(100.0));
+
+    for invalid in ["", "wide", "-5", "1.2.3"] {
+        let html = format!("<img id=x width='{invalid}'>");
+        assert_eq!(computed(&html, "", "x").width, Size::Auto, "{invalid}");
+    }
+    let div = computed("<div id=x width=40></div>", "", "x");
+    assert_eq!(div.width, Size::Auto);
+}

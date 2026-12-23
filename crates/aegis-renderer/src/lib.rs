@@ -4,29 +4,35 @@
 //! The renderer owns the staged pipeline from an in-memory DOM to pixels:
 //! style computation (`aegis-style`), layout (`aegis-layout`), display-list
 //! generation and compositing (`aegis-compositor`), and software
-//! rasterization. It performs no network or filesystem access; resources such
-//! as images and external stylesheets are intentionally left to the browser
-//! process and later milestones.
+//! rasterization. It performs no network or filesystem access: the caller
+//! fetches images and external stylesheets, and hands images over through
+//! [`decode_image`] and [`Renderer::set_image`].
 //!
 //! DOM mutations mark dirty bits on the document. [`Renderer::render`]
 //! consumes those bits and only restyles, relayouts, or repaints the stages
 //! that are invalidated. Scroll offsets are preserved across relayout and
 //! scrolling only invalidates paint.
 
+mod decode;
 mod error;
 pub mod paint;
 mod text;
 
+pub use decode::{ImageError, decode_image};
 pub use error::RenderError;
 pub use paint::{build_display_list, build_frame};
 pub use text::FontShaper;
 
-use aegis_compositor::{CompositorFrame, RasterImage, Rgba, SoftwareRasterizer};
-use aegis_core::Point;
+use std::sync::Arc;
+
+use aegis_compositor::{
+    CompositorFrame, ImageBitmap, ImageStore, RasterImage, Rgba, SoftwareRasterizer,
+};
+use aegis_core::{Point, Size};
 use aegis_css::MediaContext;
 use aegis_dom::{DirtyFlags, Document, NodeId, NodeKind};
 use aegis_html::parse_document;
-use aegis_layout::{LayoutEngine, LayoutTree, Viewport};
+use aegis_layout::{ImageSizes, LayoutEngine, LayoutTree, Viewport};
 use aegis_style::{StyleEngine, StyledDocument};
 
 /// Which pipeline stages ran during a call to [`Renderer::render`].
@@ -56,6 +62,8 @@ pub struct Renderer {
     styles: Option<StyledDocument>,
     layout: Option<LayoutTree>,
     frame: Option<CompositorFrame>,
+    images: ImageStore,
+    image_sizes: ImageSizes,
     pending_dirty: DirtyFlags,
 }
 
@@ -70,6 +78,8 @@ impl Renderer {
             styles: None,
             layout: None,
             frame: None,
+            images: ImageStore::new(),
+            image_sizes: ImageSizes::new(),
             pending_dirty: DirtyFlags::CLEAN,
         }
     }
@@ -140,6 +150,8 @@ impl Renderer {
         self.styles = None;
         self.layout = None;
         self.frame = None;
+        self.images.clear();
+        self.image_sizes.clear();
         self.pending_dirty = DirtyFlags::ALL;
     }
 
@@ -152,6 +164,20 @@ impl Renderer {
     /// dirty flags that [`Renderer::render`] consumes on the next frame.
     pub fn document_mut(&mut self) -> Option<&mut Document> {
         self.document.as_mut()
+    }
+
+    /// Show `image` in an `<img>` element of the loaded document. Images are
+    /// dropped when another document is loaded.
+    pub fn set_image(&mut self, node: NodeId, image: Arc<ImageBitmap>) {
+        self.image_sizes.insert(
+            node,
+            Size {
+                width: image.width() as f32,
+                height: image.height() as f32,
+            },
+        );
+        self.images.insert(paint::image_id(node), image);
+        self.pending_dirty = self.pending_dirty.union(DirtyFlags::LAYOUT);
     }
 
     #[must_use]
@@ -210,10 +236,11 @@ impl Renderer {
             let new_layout = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
                 let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
-                LayoutEngine::new(self.viewport).layout_with_shaper(
+                LayoutEngine::new(self.viewport).layout_with_images(
                     document,
                     styles,
                     &FontShaper,
+                    &self.image_sizes,
                 )?
             };
             self.layout = Some(restore_scroll(new_layout, previous_scroll));
@@ -242,7 +269,7 @@ impl Renderer {
     /// rasterizer.
     pub fn rasterize(&self) -> Result<RasterImage, RenderError> {
         let frame = self.frame.as_ref().ok_or(RenderError::NoFrame)?;
-        Ok(SoftwareRasterizer::new().rasterize(frame)?)
+        Ok(SoftwareRasterizer::new().rasterize_with_images(frame, &self.images)?)
     }
 
     /// Scroll a scroll container identified by its DOM element. Returns false

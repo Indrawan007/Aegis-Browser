@@ -1,8 +1,13 @@
-use aegis_compositor::{DisplayItem, Rgba, decode_frame, encode_frame};
+use std::io::Cursor;
+use std::sync::Arc;
+
+use aegis_compositor::{DisplayItem, ImageBitmap, Rgba, decode_frame, encode_frame};
 use aegis_dom::Document;
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, Viewport};
-use aegis_renderer::{RenderError, Renderer, render_html};
+use aegis_renderer::{ImageError, RenderError, Renderer, decode_image, render_html};
+use aegis_text::{FontFamily, Typeface};
+use image::{ImageFormat, RgbImage};
 
 fn renderer(html: &str, css: &str, width: f32, height: f32) -> Renderer {
     let mut renderer = Renderer::new(Viewport::new(width, height));
@@ -460,4 +465,134 @@ fn layout_measures_the_font_that_is_painted() {
     assert_eq!(tall.height, 60.0);
     let baseline = texts[4].origin.y - tall.y;
     assert!((35.0..40.0).contains(&baseline), "{baseline}");
+}
+
+#[test]
+fn decorations_span_the_words_of_one_element() {
+    let renderer = renderer(
+        "<!doctype html><body style='margin:0;font:20px Arial'>\
+         <a href=/><b>one</b> two</a> <a href=/>x</a> <s>y z</s></body>",
+        "b { font-weight: normal; }",
+        400.0,
+        50.0,
+    );
+    let items = renderer.frame().expect("frame").layers[0]
+        .display_list
+        .items();
+    let strokes: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::FillRect { rect, color } => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect();
+    let link = Rgba::new(0, 0, 238, 255);
+    let colors: Vec<_> = strokes.iter().map(|(_, color)| *color).collect();
+    assert_eq!(colors, [link, link, Rgba::BLACK]);
+
+    let typeface = Typeface::new(FontFamily::SansSerif, 400, false);
+    let (first, second, strike) = (strokes[0].0, strokes[1].0, strokes[2].0);
+    assert!((first.width - typeface.text_width("one two", 20.0)).abs() < 0.01);
+    assert!((second.x - typeface.text_width("one two ", 20.0)).abs() < 0.01);
+    let baseline = items
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Text(text) => Some(text.origin.y),
+            _ => None,
+        })
+        .expect("text");
+    assert!(first.y > baseline && first.bottom() < baseline + 6.0);
+    assert!(strike.y > baseline - 10.0 && strike.bottom() < baseline);
+    // Underlines go below the glyphs, strikeouts above them.
+    assert!(matches!(items.first(), Some(DisplayItem::FillRect { .. })));
+    assert!(matches!(items.last(), Some(DisplayItem::FillRect { .. })));
+}
+
+#[test]
+fn body_background_covers_the_canvas() {
+    let html = "<!doctype html><body style='background:#0000ff'><p>x</p></body>";
+    let blue = Rgba::new(0, 0, 255, 255);
+    let image = renderer(html, "", 60.0, 80.0).rasterize().expect("raster");
+    assert_eq!(image.pixel(0, 0), Some(blue));
+    assert_eq!(image.pixel(59, 79), Some(blue));
+
+    // A background on the root element wins; the body paints its own box.
+    let image = renderer(html, "html { background: #ff0000; }", 60.0, 80.0)
+        .rasterize()
+        .expect("raster");
+    assert_eq!(image.pixel(0, 0), Some(Rgba::new(255, 0, 0, 255)));
+    assert_eq!(image.pixel(50, 18), Some(blue));
+}
+
+#[test]
+fn loaded_images_replace_their_placeholder() {
+    let mut renderer = renderer(
+        "<!doctype html><body style='margin:0'><img id=x></body>",
+        "",
+        20.0,
+        20.0,
+    );
+    let node = renderer
+        .document()
+        .and_then(|document| document.get_element_by_id("x"))
+        .expect("image");
+    let placeholder = renderer.rasterize().expect("raster");
+    assert_eq!(placeholder.pixel(5, 5), Some(Rgba::new(224, 224, 224, 255)));
+
+    let green = Rgba::new(0, 255, 0, 255);
+    let bitmap = ImageBitmap::from_rgba8(2, 3, &[0, 255, 0, 255].repeat(6)).expect("bitmap");
+    renderer.set_image(node, Arc::new(bitmap));
+    let update = renderer.render().expect("render");
+    assert!(!update.restyled && update.relaid_out && update.repainted);
+    let image = renderer.rasterize().expect("raster");
+    assert_eq!(image.pixel(1, 2), Some(green));
+    assert_eq!(image.pixel(2, 2), Some(Rgba::WHITE));
+    assert_eq!(image.pixel(1, 3), Some(Rgba::WHITE));
+}
+
+fn encoded(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+    let mut file = Cursor::new(Vec::new());
+    RgbImage::from_pixel(width, height, image::Rgb([255, 0, 0]))
+        .write_to(&mut file, format)
+        .expect("encode");
+    file.into_inner()
+}
+
+#[test]
+fn decodes_png_and_jpeg_within_the_pixel_limit() {
+    for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+        let file = encoded(16, 8, format);
+        let image = decode_image(&file, 128).expect("decode");
+        assert_eq!((image.width(), image.height()), (16, 8));
+        assert!(matches!(
+            decode_image(&file, 127),
+            Err(ImageError::TooLarge { .. })
+        ));
+    }
+
+    let png = encoded(16, 8, ImageFormat::Png);
+    assert!(matches!(
+        decode_image(&png[..png.len() / 2], 128),
+        Err(ImageError::Invalid(_))
+    ));
+    for data in [&b"GIF89a\x01\x00\x01\x00"[..], b"<svg/>", b""] {
+        assert!(matches!(
+            decode_image(data, 128),
+            Err(ImageError::UnsupportedFormat)
+        ));
+    }
+}
+
+#[test]
+fn jpeg_orientation_is_applied() {
+    // An Exif segment whose only entry says "rotate by 90 degrees".
+    let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let mut file = encoded(16, 8, ImageFormat::Jpeg);
+    let mut segment = vec![0xff, 0xe1];
+    segment.extend_from_slice(&(exif.len() as u16 + 2).to_be_bytes());
+    segment.extend_from_slice(exif);
+    file.splice(2..2, segment);
+
+    let image = decode_image(&file, 128).expect("decode");
+    assert_eq!((image.width(), image.height()), (8, 16));
 }

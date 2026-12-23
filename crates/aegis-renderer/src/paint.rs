@@ -7,7 +7,7 @@ use aegis_css::Color;
 use aegis_dom::{Document, NodeId};
 use aegis_layout::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 use aegis_style::{
-    BorderStyle as StyleBorderStyle, ComputedStyle, Overflow, Position, StyledDocument,
+    BorderStyle as StyleBorderStyle, ComputedStyle, Display, Overflow, Position, StyledDocument,
 };
 
 use crate::text::{is_italic, typeface};
@@ -27,6 +27,16 @@ pub fn build_display_list(
 ) -> DisplayList {
     let mut list = DisplayList::new();
     let viewport_scroll = layout.viewport_scroll();
+    let canvas = canvas_background(document, styles);
+    if let Some((_, color)) = canvas {
+        list.fill_rect(layout.viewport.rect(), color);
+    }
+    let painter = Painter {
+        document,
+        styles,
+        layout,
+        canvas_source: canvas.map(|(node, _)| node),
+    };
     for &root_id in layout.roots() {
         let fixed = layout
             .get(root_id)
@@ -40,7 +50,7 @@ pub fn build_display_list(
                 -viewport_scroll.y,
             ));
         }
-        paint_box(&mut list, document, styles, layout, root_id, 0);
+        painter.paint_box(&mut list, root_id, 0);
         if translated {
             list.pop_transform();
         }
@@ -81,139 +91,227 @@ pub fn build_frame(
     Ok(frame)
 }
 
-fn paint_box(
-    list: &mut DisplayList,
-    document: &Document,
-    styles: &StyledDocument,
-    layout: &LayoutTree,
-    id: LayoutBoxId,
-    depth: usize,
-) {
-    if depth > MAX_PAINT_DEPTH {
-        return;
-    }
-    let Some(layout_box) = layout.get(id) else {
-        return;
-    };
-    if layout_box.kind == BoxKind::Text {
-        paint_text(list, styles, layout_box);
-        return;
-    }
-
-    if layout_box.node.is_some() {
-        paint_element_decorations(list, document, styles, layout_box);
-    }
-
-    let node = layout_box.node;
-    let style = node.and_then(|node| styles.get(node));
-    let scroll_offset = node.map_or(Point::default(), |node| layout.scroll_offset(node));
-    let clip = style.is_some_and(clips_overflow);
-    let scrolling = scroll_offset.x != 0.0 || scroll_offset.y != 0.0;
-    if clip {
-        list.push_clip(layout_box.padding_box());
-    }
-    if scrolling {
-        list.push_transform(Transform::translation(-scroll_offset.x, -scroll_offset.y));
-    }
-    for &child in &layout_box.children {
-        paint_box(list, document, styles, layout, child, depth + 1);
-    }
-    if scrolling {
-        list.pop_transform();
-    }
-    if clip {
-        list.pop_clip();
-    }
+/// The element whose background covers the whole canvas, and its color: the
+/// root element, or `<body>` if the root has no background of its own.
+fn canvas_background(document: &Document, styles: &StyledDocument) -> Option<(NodeId, Rgba)> {
+    let root = document.document_element()?;
+    let body = document
+        .node(root)
+        .ok()?
+        .children()
+        .iter()
+        .copied()
+        .find(|&child| document.tag_name(child).is_ok_and(|name| name == "body"));
+    [Some(root), body].into_iter().flatten().find_map(|node| {
+        let style = styles.get(node)?;
+        let color = to_rgba(style.background_color);
+        (style.display != Display::None && !color.is_transparent()).then_some((node, color))
+    })
 }
 
-fn paint_element_decorations(
-    list: &mut DisplayList,
-    document: &Document,
-    styles: &StyledDocument,
-    layout_box: &LayoutBox,
-) {
-    let Some(node) = layout_box.node else {
-        return;
-    };
-    let Some(style) = styles.get(node) else {
-        return;
-    };
+struct Painter<'a> {
+    document: &'a Document,
+    styles: &'a StyledDocument,
+    layout: &'a LayoutTree,
+    /// Its background was painted on the canvas already.
+    canvas_source: Option<NodeId>,
+}
 
-    if style.background_color.a != 0 && !layout_box.rect.is_empty() {
-        list.fill_rect(layout_box.rect, to_rgba(style.background_color));
+impl Painter<'_> {
+    fn paint_box(&self, list: &mut DisplayList, id: LayoutBoxId, depth: usize) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        let Some(layout_box) = self.layout.get(id) else {
+            return;
+        };
+        if layout_box.kind == BoxKind::Text {
+            self.paint_text(list, layout_box);
+            return;
+        }
+
+        let node = layout_box.node;
+        let style = node.and_then(|node| self.styles.get(node));
+        if let (Some(node), Some(style)) = (node, style) {
+            self.paint_element_decorations(list, layout_box, node, style);
+        }
+
+        let scroll_offset = node.map_or(Point::default(), |node| self.layout.scroll_offset(node));
+        let clip = style.is_some_and(clips_overflow);
+        let scrolling = scroll_offset.x != 0.0 || scroll_offset.y != 0.0;
+        if clip {
+            list.push_clip(layout_box.padding_box());
+        }
+        if scrolling {
+            list.push_transform(Transform::translation(-scroll_offset.x, -scroll_offset.y));
+        }
+        if layout_box.kind == BoxKind::Line {
+            self.paint_text_decoration(list, layout_box, TextDecoration::Underline);
+        }
+        for &child in &layout_box.children {
+            self.paint_box(list, child, depth + 1);
+        }
+        if layout_box.kind == BoxKind::Line {
+            self.paint_text_decoration(list, layout_box, TextDecoration::LineThrough);
+        }
+        if scrolling {
+            list.pop_transform();
+        }
+        if clip {
+            list.pop_clip();
+        }
     }
 
-    let border = PaintBorder {
-        rect: layout_box.rect,
-        widths: [
-            layout_box.border.top,
-            layout_box.border.right,
-            layout_box.border.bottom,
-            layout_box.border.left,
-        ],
-        colors: [
-            to_rgba(style.border_top_color),
-            to_rgba(style.border_right_color),
-            to_rgba(style.border_bottom_color),
-            to_rgba(style.border_left_color),
-        ],
-        styles: [
-            to_border_style(style.border_top_style),
-            to_border_style(style.border_right_style),
-            to_border_style(style.border_bottom_style),
-            to_border_style(style.border_left_style),
-        ],
-    };
-    let has_border = layout_box
-        .border
-        .top
-        .max(layout_box.border.right)
-        .max(layout_box.border.bottom)
-        .max(layout_box.border.left)
-        > 0.0;
-    if has_border {
-        list.border(border);
+    fn paint_element_decorations(
+        &self,
+        list: &mut DisplayList,
+        layout_box: &LayoutBox,
+        node: NodeId,
+        style: &ComputedStyle,
+    ) {
+        if self.canvas_source != Some(node) && !layout_box.rect.is_empty() {
+            list.fill_rect(layout_box.rect, to_rgba(style.background_color));
+        }
+
+        let border = PaintBorder {
+            rect: layout_box.rect,
+            widths: [
+                layout_box.border.top,
+                layout_box.border.right,
+                layout_box.border.bottom,
+                layout_box.border.left,
+            ],
+            colors: [
+                to_rgba(style.border_top_color),
+                to_rgba(style.border_right_color),
+                to_rgba(style.border_bottom_color),
+                to_rgba(style.border_left_color),
+            ],
+            styles: [
+                to_border_style(style.border_top_style),
+                to_border_style(style.border_right_style),
+                to_border_style(style.border_bottom_style),
+                to_border_style(style.border_left_style),
+            ],
+        };
+        if border.widths.iter().any(|width| *width > 0.0) {
+            list.border(border);
+        }
+
+        if layout_box.kind == BoxKind::Replaced && is_image(self.document, node) {
+            list.image(
+                layout_box.content_rect,
+                image_id(node),
+                Rgba::new(224, 224, 224, 255),
+            );
+        }
     }
 
-    if layout_box.kind == BoxKind::Replaced && is_image(document, node) {
-        let image_id = (u64::from(node.index()) << 32) | u64::from(node.generation());
-        list.image(
-            layout_box.content_rect,
-            image_id,
-            Rgba::new(224, 224, 224, 255),
+    fn paint_text(&self, list: &mut DisplayList, layout_box: &LayoutBox) {
+        let Some(text) = layout_box.text.as_deref() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let Some(style) = layout_box.node.and_then(|node| self.styles.get(node)) else {
+            return;
+        };
+        let color = to_rgba(style.color);
+        if color.a == 0 {
+            return;
+        }
+        list.text(TextPaint {
+            origin: Point {
+                x: layout_box.rect.x,
+                y: layout_box.baseline,
+            },
+            text: text.to_owned(),
+            font_family: typeface(style).family().css_name().to_owned(),
+            font_size: style.font_size.max(0.0),
+            font_weight: style.font_weight,
+            italic: is_italic(style),
+            color,
+        });
+    }
+
+    /// Draw underlines or strikeouts of one line of text. Neighboring words that
+    /// are decorated by the same element share one stroke, which spans the
+    /// spaces between them.
+    fn paint_text_decoration(
+        &self,
+        list: &mut DisplayList,
+        line: &LayoutBox,
+        decoration: TextDecoration,
+    ) {
+        let mut current: Option<(NodeId, Rect)> = None;
+        for &child in &line.children {
+            let next = self
+                .layout
+                .get(child)
+                .and_then(|child| self.decoration_stroke(child, decoration));
+            if let (Some((source, stroke)), Some((next_source, next_stroke))) =
+                (&mut current, &next)
+                && *source == *next_source
+            {
+                stroke.width = next_stroke.right() - stroke.x;
+                continue;
+            }
+            self.fill_stroke(list, current);
+            current = next;
+        }
+        self.fill_stroke(list, current);
+    }
+
+    fn fill_stroke(&self, list: &mut DisplayList, stroke: Option<(NodeId, Rect)>) {
+        if let Some((source, rect)) = stroke
+            && let Some(style) = self.styles.get(source)
+        {
+            list.fill_rect(rect, to_rgba(style.color));
+        }
+    }
+
+    /// The decorating element of a text fragment and the stroke it needs. The
+    /// stroke is as thick and as far from the text as the decorating element's
+    /// font asks for, on whole pixels to stay sharp.
+    fn decoration_stroke(
+        &self,
+        text: &LayoutBox,
+        decoration: TextDecoration,
+    ) -> Option<(NodeId, Rect)> {
+        if text.kind != BoxKind::Text {
+            return None;
+        }
+        let style = self.styles.get(text.node?)?;
+        let source = match decoration {
+            TextDecoration::Underline => style.underline,
+            TextDecoration::LineThrough => style.line_through,
+        }?;
+        let source_style = self.styles.get(source)?;
+        let font = typeface(source_style).metrics(source_style.font_size.max(0.0));
+        let offset = match decoration {
+            TextDecoration::Underline => font.underline_offset,
+            TextDecoration::LineThrough => -font.strikeout_offset,
+        };
+        let stroke = Rect::new(
+            text.rect.x,
+            text.baseline.round() + offset.round(),
+            text.rect.width,
+            font.decoration_thickness.round().max(1.0),
         );
+        Some((source, stroke))
     }
 }
 
-fn paint_text(list: &mut DisplayList, styles: &StyledDocument, layout_box: &LayoutBox) {
-    let Some(text) = layout_box.text.as_deref() else {
-        return;
-    };
-    if text.is_empty() {
-        return;
-    }
-    let Some(node) = layout_box.node else {
-        return;
-    };
-    let Some(style) = styles.get(node) else {
-        return;
-    };
-    let color = to_rgba(style.color);
-    if color.a == 0 {
-        return;
-    }
-    list.text(TextPaint {
-        origin: Point {
-            x: layout_box.rect.x,
-            y: layout_box.baseline,
-        },
-        text: text.to_owned(),
-        font_family: typeface(style).family().css_name().to_owned(),
-        font_size: style.font_size.max(0.0),
-        font_weight: style.font_weight,
-        italic: is_italic(style),
-        color,
-    });
+#[derive(Clone, Copy)]
+enum TextDecoration {
+    Underline,
+    LineThrough,
+}
+
+/// Identifies an `<img>` element in display lists.
+pub(crate) fn image_id(node: NodeId) -> u64 {
+    (u64::from(node.index()) << 32) | u64::from(node.generation())
 }
 
 fn clips_overflow(style: &ComputedStyle) -> bool {

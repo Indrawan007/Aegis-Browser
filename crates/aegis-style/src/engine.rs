@@ -12,7 +12,8 @@ use aegis_dom::{Document, NodeId};
 
 use crate::StyleError;
 use crate::computed::{
-    ComputedStyle, FlexBasis, GridTemplate, LineHeight, MarginValue, PaddingValue, Size, TrackSize,
+    ComputedStyle, Display, FlexBasis, GridTemplate, LineHeight, MarginValue, PaddingValue,
+    Position, Size, TrackSize,
 };
 use crate::matching::matches_selector;
 use crate::parse::{
@@ -42,18 +43,26 @@ caption { display: table-caption; }
 colgroup { display: table-column-group; }
 col { display: table-column; }
 body { margin: 8px; }
+p, dl, ul, ol, pre { margin-top: 1em; margin-bottom: 1em; }
+blockquote, figure { margin: 1em 40px; }
+ul, ol { padding-left: 40px; }
+ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0; }
+dd { margin-left: 40px; }
+hr { margin: 0.5em auto; border: 1px inset #808080; }
 strong, b { font-weight: bold; }
 em, i, cite, dfn { font-style: italic; }
-h1 { font-size: 2em; font-weight: bold; }
-h2 { font-size: 1.5em; font-weight: bold; }
-h3 { font-size: 1.17em; font-weight: bold; }
-h4 { font-weight: bold; }
-h5 { font-size: 0.83em; font-weight: bold; }
-h6 { font-size: 0.67em; font-weight: bold; }
+h1 { font-size: 2em; font-weight: bold; margin: 0.67em 0; }
+h2 { font-size: 1.5em; font-weight: bold; margin: 0.83em 0; }
+h3 { font-size: 1.17em; font-weight: bold; margin: 1em 0; }
+h4 { font-weight: bold; margin: 1.33em 0; }
+h5 { font-size: 0.83em; font-weight: bold; margin: 1.67em 0; }
+h6 { font-size: 0.67em; font-weight: bold; margin: 2.33em 0; }
 pre, code, kbd, samp { font-family: monospace; }
 small { font-size: smaller; }
 big { font-size: larger; }
-a:any-link { color: #0000ee; }
+a:any-link { color: #0000ee; text-decoration: underline; }
+u, ins { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +290,19 @@ impl StyleEngine {
                 &mut matched,
             )?;
         }
+        // Presentational attributes rank as author rules that precede every
+        // author stylesheet and have no specificity.
+        for declaration in presentational_hints(document, element)? {
+            matched.push(MatchedDeclaration {
+                priority: Priority {
+                    rank: cascade_rank(Origin::Author, false, false),
+                    specificity: Specificity::default(),
+                    order,
+                },
+                declaration,
+            });
+            order = order.wrapping_add(1);
+        }
         for sheet in &self.author_sheets {
             self.collect_from_stylesheet(
                 document,
@@ -471,9 +493,79 @@ impl StyleEngine {
         normalize_border_widths(&mut style);
         default_border_colors(&mut style, &winners);
         style.custom_properties = custom_properties;
+        propagate_text_decorations(&mut style, element, parent);
 
         Ok((style, root_font_size))
     }
+}
+
+/// `width` and `height` attributes of an image.
+fn presentational_hints(
+    document: &Document,
+    element: NodeId,
+) -> Result<Vec<Declaration>, StyleError> {
+    let mut hints = Vec::new();
+    if document.tag_name(element)? != "img" {
+        return Ok(hints);
+    }
+    for name in ["width", "height"] {
+        if let Some(value) = document
+            .attribute(element, name)?
+            .and_then(parse_dimension_attribute)
+        {
+            hints.push(Declaration {
+                name: name.to_owned(),
+                value: parse_component_values(&value),
+                important: false,
+            });
+        }
+    }
+    Ok(hints)
+}
+
+/// HTML's rules for parsing dimension values: a leading number, optionally
+/// followed by `%`; anything after it is ignored. Returns a CSS length.
+fn parse_dimension_attribute(value: &str) -> Option<String> {
+    let value = value.trim_start();
+    let end = value
+        .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
+        .unwrap_or(value.len());
+    let number: f32 = value[..end].parse().ok()?;
+    let unit = if value[end..].starts_with('%') {
+        "%"
+    } else {
+        "px"
+    };
+    number.is_finite().then(|| format!("{number}{unit}"))
+}
+
+/// Decorations are not inherited, but a decorated element also decorates the
+/// text of its descendants, except inside atomic inlines and out-of-flow boxes.
+fn propagate_text_decorations(
+    style: &mut ComputedStyle,
+    element: NodeId,
+    parent: Option<&ComputedStyle>,
+) {
+    let isolated = matches!(style.position, Position::Absolute | Position::Fixed)
+        || matches!(
+            style.display,
+            Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::InlineTable
+        );
+    let parent = parent.filter(|_| !isolated);
+    let line = style.text_decoration_line;
+    style.underline = if line.underline {
+        Some(element)
+    } else {
+        parent.and_then(|parent| parent.underline)
+    };
+    style.line_through = if line.line_through {
+        Some(element)
+    } else {
+        parent.and_then(|parent| parent.line_through)
+    };
 }
 
 fn apply_unset(name: &str, winners: &mut HashMap<Longhand, SpecifiedValue>) {
@@ -930,6 +1022,9 @@ fn apply_longhand(
         (Longhand::Height, SpecifiedValue::Size(value)) => {
             style.height = resolve_size(*value, context);
         }
+        (Longhand::MaxWidth, SpecifiedValue::Size(value)) => {
+            style.max_width = resolve_size(*value, context);
+        }
         (Longhand::MarginTop, SpecifiedValue::Margin(value)) => {
             style.margin_top = resolve_margin(*value, context);
         }
@@ -1021,6 +1116,9 @@ fn apply_longhand(
             };
         }
         (Longhand::TextAlign, SpecifiedValue::TextAlign(value)) => style.text_align = *value,
+        (Longhand::TextDecorationLine, SpecifiedValue::TextDecorationLine(value)) => {
+            style.text_decoration_line = *value;
+        }
         (Longhand::OverflowX, SpecifiedValue::Overflow(value)) => style.overflow_x = *value,
         (Longhand::OverflowY, SpecifiedValue::Overflow(value)) => style.overflow_y = *value,
         (Longhand::FlexDirection, SpecifiedValue::FlexDirection(value)) => {
@@ -1227,6 +1325,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::Left => target.left = source.left,
         Longhand::Width => target.width = source.width,
         Longhand::Height => target.height = source.height,
+        Longhand::MaxWidth => target.max_width = source.max_width,
         Longhand::MarginTop => target.margin_top = source.margin_top,
         Longhand::MarginRight => target.margin_right = source.margin_right,
         Longhand::MarginBottom => target.margin_bottom = source.margin_bottom,
@@ -1253,6 +1352,9 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::FontStyle => target.font_style = source.font_style,
         Longhand::LineHeight => target.line_height = source.line_height,
         Longhand::TextAlign => target.text_align = source.text_align,
+        Longhand::TextDecorationLine => {
+            target.text_decoration_line = source.text_decoration_line;
+        }
         Longhand::OverflowX => target.overflow_x = source.overflow_x,
         Longhand::OverflowY => target.overflow_y = source.overflow_y,
         Longhand::FlexDirection => target.flex_direction = source.flex_direction,

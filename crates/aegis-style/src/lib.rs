@@ -15,7 +15,7 @@ pub mod engine;
 pub use computed::{
     AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
     FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TrackSize,
+    PaddingValue, Position, Size, TextAlign, TextDecorationLine, TrackSize,
 };
 pub use engine::{StyleEngine, StyledDocument};
 

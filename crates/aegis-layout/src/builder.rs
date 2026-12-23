@@ -8,6 +8,7 @@ use aegis_style::{
     Size, TextAlign, TrackSize,
 };
 
+use crate::ImageSizes;
 use crate::error::LayoutError;
 use crate::geometry::{Edges, Viewport, sanitize_extent};
 use crate::limits::LayoutLimits;
@@ -146,14 +147,34 @@ struct GridItem {
     column: usize,
 }
 
+/// The vertical margins of an element after collapsing them with those of its
+/// first and last children.
+#[derive(Clone, Copy, Debug)]
+struct CollapsedMargins {
+    top: f32,
+    bottom: f32,
+    /// The element is empty, so that its own top and bottom margins meet. Both
+    /// fields then hold the combined margin.
+    through: bool,
+}
+
+/// In-flow content of a block container, as far as margins are concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlowChild {
+    Inline,
+    Block(NodeId),
+}
+
 pub(crate) struct Builder<'a> {
     document: &'a Document,
     styles: &'a aegis_style::StyledDocument,
     shaper: &'a dyn TextShaper,
+    images: &'a ImageSizes,
     viewport: Viewport,
     limits: LayoutLimits,
     boxes: Vec<LayoutBox>,
     node_boxes: HashMap<NodeId, LayoutBoxId>,
+    collapsed_margins: HashMap<NodeId, CollapsedMargins>,
     pending_out_of_flow: Vec<NodeId>,
     relative_offsets: Vec<(LayoutBoxId, (f32, f32))>,
     relative_applied: usize,
@@ -166,6 +187,7 @@ impl<'a> Builder<'a> {
         document: &'a Document,
         styles: &'a aegis_style::StyledDocument,
         shaper: &'a dyn TextShaper,
+        images: &'a ImageSizes,
         viewport: Viewport,
         limits: LayoutLimits,
     ) -> Self {
@@ -173,10 +195,12 @@ impl<'a> Builder<'a> {
             document,
             styles,
             shaper,
+            images,
             viewport,
             limits,
             boxes: Vec::new(),
             node_boxes: HashMap::new(),
+            collapsed_margins: HashMap::new(),
             pending_out_of_flow: Vec::new(),
             relative_offsets: Vec::new(),
             relative_applied: 0,
@@ -316,12 +340,22 @@ impl<'a> Builder<'a> {
         let edges = self.resolve_edges(&style, containing.rect.width);
         let mut margin = edges.margin;
 
-        let mut content_width = if let Some(width) = forced_content_width {
+        let replaced_size = replaced.then(|| {
+            self.replaced_size(
+                element,
+                &style,
+                containing.rect.width,
+                forced_content_width,
+                forced_content_height
+                    .or_else(|| resolve_size_height(style.height, containing.definite_height)),
+            )
+        });
+        let unlimited_width = if let Some((width, _)) = replaced_size {
+            finite_extent(width)
+        } else if let Some(width) = forced_content_width {
             finite_extent(width)
         } else if let Some(width) = resolve_size_width(style.width, containing.rect.width) {
             finite_extent(width)
-        } else if replaced {
-            finite_extent(self.replaced_width(element).unwrap_or(300.0))
         } else if is_block_level_display(style.display) {
             (containing.rect.width
                 - margin.horizontal()
@@ -332,11 +366,17 @@ impl<'a> Builder<'a> {
             (containing.rect.width - edges.border.horizontal() - edges.padding.horizontal())
                 .max(0.0)
         };
-        content_width = finite_extent(content_width);
+        let content_width = finite_extent(limit_width(
+            unlimited_width,
+            style.max_width,
+            containing.rect.width,
+        ));
 
+        // A block narrower than its container is placed by `auto` margins.
+        let fills_container =
+            !replaced && style.width == Size::Auto && content_width >= unlimited_width;
         if forced_content_width.is_none()
-            && !replaced
-            && style.width != Size::Auto
+            && !fills_container
             && is_block_level_display(style.display)
         {
             let auto_left = matches!(style.margin_left, MarginValue::Auto);
@@ -394,9 +434,9 @@ impl<'a> Builder<'a> {
         );
 
         let layout_height = match kind {
-            BoxKind::Replaced => specified_height
-                .map(finite_extent)
-                .unwrap_or_else(|| finite_extent(self.replaced_height(element).unwrap_or(150.0))),
+            BoxKind::Replaced => {
+                replaced_size.map_or(0.0, |(_, height)| finite_extent(height))
+            }
             BoxKind::Flex => {
                 self.layout_flex_children(id, element, &style, child_content, depth + 1)?
             }
@@ -436,77 +476,78 @@ impl<'a> Builder<'a> {
         depth: usize,
     ) -> Result<f32, LayoutError> {
         let items = self.collect_flow_items(parent_element, depth)?;
+        let (top_open, bottom_open) = self.open_edges(parent_element, style, content.rect.width)?;
         let mut inline_run: Vec<FlowItem> = Vec::new();
         let mut cursor_y = content.rect.y;
+        // Bottom margin of the content above `cursor_y`, not yet applied.
         let mut pending_margin = 0.0_f32;
-        let mut had_block = false;
+        // Margins met here already moved the parent; see `collapsed_margins`.
+        let mut at_open_top = top_open;
 
         for item in items {
-            match item {
-                FlowItem::Text { .. } | FlowItem::Atomic { .. } | FlowItem::Break => {
+            let element = match item {
+                FlowItem::Element { element } => element,
+                _ => {
                     inline_run.push(item);
+                    continue;
                 }
-                FlowItem::Element { element } => {
-                    let child_style = self.element_style(element)?;
-                    if matches!(child_style.position, Position::Absolute | Position::Fixed) {
-                        self.pending_out_of_flow.push(element);
-                        continue;
-                    }
-                    if !inline_run.is_empty() {
-                        let start_y = if had_block {
-                            cursor_y + pending_margin
-                        } else {
-                            cursor_y
-                        };
-                        cursor_y = self.layout_inline_run(
-                            parent,
-                            content,
-                            style,
-                            start_y,
-                            &inline_run,
-                            depth + 1,
-                        )?;
-                        inline_run.clear();
-                        pending_margin = 0.0;
-                        had_block = false;
-                    }
+            };
+            if !is_blank_run(&inline_run) {
+                cursor_y = self.layout_inline_run(
+                    parent,
+                    content,
+                    style,
+                    cursor_y + pending_margin,
+                    &inline_run,
+                    depth + 1,
+                )?;
+                pending_margin = 0.0;
+                at_open_top = false;
+            }
+            inline_run.clear();
 
-                    let top = resolve_margin_value(child_style.margin_top, content.rect.width);
-                    let bottom =
-                        resolve_margin_value(child_style.margin_bottom, content.rect.width);
-                    let margin_origin_y = if had_block {
-                        cursor_y + collapse_margins(pending_margin, top) - top
-                    } else {
-                        cursor_y
-                    };
-                    let child = self.layout_element(
-                        element,
-                        content,
-                        Point {
-                            x: content.rect.x,
-                            y: margin_origin_y,
-                        },
-                        None,
-                        None,
-                        depth + 1,
-                    )?;
-                    cursor_y = self.box_ref(child)?.rect.bottom();
-                    pending_margin = bottom;
-                    had_block = true;
-                    self.box_mut(parent)?.children.push(child);
-                }
+            let margins = self.collapsed_margins(element, content.rect.width, depth + 1)?;
+            let gap = if at_open_top {
+                0.0
+            } else {
+                collapse_margins(pending_margin, margins.top)
+            };
+            // `layout_element` adds the element's own margin.
+            let own_top = resolve_margin_value(
+                self.element_style(element)?.margin_top,
+                content.rect.width,
+            );
+            let child = self.layout_element(
+                element,
+                content,
+                Point {
+                    x: content.rect.x,
+                    y: cursor_y + gap - own_top,
+                },
+                None,
+                None,
+                depth + 1,
+            )?;
+            self.box_mut(parent)?.children.push(child);
+            if margins.through {
+                pending_margin = gap;
+            } else {
+                cursor_y = self.box_ref(child)?.rect.bottom();
+                pending_margin = margins.bottom;
+                at_open_top = false;
             }
         }
 
-        if !inline_run.is_empty() {
-            let start_y = if had_block {
-                cursor_y + pending_margin
-            } else {
-                cursor_y
-            };
-            cursor_y =
-                self.layout_inline_run(parent, content, style, start_y, &inline_run, depth + 1)?;
-        } else if had_block {
+        if !is_blank_run(&inline_run) {
+            cursor_y = self.layout_inline_run(
+                parent,
+                content,
+                style,
+                cursor_y + pending_margin,
+                &inline_run,
+                depth + 1,
+            )?;
+        } else if !bottom_open {
             cursor_y += pending_margin;
         }
         Ok(finite_nonneg(cursor_y - content.rect.y))
@@ -1126,7 +1167,27 @@ impl<'a> Builder<'a> {
                 } else if free < 0.0 && shrink_sum > 0.0 {
                     main += free * item.shrink * item.base_main / shrink_sum;
                 }
+                if row {
+                    main = limit_width(main, item.style.max_width, content.rect.width);
+                }
                 item.final_main = finite_extent(main.max(0.0));
+            }
+        }
+
+        // An image that grew or shrank changes its height as well.
+        for item in &mut items {
+            let ItemSource::Element(element) = &item.source else {
+                continue;
+            };
+            if row && item.style.height == Size::Auto && self.is_replaced(&item.style, *element)? {
+                let (_, height) = self.replaced_size(
+                    *element,
+                    &item.style,
+                    content.rect.width,
+                    Some(item.final_main),
+                    None,
+                );
+                item.estimated_cross = height + item.cross_edges;
             }
         }
 
@@ -1378,6 +1439,7 @@ impl<'a> Builder<'a> {
             } else {
                 edges.horizontal_outer()
             };
+            let replaced = self.is_replaced(&style, child)?;
             let base_main = match style.flex_basis {
                 FlexBasis::Px(value) => finite_extent(value),
                 FlexBasis::Percent(percent) => finite_extent(if row {
@@ -1403,17 +1465,26 @@ impl<'a> Builder<'a> {
                         resolve_size_height(style.height, content.definite_height)
                     {
                         finite_extent(height)
+                    } else if replaced
+                        && style.width == Size::Auto
+                        && resolve_align(style.align_self, container_style.align_items)
+                            == AlignItems::Stretch
+                    {
+                        // The width will be stretched; keep the aspect ratio.
+                        let width = (content.rect.width - cross_edges).max(0.0);
+                        self.replaced_size(child, &style, content.rect.width, Some(width), None)
+                            .1
                     } else {
                         self.intrinsic_height(child, content.rect.width, depth + 1)?
                     }
                 }
             };
-            let replaced = self.is_replaced(&style, child)?;
             let estimated_cross = if row {
                 if let Some(height) = resolve_size_height(style.height, content.definite_height) {
                     finite_nonneg(height) + cross_edges
                 } else if replaced {
-                    finite_nonneg(self.replaced_height(child).unwrap_or(150.0)) + cross_edges
+                    self.replaced_size(child, &style, content.rect.width, Some(base_main), None).1
+                        + cross_edges
                 } else {
                     let width_basis = if base_main > EPSILON {
                         base_main
@@ -1432,7 +1503,8 @@ impl<'a> Builder<'a> {
             } else if let Some(width) = resolve_size_width(style.width, content.rect.width) {
                 finite_nonneg(width) + cross_edges
             } else if replaced {
-                finite_nonneg(self.replaced_width(child).unwrap_or(300.0)) + cross_edges
+                self.replaced_size(child, &style, content.rect.width, None, Some(base_main)).0
+                    + cross_edges
             } else {
                 finite_nonneg(self.intrinsic_width(child, content.rect.width, depth + 1)?)
                     + cross_edges
@@ -1612,7 +1684,11 @@ impl<'a> Builder<'a> {
                     {
                         finite_nonneg(height)
                     } else if replaced {
-                        finite_nonneg(self.replaced_height(*element).unwrap_or(150.0))
+                        let width = self
+                            .intrinsic_width(*element, column_width, depth + 1)?
+                            .min(content_width);
+                        self.replaced_size(*element, &item.style, column_width, Some(width), None)
+                            .1
                     } else {
                         finite_nonneg(self.intrinsic_height(*element, content_width, depth + 1)?)
                     };
@@ -1655,9 +1731,15 @@ impl<'a> Builder<'a> {
                     } else {
                         resolve_align(item.style.align_self, style.align_items)
                     };
+                    let replaced = match &item.source {
+                        ItemSource::Element(element) => self.is_replaced(&item.style, *element)?,
+                        ItemSource::Text { .. } => false,
+                    };
                     // There is no justify-items support yet, so grid items with
-                    // an automatic width always stretch to their column.
-                    let stretch_horizontal = anonymous_text || item.style.width == Size::Auto;
+                    // an automatic width always stretch to their column. Images
+                    // keep their own size.
+                    let stretch_horizontal =
+                        anonymous_text || (item.style.width == Size::Auto && !replaced);
                     let available_width = (column_width - edges.horizontal_outer()).max(0.0);
                     let forced_width = if anonymous_text {
                         if stretch_horizontal {
@@ -1687,7 +1769,7 @@ impl<'a> Builder<'a> {
                         None
                     };
                     let stretch_vertical = align == AlignItems::Stretch
-                        && (anonymous_text || item.style.height == Size::Auto);
+                        && (anonymous_text || (item.style.height == Size::Auto && !replaced));
                     let forced_height = if stretch_vertical {
                         Some((row_height - edges.vertical_outer()).max(0.0))
                     } else {
@@ -2096,7 +2178,7 @@ impl<'a> Builder<'a> {
                     {
                         finite_nonneg(width)
                     } else if self.is_replaced(item_style, *child)? {
-                        finite_nonneg(self.replaced_width(*child).unwrap_or(300.0))
+                        self.replaced_size(*child, item_style, available_width, None, None).0
                     } else {
                         self.intrinsic_width(*child, available_width, depth + 1)?
                     };
@@ -2104,7 +2186,7 @@ impl<'a> Builder<'a> {
                         if let Some(height) = resolve_size_height(item_style.height, None) {
                             finite_nonneg(height)
                         } else if self.is_replaced(item_style, *child)? {
-                            finite_nonneg(self.replaced_height(*child).unwrap_or(150.0))
+                            self.replaced_size(*child, item_style, available_width, None, None).1
                         } else {
                             self.intrinsic_height(*child, inner_width, depth + 1)?
                         };
@@ -2278,7 +2360,7 @@ impl<'a> Builder<'a> {
                         if let Some(height) = resolve_size_height(item_style.height, None) {
                             finite_extent(height)
                         } else if self.is_replaced(item_style, *child)? {
-                            finite_nonneg(self.replaced_height(*child).unwrap_or(150.0))
+                            self.replaced_size(*child, item_style, column_width, None, None).1
                         } else {
                             self.intrinsic_height(*child, content_width, depth + 1)?
                         };
@@ -2310,10 +2392,10 @@ impl<'a> Builder<'a> {
             return Ok(0.0);
         }
         if let Some(width) = resolve_size_width(style.width, available) {
-            return Ok(finite_extent(width));
+            return Ok(limit_width(width, style.max_width, available));
         }
         if self.is_replaced(&style, element)? {
-            return Ok(finite_nonneg(self.replaced_width(element).unwrap_or(300.0)));
+            return Ok(self.replaced_size(element, &style, available, None, None).0);
         }
         let children: Vec<NodeId> = self.document.node(element)?.children().to_vec();
         let mut max_width = 0.0_f32;
@@ -2359,7 +2441,7 @@ impl<'a> Builder<'a> {
             Display::Grid | Display::InlineGrid => inline_width.max(max_width),
             _ => max_width.max(inline_width),
         };
-        Ok(finite_nonneg(width))
+        Ok(limit_width(finite_nonneg(width), style.max_width, available))
     }
 
     fn intrinsic_height(
@@ -2379,9 +2461,7 @@ impl<'a> Builder<'a> {
             return Ok(finite_extent(height));
         }
         if self.is_replaced(&style, element)? {
-            return Ok(finite_nonneg(
-                self.replaced_height(element).unwrap_or(150.0),
-            ));
+            return Ok(self.replaced_size(element, &style, available_width, None, None).1);
         }
         match style.display {
             Display::Flex | Display::InlineFlex => {
@@ -2397,7 +2477,10 @@ impl<'a> Builder<'a> {
             .line_height
             .max(style.font_size.max(0.0));
         let children: Vec<NodeId> = self.document.node(element)?.children().to_vec();
+        let (top_open, bottom_open) = self.open_edges(element, &style, available_width)?;
         let mut height = 0.0_f32;
+        let mut pending_margin = 0.0_f32;
+        let mut at_open_top = top_open;
         let mut inline_width = 0.0_f32;
         let mut inline_height = base_line;
         let line_width = available_width.max(1.0);
@@ -2425,13 +2508,30 @@ impl<'a> Builder<'a> {
                     } else {
                         if inline_width > 0.0 {
                             let lines = (inline_width / line_width).ceil().max(1.0);
-                            height += lines * inline_height;
+                            height += pending_margin + lines * inline_height;
+                            pending_margin = 0.0;
+                            at_open_top = false;
                             inline_width = 0.0;
                             inline_height = base_line;
                         }
+                        let margins = self.collapsed_margins(child, available_width, depth + 1)?;
+                        let gap = if at_open_top {
+                            0.0
+                        } else {
+                            collapse_margins(pending_margin, margins.top)
+                        };
+                        if margins.through {
+                            pending_margin = gap;
+                            continue;
+                        }
                         let child_height =
                             self.intrinsic_height(child, available_width, depth + 1)?;
-                        height += child_height + edges.vertical_outer();
+                        height += gap
+                            + child_height
+                            + edges.border.vertical()
+                            + edges.padding.vertical();
+                        pending_margin = margins.bottom;
+                        at_open_top = false;
                     }
                 }
                 _ => {}
@@ -2439,7 +2539,9 @@ impl<'a> Builder<'a> {
         }
         if inline_width > 0.0 {
             let lines = (inline_width / line_width).ceil().max(1.0);
-            height += lines * inline_height;
+            height += pending_margin + lines * inline_height;
+        } else if !bottom_open {
+            height += pending_margin;
         }
         Ok(finite_nonneg(height))
     }
@@ -2456,22 +2558,197 @@ impl<'a> Builder<'a> {
         Ok(self.tag_name(element)? == "img")
     }
 
-    fn replaced_width(&self, element: NodeId) -> Option<f32> {
-        self.document
-            .attribute(element, "width")
-            .ok()
-            .flatten()
-            .and_then(|value| value.trim().parse::<f32>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0)
+    /// Content size of an image. A side that is not given follows from the other
+    /// one and the aspect ratio. `width` and `height` are sizes forced by the
+    /// parent or already resolved by the caller; they take precedence over the
+    /// element's own style.
+    fn replaced_size(
+        &self,
+        element: NodeId,
+        style: &ComputedStyle,
+        container_width: f32,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> (f32, f32) {
+        const DEFAULT: (f32, f32) = (300.0, 150.0);
+        let natural = self
+            .images
+            .get(&element)
+            .map(|size| (size.width, size.height));
+        // Without the image, its attributes still tell the shape.
+        let ratio = natural
+            .or_else(|| {
+                Some((
+                    self.number_attribute(element, "width")?,
+                    self.number_attribute(element, "height")?,
+                ))
+            })
+            .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+            .map(|(width, height)| width / height);
+        let (natural_width, natural_height) = natural.unwrap_or(DEFAULT);
+
+        let width = width.or_else(|| resolve_size_width(style.width, container_width));
+        let height = height.or_else(|| resolve_size_height(style.height, None));
+        let used_width = width.unwrap_or_else(|| match (height, ratio) {
+            (Some(height), Some(ratio)) => height * ratio,
+            _ => natural_width,
+        });
+        let used_width = limit_width(used_width, style.max_width, container_width);
+        let used_height = height.unwrap_or_else(|| match ratio {
+            Some(ratio) if natural.is_some() || width.is_some() => used_width / ratio,
+            _ => natural_height,
+        });
+        (finite_nonneg(used_width), finite_nonneg(used_height))
     }
 
-    fn replaced_height(&self, element: NodeId) -> Option<f32> {
+    fn number_attribute(&self, element: NodeId, name: &str) -> Option<f32> {
         self.document
-            .attribute(element, "height")
+            .attribute(element, name)
             .ok()
             .flatten()
-            .and_then(|value| value.trim().parse::<f32>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0)
+            .and_then(|value| value.trim().parse().ok())
+            .filter(|value: &f32| value.is_finite())
+    }
+
+    /// Whether the top and bottom margins of `element` touch those of its first
+    /// and last block children, so that they collapse.
+    fn open_edges(
+        &self,
+        element: NodeId,
+        style: &ComputedStyle,
+        width_basis: f32,
+    ) -> Result<(bool, bool), LayoutError> {
+        let in_block_flow = matches!(style.display, Display::Block | Display::ListItem)
+            && !matches!(style.position, Position::Absolute | Position::Fixed)
+            && style.overflow_x == Overflow::Visible
+            && style.overflow_y == Overflow::Visible
+            && !self.is_replaced(style, element)?;
+        // The root element, and flex and grid items, keep margins inside.
+        let parent_style = self
+            .document
+            .node(element)?
+            .parent()
+            .and_then(|parent| self.styles.get(parent));
+        let isolated = parent_style.is_none_or(|parent| {
+            matches!(
+                parent.display,
+                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+            )
+        });
+        if !in_block_flow || isolated {
+            return Ok((false, false));
+        }
+        let edges = self.resolve_edges(style, width_basis);
+        Ok((
+            edges.border.top + edges.padding.top == 0.0,
+            edges.border.bottom + edges.padding.bottom == 0.0 && style.height == Size::Auto,
+        ))
+    }
+
+    /// Margins are computed once per element. A percentage therefore refers to
+    /// the container width of the first request, which can be an ancestor's.
+    fn collapsed_margins(
+        &mut self,
+        element: NodeId,
+        width_basis: f32,
+        depth: usize,
+    ) -> Result<CollapsedMargins, LayoutError> {
+        if let Some(margins) = self.collapsed_margins.get(&element) {
+            return Ok(*margins);
+        }
+        if depth > self.limits.max_depth {
+            return Err(LayoutError::LimitExceeded("margin collapsing depth"));
+        }
+        let style = self.element_style(element)?;
+        let mut margins = CollapsedMargins {
+            top: resolve_margin_value(style.margin_top, width_basis),
+            bottom: resolve_margin_value(style.margin_bottom, width_basis),
+            through: false,
+        };
+        let (top_open, bottom_open) = self.open_edges(element, &style, width_basis)?;
+        if top_open || bottom_open {
+            let mut children = Vec::new();
+            self.collect_flow_children(element, false, depth + 1, &mut children)?;
+            let mut only_empty_children = true;
+            if top_open {
+                for child in &children {
+                    let FlowChild::Block(child) = *child else {
+                        only_empty_children = false;
+                        break;
+                    };
+                    let child = self.collapsed_margins(child, width_basis, depth + 1)?;
+                    margins.top = collapse_margins(margins.top, child.top);
+                    if !child.through {
+                        only_empty_children = false;
+                        break;
+                    }
+                }
+            }
+            margins.through = top_open && bottom_open && only_empty_children;
+            if margins.through {
+                margins.top = collapse_margins(margins.top, margins.bottom);
+                margins.bottom = margins.top;
+            } else if bottom_open {
+                for child in children.iter().rev() {
+                    let FlowChild::Block(child) = *child else {
+                        break;
+                    };
+                    let child = self.collapsed_margins(child, width_basis, depth + 1)?;
+                    margins.bottom = collapse_margins(margins.bottom, child.bottom);
+                    if !child.through {
+                        break;
+                    }
+                }
+            }
+        }
+        self.collapsed_margins.insert(element, margins);
+        Ok(margins)
+    }
+
+    /// List the in-flow children like [`Self::collect_flow_items`], leaving out
+    /// whitespace and without recording out-of-flow elements.
+    fn collect_flow_children(
+        &self,
+        parent: NodeId,
+        inside_inline: bool,
+        depth: usize,
+        out: &mut Vec<FlowChild>,
+    ) -> Result<(), LayoutError> {
+        if depth > self.limits.max_depth {
+            return Err(LayoutError::LimitExceeded("inline collection depth"));
+        }
+        for &child in self.document.node(parent)?.children() {
+            let found = match self.document.node(child)?.kind() {
+                NodeKind::Text(text) if !is_blank(text) => FlowChild::Inline,
+                NodeKind::Element(_) => {
+                    let style = self.element_style(child)?;
+                    if style.display == Display::None
+                        || matches!(style.position, Position::Absolute | Position::Fixed)
+                    {
+                        continue;
+                    }
+                    let replaced = self.is_replaced(&style, child)?;
+                    if self.tag_name(child)? == "br" {
+                        FlowChild::Inline
+                    } else if style.display == Display::Contents {
+                        self.collect_flow_children(child, inside_inline, depth + 1, out)?;
+                        continue;
+                    } else if style.display == Display::Inline && !replaced {
+                        self.collect_flow_children(child, true, depth + 1, out)?;
+                        continue;
+                    } else if inside_inline || is_inline_display(style.display) {
+                        FlowChild::Inline
+                    } else {
+                        FlowChild::Block(child)
+                    }
+                }
+                _ => continue,
+            };
+            if found != FlowChild::Inline || out.last() != Some(&FlowChild::Inline) {
+                out.push(found);
+            }
+        }
+        Ok(())
     }
 
     fn resolve_edges(&self, style: &ComputedStyle, width_basis: f32) -> ResolvedEdges {
@@ -2536,6 +2813,22 @@ fn resolve_size_width(size: Size, basis: f32) -> Option<f32> {
             }
         }
     }
+}
+
+/// Apply `max-width`, where `Size::Auto` means no limit.
+fn limit_width(width: f32, max_width: Size, basis: f32) -> f32 {
+    resolve_size_width(max_width, basis).map_or(width, |limit| width.min(limit))
+}
+
+/// Whether an inline run is only the whitespace between two blocks.
+fn is_blank_run(items: &[FlowItem]) -> bool {
+    items
+        .iter()
+        .all(|item| matches!(item, FlowItem::Text { text, .. } if is_blank(text)))
+}
+
+fn is_blank(text: &str) -> bool {
+    text.chars().all(char::is_whitespace)
 }
 
 fn resolve_size_height(size: Size, basis: Option<f32>) -> Option<f32> {

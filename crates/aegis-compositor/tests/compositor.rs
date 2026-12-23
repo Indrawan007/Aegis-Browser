@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use aegis_compositor::{
-    BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, Layer, LayerId,
-    PaintBorder, RasterImage, Rgba, SoftwareRasterizer, TextPaint, Transform, decode_frame,
-    encode_frame,
+    BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, ImageBitmap,
+    ImageStore, Layer, LayerId, PaintBorder, RasterImage, Rgba, SoftwareRasterizer, TextPaint,
+    Transform, decode_frame, encode_frame,
 };
 use aegis_core::{Point, Rect, Size};
 
@@ -401,4 +403,66 @@ fn text_bounds_use_font_metrics() {
     let (_, top, _, bottom) = ink_bounds(&draw_text(text_paint("Ép"), None)).expect("ink");
     let rect = bounds("Ép");
     assert!(rect.y <= top as f32 && rect.bottom() >= bottom as f32);
+}
+
+const RED: Rgba = Rgba::new(255, 0, 0, 255);
+const BLUE: Rgba = Rgba::new(0, 0, 255, 255);
+
+/// Draw one bitmap at `rect` on a white 8x8 frame.
+fn draw_bitmap(width: u32, height: u32, pixels: &[Rgba], rect: Rect) -> RasterImage {
+    let rgba: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+    let bitmap = ImageBitmap::from_rgba8(width, height, &rgba).expect("valid bitmap");
+    let mut list = DisplayList::new();
+    list.push_clip(Rect::new(0.0, 0.0, 6.0, 6.0));
+    list.image(rect, 7, Rgba::BLACK);
+    list.pop_clip();
+    let mut frame = CompositorFrame::new(Size {
+        width: 8.0,
+        height: 8.0,
+    });
+    frame.add_layer(Layer::new(LayerId(0), Rect::new(0.0, 0.0, 8.0, 8.0), list));
+    SoftwareRasterizer::new()
+        .rasterize_with_images(&frame, &ImageStore::from([(7, Arc::new(bitmap))]))
+        .expect("rasterize")
+}
+
+#[test]
+fn images_are_drawn_sharp_at_their_natural_size() {
+    let pixels = [RED, BLUE, BLUE, RED];
+    for offset in [1.0, 1.3, 0.6] {
+        let image = draw_bitmap(2, 2, &pixels, Rect::new(offset, offset, 2.0, 2.0));
+        assert_eq!(image.pixel(1, 1), Some(RED));
+        assert_eq!(image.pixel(2, 1), Some(BLUE));
+        assert_eq!(image.pixel(1, 2), Some(BLUE));
+        assert_eq!(image.pixel(2, 2), Some(RED));
+        assert_eq!(image.pixel(0, 1), Some(Rgba::WHITE));
+        assert_eq!(image.pixel(3, 1), Some(Rgba::WHITE));
+    }
+}
+
+#[test]
+fn images_are_scaled_and_clipped() {
+    let gray = |value| Rgba::new(value, value, value, 255);
+    // Shrinking averages every source pixel instead of picking one.
+    let stripes = [Rgba::BLACK, Rgba::BLACK, Rgba::WHITE, Rgba::WHITE];
+    let image = draw_bitmap(4, 1, &stripes, Rect::new(0.0, 0.0, 1.0, 1.0));
+    assert_eq!(image.pixel(0, 0), Some(gray(128)));
+    // Enlarging fills the whole box up to the clip.
+    let image = draw_bitmap(1, 1, &[RED], Rect::new(-50.0, 2.0, 1000.0, 1000.0));
+    assert_eq!(image.pixel(0, 2), Some(RED));
+    assert_eq!(image.pixel(5, 5), Some(RED));
+    assert_eq!(image.pixel(6, 5), Some(Rgba::WHITE));
+    assert_eq!(image.pixel(0, 1), Some(Rgba::WHITE));
+    // The hidden color of transparent pixels does not bleed into neighbors.
+    let half = [Rgba::new(255, 0, 0, 0), BLUE];
+    let image = draw_bitmap(2, 1, &half, Rect::new(0.0, 0.0, 1.0, 1.0));
+    assert_eq!(image.pixel(0, 0), Some(Rgba::new(127, 127, 255, 255)));
+}
+
+#[test]
+fn bitmaps_need_a_matching_buffer() {
+    assert!(ImageBitmap::from_rgba8(2, 1, &[0; 8]).is_some());
+    assert!(ImageBitmap::from_rgba8(2, 1, &[0; 7]).is_none());
+    assert!(ImageBitmap::from_rgba8(0, 1, &[]).is_none());
+    assert!(ImageBitmap::from_rgba8(u32::MAX, u32::MAX, &[0; 4]).is_none());
 }

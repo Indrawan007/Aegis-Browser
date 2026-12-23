@@ -4,7 +4,7 @@ use aegis_core::Rect;
 use aegis_text::{FontFamily, GlyphMask, Typeface};
 
 use crate::display_list::{BorderStyle, DisplayItem, PaintBorder, TextPaint, Transform};
-use crate::{CompositorError, CompositorFrame, Rgba};
+use crate::{CompositorError, CompositorFrame, ImageBitmap, ImageStore, Rgba};
 
 /// Maximum width or height accepted by the software rasterizer.
 pub const MAX_RASTER_DIMENSION: u32 = 8192;
@@ -74,7 +74,16 @@ impl SoftwareRasterizer {
         }
     }
 
+    /// Rasterize a frame without image pixels; images show as placeholders.
     pub fn rasterize(&self, frame: &CompositorFrame) -> Result<RasterImage, CompositorError> {
+        self.rasterize_with_images(frame, &ImageStore::new())
+    }
+
+    pub fn rasterize_with_images(
+        &self,
+        frame: &CompositorFrame,
+        images: &ImageStore,
+    ) -> Result<RasterImage, CompositorError> {
         frame.validate()?;
         let width = frame.size.width.ceil() as u32;
         let height = frame.size.height.ceil() as u32;
@@ -107,6 +116,7 @@ impl SoftwareRasterizer {
                 &mut image,
                 &mut state,
                 &mut glyphs,
+                images,
                 layer.display_list.items(),
             );
         }
@@ -123,6 +133,7 @@ fn paint_items(
     image: &mut RasterImage,
     state: &mut PaintState,
     glyphs: &mut GlyphCache,
+    images: &ImageStore,
     items: &[DisplayItem],
 ) {
     let mut transforms = Vec::new();
@@ -134,8 +145,16 @@ fn paint_items(
             }
             DisplayItem::Border(border) => paint_border(image, state, border),
             DisplayItem::Text(text) => paint_text(image, state, glyphs, text),
-            DisplayItem::Image { rect, color, .. } => {
+            DisplayItem::Image {
+                rect,
+                image_id,
+                color,
+            } => {
                 let rect = state.transform.apply_rect(*rect);
+                if let Some(bitmap) = images.get(image_id) {
+                    draw_bitmap(image, state.clips.last().copied(), rect, bitmap);
+                    continue;
+                }
                 fill_rect(image, state.clips.last().copied(), rect, *color);
                 let outline = Rect::new(rect.x, rect.y, rect.width, 1.0);
                 fill_rect(image, state.clips.last().copied(), outline, Rgba::BLACK);
@@ -163,6 +182,36 @@ fn paint_items(
                     state.transform = previous;
                 }
             }
+        }
+    }
+}
+
+/// Draw a bitmap with its edges snapped to whole pixels, so that images shown at
+/// their natural size are not blurred by a fractional position.
+fn draw_bitmap(image: &mut RasterImage, clip: Option<Rect>, rect: Rect, bitmap: &ImageBitmap) {
+    let Some(clip) = clip else {
+        return;
+    };
+    let left = rect.x.round() as i64;
+    let top = rect.y.round() as i64;
+    let width = (rect.right().round() as i64).saturating_sub(left);
+    let height = (rect.bottom().round() as i64).saturating_sub(top);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let scaled = bitmap.scaled(width as usize, height as usize);
+    let columns = left.max(clip.x.round() as i64).max(0)
+        ..(left.saturating_add(width))
+            .min(clip.right().round() as i64)
+            .min(i64::from(image.width));
+    let rows = top.max(clip.y.round() as i64).max(0)
+        ..(top.saturating_add(height))
+            .min(clip.bottom().round() as i64)
+            .min(i64::from(image.height));
+    for y in rows {
+        for x in columns.clone() {
+            let color = scaled.pixel((x - left) as usize, (y - top) as usize);
+            blend_pixel(image, x as i32, y as i32, color, 1.0);
         }
     }
 }

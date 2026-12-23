@@ -15,6 +15,7 @@ aegis-html.workspace = true
 aegis-layout.workspace = true
 aegis-style.workspace = true
 aegis-text.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 thiserror.workspace = true
 
 [lints]
