@@ -43,10 +43,14 @@ pub(super) struct Floats {
 }
 
 impl Floats {
-    /// Boxes with a part below `y`. Without tall boxes this looks only at the last
-    /// ones.
+    /// Boxes with a part below `y`. Next to the last box, only a few can have one.
     fn below(&self, y: f32) -> impl Iterator<Item = &PlacedFloat> {
-        self.placed
+        let floats = if self.last_top.is_some_and(|last_top| y >= last_top) {
+            &self.active
+        } else {
+            &self.placed
+        };
+        floats
             .iter()
             .rev()
             .take_while(move |float| float.lowest > y + EPSILON)
@@ -56,9 +60,9 @@ impl Floats {
     /// The part of the space from `left` to `right` that is free between `y` and
     /// `y + height`.
     pub(super) fn bounds(&self, y: f32, height: f32, left: f32, right: f32) -> (f32, f32) {
-        let floats = self.below(y).filter(|float| {
-            float.rect.y <= y || float.rect.y < y + height - EPSILON
-        });
+        let floats = self
+            .below(y)
+            .filter(|float| float.rect.y <= y || float.rect.y < y + height - EPSILON);
         narrow(floats, left, right)
     }
 
@@ -143,11 +147,7 @@ impl Floats {
 }
 
 /// The part of the space from `left` to `right` that `floats` leave.
-fn narrow<'a>(
-    floats: impl Iterator<Item = &'a PlacedFloat>,
-    left: f32,
-    right: f32,
-) -> (f32, f32) {
+fn narrow<'a>(floats: impl Iterator<Item = &'a PlacedFloat>, left: f32, right: f32) -> (f32, f32) {
     floats.fold((left, right), |(left, right), float| {
         if float.on_left {
             (left.max(float.rect.right()), right)
@@ -303,9 +303,9 @@ impl Builder<'_> {
             let mut height = 0.0;
             let mut place = None;
             for _ in 0..2 {
-                let (left, right) =
-                    self.floats
-                        .bounds(top, height, container.x, container.right());
+                let (left, right) = self
+                    .floats
+                    .bounds(top, height, container.x, container.right());
                 if left <= container.x && right >= container.right() {
                     place = Some((container, None));
                 } else if needed > right - left + EPSILON {

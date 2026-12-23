@@ -15,9 +15,10 @@ pub mod engine;
 
 pub use computed::{
     AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, BoxSizing, Clear,
-    ComputedStyle, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate,
-    JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Position, Size,
-    TextAlign, TextDecorationLine, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
+    ComputedStyle, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
+    GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
+    PaddingValue, Position, Size, TextAlign, TextDecorationLine, TrackSize, UnicodeBidi,
+    VerticalAlign, WhiteSpace,
 };
 pub use engine::{StyleEngine, StyledDocument};
 pub use matching::matches_selector;

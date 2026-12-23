@@ -829,9 +829,9 @@ impl Builder<'_> {
     /// boxes.
     fn fit_line(&self, run: &mut InlineRun<'_>) {
         let rect = run.content.rect;
-        let (left, right) =
-            self.floats
-                .bounds(run.line.y, run.base_height, rect.x, rect.right());
+        let (left, right) = self
+            .floats
+            .bounds(run.line.y, run.base_height, rect.x, rect.right());
         run.left = left;
         run.available = if left > rect.x || right < rect.right() {
             (right - left).max(0.0)
@@ -878,12 +878,7 @@ impl Builder<'_> {
         let baseline = line.y + line.ascent.max(run.base_ascent);
         self.place_line_content(line_id, line.frags, rtl, left, baseline)?;
 
-        let rect = Rect::new(
-            run.left,
-            line.y,
-            finite_nonneg(run.available),
-            line_height,
-        );
+        let rect = Rect::new(run.left, line.y, finite_nonneg(run.available), line_height);
         let line_box = self.box_mut(line_id)?;
         line_box.rect = rect;
         line_box.content_rect = rect;
@@ -893,13 +888,7 @@ impl Builder<'_> {
 
         run.line.y = line.y + line_height;
         for float in std::mem::take(&mut run.floats) {
-            self.place_float(
-                run.parent,
-                run.content,
-                run.parent_style,
-                run.line.y,
-                float,
-            )?;
+            self.place_float(run.parent, run.content, run.parent_style, run.line.y, float)?;
         }
         self.fit_line(run);
         for &inline in &run.open {

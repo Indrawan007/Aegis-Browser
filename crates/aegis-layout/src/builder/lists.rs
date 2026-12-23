@@ -50,12 +50,7 @@ impl Builder<'_> {
         } else {
             left - gap - metrics.width
         };
-        let rect = Rect::new(
-            x,
-            top,
-            metrics.width,
-            metrics.line_height,
-        );
+        let rect = Rect::new(x, top, metrics.width, metrics.line_height);
         let marker_box = self.box_mut(marker)?;
         marker_box.rect = rect;
         marker_box.content_rect = rect;

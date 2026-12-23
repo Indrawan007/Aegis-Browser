@@ -2,10 +2,10 @@ use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, Clear, ComputedStyle, Direction, Display, FlexBasis,
-    FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight,
-    ListStyleType, MarginValue, Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize,
-    UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, Clear, ComputedStyle, Direction, Display,
+    FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate,
+    JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Size,
+    StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 fn parse(html: &str) -> Document {

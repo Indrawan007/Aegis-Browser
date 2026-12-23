@@ -12,9 +12,10 @@ use std::collections::HashMap;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display, FlexBasis,
-    FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi, WhiteSpace,
+    AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display,
+    FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
+    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
+    WhiteSpace,
 };
 
 use crate::ImageSizes;

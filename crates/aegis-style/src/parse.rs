@@ -7,9 +7,9 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, Direction,
-    Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow,
-    Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, Direction, Display,
+    FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent, ListStyleType,
+    Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

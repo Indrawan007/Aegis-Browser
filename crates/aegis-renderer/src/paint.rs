@@ -164,9 +164,11 @@ impl Painter<'_> {
                 if !self.around_floats.insert(*id) {
                     break;
                 }
-                parent = parents
-                    .get(id)
-                    .filter(|_| self.layout.get(*id).is_some_and(|it| self.phase(it).is_none()));
+                parent = parents.get(id).filter(|_| {
+                    self.layout
+                        .get(*id)
+                        .is_some_and(|it| self.phase(it).is_none())
+                });
             }
         }
         self

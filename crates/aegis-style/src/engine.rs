@@ -12,8 +12,8 @@ use aegis_dom::{Document, NodeId, NodeKind};
 
 use crate::StyleError;
 use crate::computed::{
-    BorderSpacing, Clear, ComputedStyle, Direction, Display, FlexBasis, Float, GridTemplate, LineHeight,
-    MarginValue, PaddingValue, Position, Size, TextAlign, TrackSize,
+    BorderSpacing, Clear, ComputedStyle, Direction, Display, FlexBasis, Float, GridTemplate,
+    LineHeight, MarginValue, PaddingValue, Position, Size, TextAlign, TrackSize,
 };
 use crate::logical::physical_declarations;
 use crate::matching::{matches_selector, matches_with_after};

@@ -1386,7 +1386,7 @@ fn text_flows_around_floating_boxes() {
     let (document, _, tree) = layout(html, FLOAT_CSS);
     assert_close(rect_for(&document, &tree, "a").y, 0.0);
     assert_eq!(lines(&tree), ["aaaa|bbbb", "cccccccccccc"]);
-    let html = "<div id=x>aaaa bbbb cccc <span class='l s' id=a></span>dddd</div>";
+    let html = "<div id=x>aaaa bbbb cccc <span class='l s' id=a></span>dddddd</div>";
     let (document, _, tree) = layout(html, FLOAT_CSS);
     assert_close(rect_for(&document, &tree, "a").y, 12.0);
     assert_eq!(lines_with_x(&tree), [(0.0, 120.0), (40.0, 80.0)]);
@@ -1412,8 +1412,8 @@ fn floating_boxes_stand_next_to_each_other() {
     assert_eq!(place("a"), (0.0, 0.0));
     assert_eq!(place("b"), (80.0, 0.0));
     assert_eq!(place("c"), (40.0, 0.0));
-    // The next one fits where the first ones end.
-    assert_eq!(place("d"), (0.0, 20.0));
+    // The next one fits below "b", but not to the left of "c", which is taller.
+    assert_eq!(place("d"), (80.0, 20.0));
     assert_eq!(place("e"), (0.0, 40.0));
     // Without a width, a box is as wide as its content.
     assert_rect(
@@ -1452,7 +1452,7 @@ fn elements_can_enclose_or_clear_floating_boxes() {
             20.0,
             27.0,
         ),
-        (format!("<table id=a><tr><td>{float}</table>"), 24.0, 24.0),
+        (format!("<table id=a><tr><td>{float}</table>"), 26.0, 26.0),
     ] {
         let html = format!("{html}<p id=b>x</p>");
         let (document, _, tree) = layout(&html, &css);
@@ -1532,6 +1532,6 @@ fn many_floating_boxes_are_fast() {
     let (document, _, tree) = layout(&html, FLOAT_CSS);
     // 19 boxes fit into each row.
     assert_close(rect_for(&document, &tree, "x").y, 0.0);
-    let last = tree.boxes().iter().filter(|it| it.floating).last();
+    let last = tree.boxes().iter().filter(|it| it.floating).next_back();
     assert_close(last.expect("floating box").rect.y, 20.0 * 1052.0);
 }

@@ -2,7 +2,8 @@
 
 use aegis_dom::{NodeId, NodeKind};
 use aegis_style::{
-    Clear, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridTemplate, Position, Size, TrackSize,
+    Clear, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridTemplate, Position, Size,
+    TrackSize,
 };
 
 use super::breaks::{BreakState, OBJECT};
