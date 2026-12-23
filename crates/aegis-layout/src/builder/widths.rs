@@ -29,23 +29,55 @@ impl ContentWidths {
 struct FlowMeasure {
     widths: ContentWidths,
     line: f32,
-    pending_space: bool,
+    /// Whether there is text or an atomic box on the line.
+    has_items: bool,
+    /// White space in front of the next item.
+    space: Option<f32>,
+    /// Whether the space in front of the next item is part of the line already.
+    collapsed: bool,
+    /// Edges of inline elements that start at the next item.
+    opening: f32,
+    /// Width of the last item with the edges attached to it.
+    last_item: f32,
 }
 
 impl FlowMeasure {
-    fn push(&mut self, item: ContentWidths, space: f32) {
-        if self.pending_space && self.line > 0.0 {
-            self.line += space;
+    fn add_space(&mut self, width: f32) {
+        if self.has_items && !self.collapsed && self.space.is_none() {
+            self.space = Some(width);
         }
-        self.pending_space = false;
-        self.line += item.max;
-        self.widths.min = self.widths.min.max(item.min);
+    }
+
+    fn push(&mut self, item: ContentWidths) {
+        self.line += self.space.take().unwrap_or_default() + self.opening + item.max;
+        self.last_item = self.opening + item.min;
+        self.widths.min = self.widths.min.max(self.last_item);
+        self.opening = 0.0;
+        self.collapsed = false;
+        self.has_items = true;
+    }
+
+    fn start_element(&mut self, left: f32) {
+        if let Some(space) = self.space.take() {
+            self.line += space;
+            self.collapsed = true;
+        }
+        self.opening += left;
+    }
+
+    fn end_element(&mut self, right: f32) {
+        self.line += self.opening + right;
+        self.last_item += self.opening + right;
+        self.widths.min = self.widths.min.max(self.last_item);
+        self.opening = 0.0;
     }
 
     fn end_line(&mut self) {
-        self.widths.max = self.widths.max.max(self.line);
-        self.line = 0.0;
-        self.pending_space = false;
+        self.widths.max = self.widths.max.max(self.line + self.opening);
+        *self = Self {
+            widths: self.widths,
+            ..Self::default()
+        };
     }
 }
 
@@ -110,7 +142,9 @@ impl Builder<'_> {
                     let mut rest = text.as_str();
                     while !rest.is_empty() {
                         let word = rest.trim_start_matches(is_css_space);
-                        measure.pending_space |= word.len() < rest.len();
+                        if word.len() < rest.len() {
+                            measure.add_space(space);
+                        }
                         let end = word.find(is_css_space).unwrap_or(word.len());
                         if end > 0 {
                             let width = self.measure(&word[..end], &style).width;
@@ -118,7 +152,7 @@ impl Builder<'_> {
                                 min: width,
                                 max: width,
                             };
-                            measure.push(widths, space);
+                            measure.push(widths);
                         }
                         rest = &word[end..];
                     }
@@ -139,12 +173,20 @@ impl Builder<'_> {
                     if is_inline || child_style.display == Display::Contents {
                         let children = self.document.node(child)?.children();
                         let inside_inline = inside_inline || is_inline;
+                        let has_edges = is_inline && self.has_inline_edges(&child_style);
+                        let edges = self.resolve_edges(&child_style, 0.0);
+                        if has_edges {
+                            measure.start_element(edges.left_outer());
+                        }
                         self.measure_flow(child, children, inside_inline, measure, depth + 1)?;
+                        if has_edges {
+                            measure.end_element(edges.right_outer());
+                        }
                         continue;
                     }
                     let widths = self.outer_widths(child, depth + 1)?;
                     if inside_inline || is_inline_display(child_style.display) {
-                        measure.push(widths, space);
+                        measure.push(widths);
                     } else {
                         measure.end_line();
                         measure.widths.include(widths);

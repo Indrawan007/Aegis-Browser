@@ -63,7 +63,7 @@ Non-goals PRD: mobile, extension ecosystem, cloud sync, built-in VPN, password m
 Batas MVP yang direkomendasikan (lebih sempit dari seluruh FR):
 
 - **Masuk MVP:** HTML parser, DOM, CSS dasar, block/inline layout, text dan image rendering, JavaScript dasar via Boa, HTTP/HTTPS navigation, cookie, storage partitioning, third-party tracker blocking, permission manager dasar, no telemetry.
-- **Ditunda:** flexbox/grid penuh, OOPIF/site isolation penuh, enkripsi at-rest, disk cache, SVG, media playback, download manager, aksesibilitas penuh, IME lanjutan.
+- **Ditunda:** flexbox/grid penuh, OOPIF/site isolation penuh, enkripsi at-rest, disk cache, SVG interaktif, media playback, download manager, aksesibilitas penuh, IME lanjutan.
 - **Penting:** MVP adalah browser eksperimental, bukan daily driver. Klaim keamanan penuh (SEC-001/002) baru boleh dibuat setelah milestone multiprocess dan sandbox lulus pengujian. Sebelum itu, renderer dapat berjalan in-process untuk mempercepat pengembangan engine.
 
 ---
@@ -321,7 +321,7 @@ flowchart LR
 **Gambar dan font**
 
 - Decode gambar raster (PNG/JPEG/WebP/GIF) dilakukan di renderer yang sudah disandbox, bukan di GPU process, untuk mengurangi attack surface GPU. Ukuran, dimensi, dan jumlah gambar dibatasi.
-- SVG, media playback, dan PDF tidak masuk MVP.
+- SVG statis digambar di renderer dengan `resvg`, tanpa skrip, teks, dan pemuatan dari luar. Media playback dan PDF tidak masuk MVP.
 - Font yang tersedia dibatasi ke font bundle. Ini sekaligus mengurangi fingerprinting melalui enumerasi font sistem. Jika kompatibilitas membutuhkan font sistem, keputusan tersebut harus melalui review privasi.
 
 ### 3.8 Networking dan resource loading

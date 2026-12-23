@@ -7,6 +7,10 @@ pub struct TextMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub line_height: f32,
+    /// Ascent and descent of the font itself, without the leading that
+    /// `line_height` adds. The background of an inline element covers them.
+    pub content_ascent: f32,
+    pub content_descent: f32,
 }
 
 impl TextMetrics {
@@ -17,6 +21,8 @@ impl TextMetrics {
             ascent: 0.0,
             descent: 0.0,
             line_height: 0.0,
+            content_ascent: 0.0,
+            content_descent: 0.0,
         }
     }
 }
@@ -78,6 +84,8 @@ impl TextShaper for SimpleTextShaper {
             ascent: font_size * 0.8,
             descent: font_size * 0.2,
             line_height: Self::line_height(style),
+            content_ascent: font_size * 0.8,
+            content_descent: font_size * 0.2,
         }
     }
 }

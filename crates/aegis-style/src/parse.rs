@@ -16,6 +16,7 @@ use crate::computed::{
 pub enum Longhand {
     Color,
     BackgroundColor,
+    Opacity,
     Display,
     Position,
     Top,
@@ -78,6 +79,7 @@ pub enum Longhand {
 pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Color,
     Longhand::BackgroundColor,
+    Longhand::Opacity,
     Longhand::Display,
     Longhand::Position,
     Longhand::Top,
@@ -151,6 +153,7 @@ impl Longhand {
             "left" => Self::Left,
             "width" => Self::Width,
             "height" => Self::Height,
+            "opacity" => Self::Opacity,
             "min-width" => Self::MinWidth,
             "max-width" => Self::MaxWidth,
             "margin-top" => Self::MarginTop,
@@ -329,6 +332,8 @@ pub enum SpecifiedGridTemplate {
 pub enum SpecifiedValue {
     CssWide(CssWideKeyword),
     Color(SpecifiedColor),
+    /// From 0 to 1.
+    Opacity(f32),
     Display(Display),
     Position(Position),
     Size(SpecifiedSize),
@@ -363,6 +368,19 @@ pub enum SpecifiedValue {
     GridTemplate(SpecifiedGridTemplate),
     GridAutoFlow(GridAutoFlow),
     Gap(LengthPercentage),
+}
+
+/// A number or percentage, clamped to what makes sense.
+fn parse_opacity(values: &[ComponentValue]) -> Option<f32> {
+    let value = match values {
+        [value] => match value.as_token()? {
+            Token::Number { value, .. } => *value,
+            Token::Percentage(value) => *value / 100.0,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    value.is_finite().then(|| value.clamp(0.0, 1.0) as f32)
 }
 
 fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
@@ -777,6 +795,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::Color | Longhand::BackgroundColor => {
             return parse_color_spec(values).map(SpecifiedValue::Color);
         }
+        Longhand::Opacity => SpecifiedValue::Opacity(parse_opacity(values)?),
         Longhand::Display => SpecifiedValue::Display(Display::parse(parse_ident(values)?)?),
         Longhand::Position => SpecifiedValue::Position(Position::parse(parse_ident(values)?)?),
         Longhand::Top | Longhand::Right | Longhand::Bottom | Longhand::Left => {

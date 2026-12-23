@@ -447,6 +447,8 @@ pub struct ComputedStyle {
     pub left: MarginValue,
     pub color: Color,
     pub background_color: Color,
+    /// From 0, invisible, to 1. Applies to the element and its content as a whole.
+    pub opacity: f32,
     pub width: Size,
     pub height: Size,
     /// `Size::Auto` is treated as zero.
@@ -525,6 +527,7 @@ impl ComputedStyle {
             left: MarginValue::Auto,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
+            opacity: 1.0,
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,

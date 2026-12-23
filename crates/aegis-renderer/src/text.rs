@@ -24,6 +24,8 @@ impl TextShaper for FontShaper {
             ascent: font.ascent + half_leading,
             descent: font.descent + half_leading,
             line_height,
+            content_ascent: font.ascent,
+            content_descent: font.descent,
         }
     }
 }

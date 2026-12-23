@@ -17,7 +17,8 @@ mod raster;
 
 pub use color::Rgba;
 pub use display_list::{
-    BorderStyle, DisplayItem, DisplayList, MAX_DISPLAY_ITEMS, PaintBorder, TextPaint, Transform,
+    BorderStyle, DisplayItem, DisplayList, MAX_DISPLAY_ITEMS, MAX_OPACITY_GROUPS, PaintBorder,
+    TextPaint, Transform,
 };
 pub use frame::{
     CompositorFrame, DamageRect, FrameError, Layer, LayerId, MAX_FRAME_LAYERS, decode_frame,

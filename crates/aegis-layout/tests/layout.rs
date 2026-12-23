@@ -2,7 +2,7 @@ use aegis_core::{Rect, Size};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_layout::{
-    BoxKind, ImageSizes, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Side,
+    BoxKind, ImageSizes, LayoutBox, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Side,
     SimpleTextShaper, Viewport,
 };
 use aegis_style::{StyleEngine, StyledDocument};
@@ -823,4 +823,97 @@ fn text_moves_with_its_box() {
             .expect("text box")
     });
     assert_close(b.baseline - b.rect.y, a.baseline - a.rect.y);
+}
+
+/// Boxes of an inline element, one per line.
+fn inline_parts<'a>(document: &Document, tree: &'a LayoutTree, id: &str) -> Vec<&'a LayoutBox> {
+    let node = by_id(document, id);
+    tree.boxes()
+        .iter()
+        .filter(|layout_box| layout_box.kind == BoxKind::Inline && layout_box.node == Some(node))
+        .collect()
+}
+
+fn text_rect(tree: &LayoutTree, text: &str) -> Rect {
+    tree.boxes()
+        .iter()
+        .find(|layout_box| layout_box.text.as_deref() == Some(text))
+        .expect("text box")
+        .rect
+}
+
+#[test]
+fn inline_edges_take_up_horizontal_space() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><div id=line>a<span id=s>bc</span>d</div>",
+        "body { margin: 0; font-size: 10px } \
+         #s { margin: 9px 3px; border: 1px solid; padding: 2px 5px }",
+    );
+    let parts = inline_parts(&document, &tree, "s");
+    let [part] = parts[..] else {
+        panic!("one line means one part: {parts:?}");
+    };
+    let text = text_rect(&tree, "bc");
+    assert_rect(part.rect, Rect::new(9.0, text.y - 3.0, 24.0, 16.0));
+    assert_close(text.x, 15.0);
+    assert_close(text_rect(&tree, "d").x, 36.0);
+    assert_close(rect_for(&document, &tree, "line").height, 12.0);
+}
+
+#[test]
+fn inline_elements_wrap_into_parts() {
+    let css = "body { margin: 0; font-size: 10px } span { padding: 0 5px }";
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><div style='width:24px'><span id=s>aa bb</span></div>\
+         <div style='width:36px'>ccc <span id=t>dd</span></div>",
+        css,
+    );
+    let parts = inline_parts(&document, &tree, "s");
+    let [first, second] = parts[..] else {
+        panic!("two lines mean two parts: {parts:?}");
+    };
+    assert_close(first.rect.width, 17.0);
+    assert_close(first.padding.right, 0.0);
+    assert_close(second.rect.x, 0.0);
+    assert_close(second.rect.width, 17.0);
+    assert_close(second.padding.left, 0.0);
+    assert_close(text_rect(&tree, "bb").x, 0.0);
+
+    // The padding moves to the next line together with the word.
+    let parts = inline_parts(&document, &tree, "t");
+    assert_eq!(parts.len(), 1);
+    assert_close(parts[0].rect.x, 0.0);
+    assert_close(parts[0].rect.width, 22.0);
+}
+
+#[test]
+fn inline_edges_count_towards_the_content_width() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><div id=box>x <a>yy</a> <b></b> z</div>",
+        "body { margin: 0; font-size: 10px } #box { display: inline-block } \
+         a { padding: 0 4px } b { background: red }",
+    );
+    let rect = rect_for(&document, &tree, "box");
+    assert_close(rect.width, 44.0);
+    assert_close(rect.height, 12.0);
+    assert_close(text_rect(&tree, "z").x, 38.0);
+}
+
+#[test]
+fn drawings_get_their_shape_from_the_view_box() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><div style='width:100px'><svg id=fill viewBox='0 0 20 10'/></div>\
+         <svg id=icon width=2em viewBox='0,0,20,10'></svg>\
+         <svg id=plain width=30 height=7></svg>",
+        "body { margin: 0; font-size: 10px }",
+    );
+    for (id, width, height) in [
+        ("fill", 100.0, 50.0),
+        ("icon", 20.0, 10.0),
+        ("plain", 30.0, 7.0),
+    ] {
+        let rect = rect_for(&document, &tree, id);
+        assert_close(rect.width, width);
+        assert_close(rect.height, height);
+    }
 }

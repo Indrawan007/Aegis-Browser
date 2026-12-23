@@ -234,7 +234,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   bukan token stream asli; cycle/kedalaman dibatasi 32 dan variabel yang gagal
   di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
   tetapi `var()` di dalam nama property atau media/selector tidak didukung.
-- **Computed style:** belum ada penanganan `box-sizing`, `opacity`, `z-index`,
+- **Computed style:** `opacity` didukung; belum ada penanganan `box-sizing`, `z-index`,
   `transform`, `float`/`clear`, `white-space`, `cursor`, unit
   viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
 - **Layout:** M3 sudah memiliki box tree, line breaking, text measurement,

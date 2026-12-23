@@ -1,3 +1,4 @@
+mod inline;
 mod lists;
 mod table;
 mod widths;
@@ -42,57 +43,26 @@ impl ContainingBlock {
 
 #[derive(Clone, Debug)]
 enum FlowItem {
-    Text { owner: NodeId, text: String },
-    Atomic { element: NodeId },
-    Break,
-    Element { element: NodeId },
-}
-
-#[derive(Clone, Debug)]
-enum InlineFrag {
     Text {
         owner: NodeId,
         text: String,
-        rel_x: f32,
-        width: f32,
-        height: f32,
-        ascent: f32,
     },
     Atomic {
-        box_id: LayoutBoxId,
+        element: NodeId,
     },
-}
-
-#[derive(Clone, Debug)]
-struct InlineLine {
-    y: f32,
-    used: f32,
-    height: f32,
-    ascent: f32,
-    frags: Vec<InlineFrag>,
-    force: bool,
-}
-
-impl InlineLine {
-    fn new(y: f32, base_height: f32, base_ascent: f32) -> Self {
-        Self {
-            y,
-            used: 0.0,
-            height: base_height,
-            ascent: base_ascent,
-            frags: Vec::new(),
-            force: false,
-        }
-    }
-
-    fn reset(&mut self, y: f32, base_height: f32, base_ascent: f32) {
-        self.y = y;
-        self.used = 0.0;
-        self.height = base_height;
-        self.ascent = base_ascent;
-        self.frags.clear();
-        self.force = false;
-    }
+    Break,
+    Element {
+        element: NodeId,
+    },
+    /// Start of an inline element that has a box of its own. `has_edges` tells
+    /// whether it takes up space without any content.
+    InlineStart {
+        element: NodeId,
+        has_edges: bool,
+    },
+    InlineEnd {
+        has_edges: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +75,14 @@ struct ResolvedEdges {
 impl ResolvedEdges {
     fn horizontal_outer(self) -> f32 {
         self.margin.horizontal() + self.border.horizontal() + self.padding.horizontal()
+    }
+
+    fn left_outer(self) -> f32 {
+        self.margin.left + self.border.left + self.padding.left
+    }
+
+    fn right_outer(self) -> f32 {
+        self.margin.right + self.border.right + self.padding.right
     }
 
     fn vertical_outer(self) -> f32 {
@@ -329,6 +307,8 @@ impl<'a> Builder<'a> {
             ascent: finite_nonneg(metrics.ascent),
             descent: finite_nonneg(metrics.descent),
             line_height: finite_nonneg(metrics.line_height),
+            content_ascent: finite_nonneg(metrics.content_ascent),
+            content_descent: finite_nonneg(metrics.content_descent),
         }
     }
 
@@ -705,7 +685,18 @@ impl<'a> Builder<'a> {
                     let replaced = self.is_replaced(&style, child)?;
                     match style.display {
                         Display::Inline if !replaced => {
+                            let has_edges = self.has_inline_edges(&style);
+                            let has_box = has_edges || paints_inline_box(&style);
+                            if has_box {
+                                out.push(FlowItem::InlineStart {
+                                    element: child,
+                                    has_edges,
+                                });
+                            }
                             out.extend(self.collect_inline_items(child, depth + 1)?);
+                            if has_box {
+                                out.push(FlowItem::InlineEnd { has_edges });
+                            }
                         }
                         Display::Contents => {
                             out.extend(self.collect_flow_items(child, depth + 1)?);
@@ -769,7 +760,18 @@ impl<'a> Builder<'a> {
                             out.extend(self.collect_inline_items(child, depth + 1)?);
                         }
                         Display::Inline if !replaced => {
+                            let has_edges = self.has_inline_edges(&style);
+                            let has_box = has_edges || paints_inline_box(&style);
+                            if has_box {
+                                out.push(FlowItem::InlineStart {
+                                    element: child,
+                                    has_edges,
+                                });
+                            }
                             out.extend(self.collect_inline_items(child, depth + 1)?);
+                            if has_box {
+                                out.push(FlowItem::InlineEnd { has_edges });
+                            }
                         }
                         _ => out.push(FlowItem::Atomic { element: child }),
                     }
@@ -779,383 +781,6 @@ impl<'a> Builder<'a> {
         }
         self.bump_inline_items(out.len())?;
         Ok(out)
-    }
-
-    fn layout_inline_run(
-        &mut self,
-        parent: LayoutBoxId,
-        content: ContainingBlock,
-        parent_style: &ComputedStyle,
-        start_y: f32,
-        items: &[FlowItem],
-        depth: usize,
-    ) -> Result<f32, LayoutError> {
-        if depth > self.limits.max_depth {
-            return Err(LayoutError::LimitExceeded("inline layout depth"));
-        }
-        let base_metrics = self.measure("", parent_style);
-        let base_height = base_metrics
-            .line_height
-            .max(parent_style.font_size.max(0.0));
-        let base_ascent = base_metrics
-            .ascent
-            .max(parent_style.font_size.max(0.0) * 0.8);
-        let mut line = InlineLine::new(start_y, base_height, base_ascent);
-        let mut pending_space = false;
-        let available = content.rect.width.max(0.0);
-
-        for item in items {
-            match item {
-                FlowItem::Text { owner, text } => {
-                    let style = self.element_style(*owner)?;
-                    let mut word = String::new();
-                    for ch in text.chars() {
-                        if is_css_space(ch) {
-                            if !word.is_empty() {
-                                self.push_inline_word(
-                                    parent,
-                                    content,
-                                    parent_style,
-                                    &mut line,
-                                    *owner,
-                                    &style,
-                                    &word,
-                                    &mut pending_space,
-                                    available,
-                                    base_height,
-                                    base_ascent,
-                                )?;
-                                word.clear();
-                            }
-                            pending_space = true;
-                        } else {
-                            word.push(ch);
-                        }
-                    }
-                    if !word.is_empty() {
-                        self.push_inline_word(
-                            parent,
-                            content,
-                            parent_style,
-                            &mut line,
-                            *owner,
-                            &style,
-                            &word,
-                            &mut pending_space,
-                            available,
-                            base_height,
-                            base_ascent,
-                        )?;
-                    }
-                }
-                FlowItem::Break => {
-                    line.force = true;
-                    self.finish_inline_line(
-                        parent,
-                        &mut line,
-                        content,
-                        parent_style,
-                        available,
-                        base_height,
-                        base_ascent,
-                    )?;
-                    pending_space = false;
-                }
-                FlowItem::Atomic { element } | FlowItem::Element { element } => {
-                    let style = self.element_style(*element)?;
-                    let replaced = self.is_replaced(&style, *element)?;
-                    let forced_width = if style.width == Size::Auto && !replaced {
-                        Some(
-                            self.intrinsic_width(*element, available, depth + 1)?
-                                .min(available),
-                        )
-                    } else {
-                        None
-                    };
-                    let child = self.layout_element(
-                        *element,
-                        content,
-                        Point::default(),
-                        forced_width,
-                        None,
-                        depth + 1,
-                    )?;
-                    let child_box = self.box_ref(child)?;
-                    let outer_width = child_box.outer_width();
-                    let outer_height = child_box.outer_height();
-
-                    let space_width = if pending_space && line.used > 0.0 {
-                        self.measure(" ", parent_style).width
-                    } else {
-                        0.0
-                    };
-                    if !line.frags.is_empty()
-                        && line.used + space_width + outer_width > available + EPSILON
-                    {
-                        self.finish_inline_line(
-                            parent,
-                            &mut line,
-                            content,
-                            parent_style,
-                            available,
-                            base_height,
-                            base_ascent,
-                        )?;
-                    }
-                    if pending_space && line.used > 0.0 {
-                        let space = self.measure(" ", parent_style).width;
-                        line.used += space;
-                    }
-                    pending_space = false;
-                    self.translate_box(child, content.rect.x + line.used, line.y)?;
-                    line.frags.push(InlineFrag::Atomic { box_id: child });
-                    line.used += outer_width;
-                    line.height = line.height.max(outer_height);
-                    line.ascent = line.ascent.max(outer_height);
-                }
-            }
-        }
-
-        if !line.frags.is_empty() {
-            self.finish_inline_line(
-                parent,
-                &mut line,
-                content,
-                parent_style,
-                available,
-                base_height,
-                base_ascent,
-            )?;
-        }
-        Ok(line.y)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_inline_word(
-        &mut self,
-        parent: LayoutBoxId,
-        content: ContainingBlock,
-        parent_style: &ComputedStyle,
-        line: &mut InlineLine,
-        owner: NodeId,
-        style: &ComputedStyle,
-        word: &str,
-        pending_space: &mut bool,
-        available: f32,
-        base_height: f32,
-        base_ascent: f32,
-    ) -> Result<(), LayoutError> {
-        let metrics = self.measure(word, style);
-        let space_width = if *pending_space && line.used > 0.0 {
-            self.measure(" ", style).width
-        } else {
-            0.0
-        };
-        if !line.frags.is_empty() && line.used + space_width + metrics.width > available + EPSILON {
-            self.finish_inline_line(
-                parent,
-                line,
-                content,
-                parent_style,
-                available,
-                base_height,
-                base_ascent,
-            )?;
-        }
-        if *pending_space && line.used > 0.0 {
-            let space = self.measure(" ", style).width;
-            line.used += space;
-        }
-        *pending_space = false;
-
-        if metrics.width <= available + EPSILON || line.used <= EPSILON {
-            if line.frags.is_empty() && metrics.width > available + EPSILON {
-                return self.push_split_word(
-                    parent,
-                    content,
-                    parent_style,
-                    line,
-                    owner,
-                    style,
-                    word,
-                    &metrics,
-                    available,
-                    base_height,
-                    base_ascent,
-                );
-            }
-            self.push_text_frag(line, owner, word.to_owned(), metrics, style);
-            return Ok(());
-        }
-        self.push_split_word(
-            parent,
-            content,
-            parent_style,
-            line,
-            owner,
-            style,
-            word,
-            &metrics,
-            available,
-            base_height,
-            base_ascent,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_split_word(
-        &mut self,
-        parent: LayoutBoxId,
-        content: ContainingBlock,
-        parent_style: &ComputedStyle,
-        line: &mut InlineLine,
-        owner: NodeId,
-        style: &ComputedStyle,
-        word: &str,
-        metrics: &TextMetrics,
-        available: f32,
-        base_height: f32,
-        base_ascent: f32,
-    ) -> Result<(), LayoutError> {
-        let chars: Vec<char> = word.chars().collect();
-        let mut index = 0;
-        while index < chars.len() {
-            let mut chunk = String::new();
-            let mut chunk_width = 0.0;
-            while index < chars.len() {
-                let ch = chars[index];
-                let width = self.measure(&ch.to_string(), style).width;
-                let limit = (available - line.used).max(0.0);
-                if !chunk.is_empty() && chunk_width + width > limit + EPSILON {
-                    break;
-                }
-                chunk.push(ch);
-                chunk_width += width;
-                index += 1;
-            }
-            if chunk.is_empty() {
-                break;
-            }
-            let mut chunk_metrics = *metrics;
-            chunk_metrics.width = chunk_width;
-            self.push_text_frag(line, owner, chunk, chunk_metrics, style);
-            if index < chars.len() {
-                self.finish_inline_line(
-                    parent,
-                    line,
-                    content,
-                    parent_style,
-                    available,
-                    base_height,
-                    base_ascent,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn push_text_frag(
-        &self,
-        line: &mut InlineLine,
-        owner: NodeId,
-        text: String,
-        metrics: TextMetrics,
-        style: &ComputedStyle,
-    ) {
-        let height = metrics
-            .line_height
-            .max(metrics.ascent + metrics.descent)
-            .max(style.font_size.max(0.0));
-        line.frags.push(InlineFrag::Text {
-            owner,
-            text,
-            rel_x: line.used,
-            width: metrics.width,
-            height,
-            ascent: metrics.ascent,
-        });
-        line.used += metrics.width;
-        line.height = line.height.max(height);
-        line.ascent = line.ascent.max(metrics.ascent);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn finish_inline_line(
-        &mut self,
-        parent: LayoutBoxId,
-        line: &mut InlineLine,
-        content: ContainingBlock,
-        parent_style: &ComputedStyle,
-        available: f32,
-        base_height: f32,
-        base_ascent: f32,
-    ) -> Result<(), LayoutError> {
-        if line.frags.is_empty() && !line.force {
-            return Ok(());
-        }
-        let offset = match parent_style.text_align {
-            TextAlign::Center | TextAlign::LegacyCenter => ((available - line.used) / 2.0).max(0.0),
-            TextAlign::Right | TextAlign::End | TextAlign::LegacyRight => {
-                (available - line.used).max(0.0)
-            }
-            TextAlign::Left | TextAlign::LegacyLeft | TextAlign::Start | TextAlign::Justify => 0.0,
-        };
-        let line_id = self.alloc_box(BoxKind::Line, None)?;
-        let line_height = line.height.max(base_height).max(0.0);
-        let baseline = line.y + line.ascent.max(base_ascent);
-        let frags = std::mem::take(&mut line.frags);
-        for frag in frags {
-            match frag {
-                InlineFrag::Text {
-                    owner,
-                    text,
-                    rel_x,
-                    width,
-                    height,
-                    ascent,
-                } => {
-                    if self.text_fragments >= self.limits.max_text_fragments {
-                        return Err(LayoutError::LimitExceeded("text fragment count"));
-                    }
-                    self.text_fragments += 1;
-                    let text_id = self.alloc_box(BoxKind::Text, Some(owner))?;
-                    let rect = Rect::new(
-                        content.rect.x + offset + rel_x,
-                        baseline - ascent,
-                        finite_nonneg(width),
-                        finite_nonneg(height),
-                    );
-                    let text_box = self.box_mut(text_id)?;
-                    text_box.rect = rect;
-                    text_box.content_rect = rect;
-                    text_box.text = Some(text);
-                    text_box.baseline = baseline;
-                    text_box.scroll_width = rect.width;
-                    text_box.scroll_height = rect.height;
-                    self.box_mut(line_id)?.children.push(text_id);
-                }
-                InlineFrag::Atomic { box_id } => {
-                    self.translate_box(box_id, offset, 0.0)?;
-                    self.box_mut(line_id)?.children.push(box_id);
-                }
-            }
-        }
-        let rect = Rect::new(
-            content.rect.x,
-            line.y,
-            finite_nonneg(content.rect.width),
-            line_height,
-        );
-        {
-            let line_box = self.box_mut(line_id)?;
-            line_box.rect = rect;
-            line_box.content_rect = rect;
-            line_box.scroll_width = rect.width;
-            line_box.scroll_height = rect.height;
-        }
-        self.box_mut(parent)?.children.push(line_id);
-        line.reset(line.y + line_height, base_height, base_ascent);
-        Ok(())
     }
 
     /// Lay out bare text as an anonymous block box with inline line boxes.
@@ -2651,7 +2276,15 @@ impl<'a> Builder<'a> {
                         let child_height =
                             self.intrinsic_height(child, available_width, depth + 1)?;
                         inline_width += child_width + edges.horizontal_outer();
-                        inline_height = inline_height.max(child_height + edges.vertical_outer());
+                        // The vertical edges of plain inline elements overlap other lines.
+                        let vertical = if child_style.display == Display::Inline
+                            && !self.is_replaced(&child_style, child)?
+                        {
+                            0.0
+                        } else {
+                            edges.vertical_outer()
+                        };
+                        inline_height = inline_height.max(child_height + vertical);
                     } else {
                         if inline_width > 0.0 {
                             let lines = (inline_width / line_width).ceil().max(1.0);
@@ -2722,6 +2355,7 @@ impl<'a> Builder<'a> {
             .map(|size| (size.width, size.height));
         // Without the image, its attributes still tell the shape.
         let ratio = natural
+            .or_else(|| self.view_box_size(element))
             .or_else(|| {
                 Some((
                     self.number_attribute(element, "width")?,
@@ -2736,14 +2370,46 @@ impl<'a> Builder<'a> {
         let height = height.or_else(|| resolve_size_height(style.height, None));
         let used_width = width.unwrap_or(match (height, ratio) {
             (Some(height), Some(ratio)) => height * ratio,
+            // A drawing with a shape but no size fills its container.
+            (None, Some(_)) if container_width > 0.0 && self.view_box_size(element).is_some() => {
+                container_width
+            }
             _ => natural_width,
         });
         let used_width = limit_width(used_width, style, container_width);
         let used_height = height.unwrap_or_else(|| match ratio {
-            Some(ratio) if natural.is_some() || width.is_some() => used_width / ratio,
+            Some(ratio)
+                if natural.is_some()
+                    || width.is_some()
+                    || self.view_box_size(element).is_some() =>
+            {
+                used_width / ratio
+            }
             _ => natural_height,
         });
         (finite_nonneg(used_width), finite_nonneg(used_height))
+    }
+
+    /// Size of the coordinate system of an `<svg>` element, which gives it its
+    /// shape.
+    fn view_box_size(&self, element: NodeId) -> Option<(f32, f32)> {
+        if self.tag_name(element).ok()? != "svg" {
+            return None;
+        }
+        let value = self.document.attribute(element, "viewbox").ok()??;
+        let numbers: Vec<f32> = value
+            .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+            .filter(|part| !part.is_empty())
+            .map_while(|part| part.parse().ok())
+            .collect();
+        match numbers[..] {
+            [_, _, width, height]
+                if width > 0.0 && height > 0.0 && (width / height).is_finite() =>
+            {
+                Some((width, height))
+            }
+            _ => None,
+        }
     }
 
     fn number_attribute(&self, element: NodeId, name: &str) -> Option<f32> {
@@ -2879,6 +2545,9 @@ impl<'a> Builder<'a> {
                         self.collect_flow_children(child, inside_inline, depth + 1, out)?;
                         continue;
                     } else if style.display == Display::Inline && !replaced {
+                        if self.has_inline_edges(&style) {
+                            out.push(FlowChild::Inline);
+                        }
                         self.collect_flow_children(child, true, depth + 1, out)?;
                         continue;
                     } else if inside_inline || is_inline_display(style.display) {
@@ -2894,6 +2563,15 @@ impl<'a> Builder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether an inline element takes up horizontal space of its own.
+    fn has_inline_edges(&self, style: &ComputedStyle) -> bool {
+        // Any width other than zero reveals percentages.
+        let edges = self.resolve_edges(style, 1.0);
+        [edges.margin, edges.border, edges.padding]
+            .iter()
+            .any(|sides| sides.left != 0.0 || sides.right != 0.0)
     }
 
     fn resolve_edges(&self, style: &ComputedStyle, width_basis: f32) -> ResolvedEdges {
@@ -2981,9 +2659,20 @@ const fn is_css_space(ch: char) -> bool {
 
 /// Whether an inline run is only the whitespace between two blocks.
 fn is_blank_run(items: &[FlowItem]) -> bool {
-    items
-        .iter()
-        .all(|item| matches!(item, FlowItem::Text { text, .. } if is_blank(text)))
+    items.iter().all(|item| match item {
+        FlowItem::Text { text, .. } => is_blank(text),
+        FlowItem::InlineStart { has_edges, .. } | FlowItem::InlineEnd { has_edges } => !has_edges,
+        _ => false,
+    })
+}
+
+/// Whether something of an inline element shows apart from its content, or its
+/// content is painted as a group.
+fn paints_inline_box(style: &ComputedStyle) -> bool {
+    style.background_color.a > 0
+        || style.border_top_width > 0.0
+        || style.border_bottom_width > 0.0
+        || style.opacity < 1.0
 }
 
 fn is_blank(text: &str) -> bool {

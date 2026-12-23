@@ -1,7 +1,10 @@
 use std::io::Cursor;
+use std::sync::Arc;
 
 use aegis_compositor::ImageBitmap;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+use crate::svg::{SvgImage, looks_like_svg};
 
 /// Largest number of bytes a decoded pixel can take: 16-bit RGBA.
 const MAX_BYTES_PER_PIXEL: u64 = 8;
@@ -11,12 +14,45 @@ const DECODER_OVERHEAD: u64 = 1024 * 1024;
 /// Why an image could not be decoded.
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
-    #[error("only PNG and JPEG images are supported")]
+    #[error("only PNG, JPEG, and SVG images are supported")]
     UnsupportedFormat,
     #[error("the image has {width}x{height} pixels, more than the {limit} allowed")]
     TooLarge { width: u32, height: u32, limit: u64 },
     #[error("invalid image: {0}")]
     Invalid(#[from] image::ImageError),
+    #[error("invalid SVG image: {0}")]
+    InvalidSvg(String),
+}
+
+/// An image that can be shown in an `<img>` element.
+#[derive(Clone, Debug)]
+pub enum LoadedImage {
+    Bitmap(Arc<ImageBitmap>),
+    Svg(Arc<SvgImage>),
+}
+
+impl From<Arc<ImageBitmap>> for LoadedImage {
+    fn from(image: Arc<ImageBitmap>) -> Self {
+        Self::Bitmap(image)
+    }
+}
+
+impl From<Arc<SvgImage>> for LoadedImage {
+    fn from(image: Arc<SvgImage>) -> Self {
+        Self::Svg(image)
+    }
+}
+
+/// Decode a PNG or JPEG file with at most `max_pixels` pixels, or parse an SVG
+/// file, whose size does not matter.
+pub fn load_image(bytes: &[u8], max_pixels: u64) -> Result<LoadedImage, ImageError> {
+    match decode_image(bytes, max_pixels) {
+        Ok(image) => Ok(LoadedImage::Bitmap(Arc::new(image))),
+        Err(ImageError::UnsupportedFormat) if looks_like_svg(bytes) => {
+            Ok(LoadedImage::Svg(Arc::new(SvgImage::parse(bytes)?)))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Decode a PNG or JPEG file with at most `max_pixels` pixels.

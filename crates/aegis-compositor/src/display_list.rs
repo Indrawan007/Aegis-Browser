@@ -5,6 +5,8 @@ use crate::{CompositorError, Rgba};
 
 /// Upper bound on paint commands in a single display list.
 pub const MAX_DISPLAY_ITEMS: usize = 1_000_000;
+/// Deepest accepted nesting of opacity groups.
+pub const MAX_OPACITY_GROUPS: usize = 64;
 const MAX_NESTING: usize = 64;
 const MAX_TEXT_BYTES: usize = 1 << 20;
 
@@ -145,6 +147,25 @@ pub struct TextPaint {
     pub color: Rgba,
 }
 
+impl TextPaint {
+    /// The area between the ascent and descent of the font. Single glyphs can
+    /// reach a little further.
+    pub(crate) fn bounds(&self) -> Rect {
+        let typeface = Typeface::new(
+            FontFamily::resolve([&self.font_family]),
+            self.font_weight,
+            self.italic,
+        );
+        let metrics = typeface.metrics(self.font_size);
+        Rect::new(
+            self.origin.x,
+            self.origin.y - metrics.ascent,
+            typeface.text_width(&self.text, self.font_size),
+            metrics.ascent + metrics.descent,
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
     FillRect {
@@ -155,7 +176,8 @@ pub enum DisplayItem {
     Text(TextPaint),
     /// An image stretched to `rect`. The pixels are looked up by `image_id` in
     /// the [`crate::ImageStore`] passed to the rasterizer. An image that is not
-    /// there, because it is loading or broken, shows as a box filled with `color`.
+    /// there, because it is loading or broken, shows as a box filled with `color`,
+    /// or as nothing if that is transparent.
     Image {
         rect: Rect,
         image_id: u64,
@@ -169,6 +191,12 @@ pub enum DisplayItem {
         transform: Transform,
     },
     PopTransform,
+    /// Paint the items up to the matching `PopOpacity` together, then blend the
+    /// result with `opacity`, which is between 0 and 1.
+    PushOpacity {
+        opacity: f32,
+    },
+    PopOpacity,
 }
 
 /// An ordered, pointer-free paint command list.
@@ -242,13 +270,23 @@ impl DisplayList {
         self.items.push(DisplayItem::PopTransform);
     }
 
-    /// Check bounds, finite values, and balanced clip/transform stacks.
+    pub fn push_opacity(&mut self, opacity: f32) {
+        self.items.push(DisplayItem::PushOpacity { opacity });
+    }
+
+    pub fn pop_opacity(&mut self) {
+        self.items.push(DisplayItem::PopOpacity);
+    }
+
+    /// Check bounds, finite values, and balanced clip/transform/opacity stacks.
     pub fn validate(&self) -> Result<(), CompositorError> {
         if self.items.len() > MAX_DISPLAY_ITEMS {
             return Err(CompositorError::LimitExceeded("display list item count"));
         }
         let mut clip_depth = 0_usize;
         let mut transform_depth = 0_usize;
+        // Clip and transform depth at the start of each open opacity group.
+        let mut groups: Vec<(usize, usize)> = Vec::new();
         for item in &self.items {
             match item {
                 DisplayItem::FillRect { rect, .. } | DisplayItem::Image { rect, .. } => {
@@ -286,7 +324,7 @@ impl DisplayList {
                     }
                 }
                 DisplayItem::PopClip => {
-                    if clip_depth == 0 {
+                    if clip_depth == groups.last().map_or(0, |group| group.0) {
                         return Err(CompositorError::InvalidFrame(
                             "unbalanced PopClip in display list",
                         ));
@@ -305,18 +343,36 @@ impl DisplayList {
                     }
                 }
                 DisplayItem::PopTransform => {
-                    if transform_depth == 0 {
+                    if transform_depth == groups.last().map_or(0, |group| group.1) {
                         return Err(CompositorError::InvalidFrame(
                             "unbalanced PopTransform in display list",
                         ));
                     }
                     transform_depth -= 1;
                 }
+                DisplayItem::PushOpacity { opacity } => {
+                    if !(0.0..=1.0).contains(opacity) {
+                        return Err(CompositorError::InvalidFrame(
+                            "opacity must be between 0 and 1",
+                        ));
+                    }
+                    groups.push((clip_depth, transform_depth));
+                    if groups.len() > MAX_OPACITY_GROUPS {
+                        return Err(CompositorError::LimitExceeded("opacity nesting"));
+                    }
+                }
+                DisplayItem::PopOpacity => {
+                    if groups.pop() != Some((clip_depth, transform_depth)) {
+                        return Err(CompositorError::InvalidFrame(
+                            "unbalanced PopOpacity in display list",
+                        ));
+                    }
+                }
             }
         }
-        if clip_depth != 0 || transform_depth != 0 {
+        if clip_depth != 0 || transform_depth != 0 || !groups.is_empty() {
             return Err(CompositorError::InvalidFrame(
-                "unbalanced clip/transform stack",
+                "unbalanced clip/transform/opacity stack",
             ));
         }
         Ok(())
@@ -336,19 +392,7 @@ impl DisplayList {
                     union_rect(&mut bounds, transform.apply_rect(*rect));
                 }
                 DisplayItem::Text(text) => {
-                    let typeface = Typeface::new(
-                        FontFamily::resolve([&text.font_family]),
-                        text.font_weight,
-                        text.italic,
-                    );
-                    let metrics = typeface.metrics(text.font_size);
-                    let rect = Rect::new(
-                        text.origin.x,
-                        text.origin.y - metrics.ascent,
-                        typeface.text_width(&text.text, text.font_size),
-                        metrics.ascent + metrics.descent,
-                    );
-                    union_rect(&mut bounds, transform.apply_rect(rect));
+                    union_rect(&mut bounds, transform.apply_rect(text.bounds()));
                 }
                 DisplayItem::PushClip { rect } => {
                     union_rect(&mut bounds, transform.apply_rect(*rect));
@@ -362,7 +406,9 @@ impl DisplayList {
                         transform = previous;
                     }
                 }
-                DisplayItem::PopClip => {}
+                DisplayItem::PopClip
+                | DisplayItem::PushOpacity { .. }
+                | DisplayItem::PopOpacity => {}
             }
         }
         bounds
@@ -384,7 +430,7 @@ fn validate_rect(rect: Rect) -> Result<(), CompositorError> {
     Ok(())
 }
 
-fn union_rect(bounds: &mut Option<Rect>, rect: Rect) {
+pub(crate) fn union_rect(bounds: &mut Option<Rect>, rect: Rect) {
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }

@@ -466,3 +466,65 @@ fn bitmaps_need_a_matching_buffer() {
     assert!(ImageBitmap::from_rgba8(0, 1, &[]).is_none());
     assert!(ImageBitmap::from_rgba8(u32::MAX, u32::MAX, &[0; 4]).is_none());
 }
+
+#[test]
+fn opacity_groups_blend_their_items_as_a_whole() {
+    // Large enough to be painted in several strips.
+    let (width, height) = (2048.0, 1200.0);
+    let mut list = DisplayList::new();
+    list.push_transform(Transform::translation(2.0, 0.0));
+    list.push_opacity(0.5);
+    let area = Rect::new(0.0, 0.0, width, height);
+    list.fill_rect(area, Rgba::new(255, 0, 0, 255));
+    list.push_clip(Rect::new(0.0, 0.0, 100.0, height));
+    list.fill_rect(area, Rgba::new(0, 0, 255, 255));
+    list.push_opacity(0.0);
+    list.fill_rect(area, Rgba::BLACK);
+    list.pop_opacity();
+    list.pop_clip();
+    list.pop_opacity();
+    list.pop_transform();
+
+    let mut frame = CompositorFrame::new(Size { width, height });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(LayerId(0), area, list));
+    let decoded = decode_frame(&encode_frame(&frame).expect("encode")).expect("decode");
+    assert_eq!(decoded, frame);
+
+    let image = SoftwareRasterizer::new().rasterize(&frame).expect("raster");
+    for y in [0, 511, 512, 1199] {
+        assert_eq!(image.pixel(1, y), Some(Rgba::WHITE));
+        assert_eq!(image.pixel(50, y), Some(Rgba::new(127, 127, 255, 255)));
+        assert_eq!(image.pixel(150, y), Some(Rgba::new(255, 127, 127, 255)));
+    }
+}
+
+#[test]
+fn opacity_groups_must_be_balanced() {
+    type Build = fn(&mut DisplayList);
+    let invalid: [Build; 5] = [
+        |list| list.push_opacity(0.5),
+        |list| list.pop_opacity(),
+        |list| {
+            list.push_opacity(f32::NAN);
+            list.pop_opacity();
+        },
+        |list| {
+            list.push_opacity(0.5);
+            list.push_clip(Rect::new(0.0, 0.0, 1.0, 1.0));
+            list.pop_opacity();
+            list.pop_clip();
+        },
+        |list| {
+            list.push_transform(Transform::IDENTITY);
+            list.push_opacity(0.5);
+            list.pop_transform();
+            list.pop_opacity();
+        },
+    ];
+    for (index, build) in invalid.into_iter().enumerate() {
+        let mut list = DisplayList::new();
+        build(&mut list);
+        assert!(list.validate().is_err(), "list {index}");
+    }
+}

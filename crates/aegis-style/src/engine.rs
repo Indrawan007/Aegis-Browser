@@ -539,7 +539,11 @@ fn presentational_hints(
         _ => &[],
     };
     for &name in sizes {
-        if let Some(value) = attribute(name)?.and_then(parse_dimension_attribute) {
+        let value = attribute(name)?.and_then(|value| match tag {
+            "svg" => Some(parse_svg_length(value)),
+            _ => parse_dimension_attribute(value),
+        });
+        if let Some(value) = value {
             hint(name, &value);
         }
     }
@@ -629,6 +633,16 @@ fn presentational_hints(
         }
     }
     Ok(hints)
+}
+
+/// A size in SVG is a CSS length that can lack its unit.
+fn parse_svg_length(value: &str) -> String {
+    let value = value.trim();
+    if value.parse::<f32>().is_ok() {
+        format!("{value}px")
+    } else {
+        value.to_owned()
+    }
 }
 
 /// The `border` attribute of a table. Without a valid number it means 1.
@@ -1277,6 +1291,7 @@ fn apply_longhand(
             style.flex_direction = *value;
         }
         (Longhand::FlexWrap, SpecifiedValue::FlexWrap(value)) => style.flex_wrap = *value,
+        (Longhand::Opacity, SpecifiedValue::Opacity(value)) => style.opacity = *value,
         (Longhand::FlexGrow, SpecifiedValue::FlexGrow(value)) => style.flex_grow = *value,
         (Longhand::FlexShrink, SpecifiedValue::FlexShrink(value)) => style.flex_shrink = *value,
         (Longhand::FlexBasis, SpecifiedValue::FlexBasis(value)) => {
@@ -1516,6 +1531,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::OverflowY => target.overflow_y = source.overflow_y,
         Longhand::FlexDirection => target.flex_direction = source.flex_direction,
         Longhand::FlexWrap => target.flex_wrap = source.flex_wrap,
+        Longhand::Opacity => target.opacity = source.opacity,
         Longhand::FlexGrow => target.flex_grow = source.flex_grow,
         Longhand::FlexShrink => target.flex_shrink = source.flex_shrink,
         Longhand::FlexBasis => target.flex_basis = source.flex_basis,

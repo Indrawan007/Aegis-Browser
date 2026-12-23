@@ -20,8 +20,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `aegis-text`, dan `aegis-compositor` (serta `aegis-core`/`aegis-css` untuk tipe
   pendukung). Renderer hanya bekerja pada dokumen in-memory dan tidak mengakses
   jaringan; pemanggil mengambil gambar dan stylesheet eksternal, lalu menyerahkan
-  gambar lewat `decode_image` dan `Renderer::set_image`. Decoding memakai crate
-  `image` dengan hanya PNG dan JPEG aktif.
+  gambar lewat `load_image` dan `Renderer::set_image`. Decoding memakai crate
+  `image` dengan hanya PNG dan JPEG aktif. SVG digambar dengan crate `resvg` tanpa
+  fitur bawaannya, yaitu tanpa teks, font sistem, dan gambar di dalam SVG.
 - Semua crate memakai `#![forbid(unsafe_code)]`, edition 2024, dan tidak
   melakukan telemetry atau koneksi jaringan. Allowlist dependency diperiksa
   oleh `scripts/check_deps.py`.
@@ -46,7 +47,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `scrollable_x`, `scrollable_y`. Metode bantu: `padding_box()`,
   `margin_box()`, `outer_width()`, `outer_height()`.
 - `BoxKind`: `Block`, `InlineBlock`, `Flex`, `Grid`, `Table`, `TableRowGroup`,
-  `TableRow`, `TableCell`, `Line`, `Text`, `Replaced`, `AnonymousBlock`. Pada sel
+  `TableRow`, `TableCell`, `Line`, `Inline`, `Text`, `Replaced`, `AnonymousBlock`.
+  Elemen inline punya satu box `Inline` per baris, di dalam box `Line`. Pada sel
   dengan border yang digabung, `border_sources` menunjuk elemen asal tiap sisinya.
 - `LayoutLimits`: `max_boxes`, `max_depth`, `max_text_fragments`,
   `max_inline_items` (default 250k box, depth 512, 1M fragmen, 1M inline
@@ -55,9 +57,10 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ### `aegis-compositor`
 
 - `DisplayList` berisi `FillRect`, `Border(PaintBorder)`, `Text(TextPaint)`,
-  `Image`, `PushClip`/`PopClip`, dan `PushTransform`/`PopTransform` (translasi
-  dan skala axis-aligned). `validate()` memeriksa keseimbangan stack, angka
-  finite, batas item (1.000.000), nesting (64), dan ukuran teks.
+  `Image`, `PushClip`/`PopClip`, `PushTransform`/`PopTransform` (translasi
+  dan skala axis-aligned), dan `PushOpacity`/`PopOpacity`. `validate()` memeriksa
+  keseimbangan stack (clip dan transform harus ditutup di dalam grup opacity yang
+  sama), angka finite, batas item (1.000.000), nesting (64), dan ukuran teks.
 - `CompositorFrame` berisi ukuran, warna background, `Layer` (bounds, offset,
   display list), dan rect damage. Validasi membatasi ukuran frame, jumlah
   layer (4096), jumlah damage rect (100.000), serta item/teks.
@@ -66,7 +69,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - `SoftwareRasterizer` + `RasterImage`: rasterisasi RGBA8 deterministik untuk
   background, rect, border, clip, transform translasi/skala, teks
   anti-alias dari `aegis-text`, dan gambar. Batas raster 8192px per sisi dan
-  64M pixel. `rasterize_with_images` menerima `ImageStore` berisi `ImageBitmap`;
+  64M pixel. Grup opacity digambar dalam potongan maksimum 1024x1024 pixel.
+  `rasterize_with_images` menerima `ImageStore` berisi `ImageBitmap`;
   gambar yang tidak ada di sana digambar sebagai placeholder.
 
 ### `aegis-renderer`
@@ -99,8 +103,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Margin horizontal `auto` pada block dengan lebar eksplisit membagi ruang
   tersisa dan mendukung centering, begitu juga block yang dipersempit
   `max-width` (`px`, persen, atau `none`). `min-width` mengalahkan `max-width`.
-- Elemen `img` dan `svg` adalah replaced element. Isi SVG belum digambar; hanya
-  ruangnya yang disediakan. Atribut `width`/`height` setara dengan
+- Elemen `img` dan `svg` adalah replaced element. Rasio `svg` diambil dari
+  `viewBox`; tanpa ukuran sama sekali, `svg` mengisi lebar induknya. Atribut `width`/`height` setara dengan
   CSS yang paling lemah; sisi yang tidak ditentukan mengikuti rasio aspek gambar,
   dan tanpa ukuran sama sekali dipakai ukuran aslinya. Selama gambar belum ada,
   rasio diambil dari kedua atribut itu, dan ukuran bawaannya 300x150.
@@ -135,16 +139,18 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   baru. `text-align: left/start/justify`, `right/end`, dan `center` diterapkan
   pada fragmen baris.
 - `display: inline` dan `display: contents` di-flatten ke run inline induk.
+  Margin, border, dan padding horizontal elemen inline menempati ruang: sisi kiri
+  pada bagian pertama dan sisi kanan pada bagian terakhir bila elemen terpotong
+  baris. Sisi vertikalnya digambar tetapi tidak menambah tinggi baris. Elemen hanya
+  mendapat box `Inline` bila ada sisi, background, atau opacity yang terlihat.
   `inline-block`, `inline-flex`, `inline-grid`, `inline-table`, replaced inline
   (`img`), dan elemen `inline` yang diposisikan absolute/fixed menjadi atomic
   box pada line box.
 - Baseline teks memakai `TextShaper`. Atomic box pada baris saat ini
   diletakkan dengan aproksimasi alignment bawah terhadap baseline gabungan;
   `vertical-align` baru berlaku pada sel tabel.
-- Elemen `display: inline` biasa belum menghasilkan box sendiri, sehingga
-  background, border, padding, dan offset `position: relative` pada elemen
-  inline yang di-flatten belum dipaint/diterapkan. Gunakan `inline-block`
-  atau `block` untuk dekorasi box.
+- Offset `position: relative` pada elemen inline belum diterapkan. Block di dalam
+  elemen inline diperlakukan seperti `inline-block`, bukan memecah elemen itu.
 
 ### Flexbox (FR-LAYOUT-004)
 
@@ -247,7 +253,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Paint menggambar background color, border per sisi, teks beserta garis bawah
   dan coretnya, dan gambar `img`; background root (atau `<body>`) mengisi seluruh
   viewport. Clipping overflow dan translasi scroll diterapkan lewat
-  display list. Belum ada gradient, `border-radius`, `box-shadow`, opacity,
+  display list. Belum ada gradient CSS, `border-radius`, `box-shadow`,
   z-index/stacking context, transform CSS, atau layerisasi kompleks; renderer
   saat ini menghasilkan satu layer frame.
 - `SoftwareRasterizer` memakai blend source-over dengan coverage untuk tepi
@@ -255,20 +261,37 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   baseline dibulatkan ke pixel. Tepi gambar dibulatkan ke pixel; gambar yang
   diperkecil diambil dari versi setengah ukurannya, lalu diinterpolasi bilinear.
   Belum ada backend GPU/wgpu pada milestone ini; software rasterizer adalah fallback deterministik yang dapat diuji.
+- `opacity` berlaku pada elemen beserta isinya sebagai satu grup. Box absolute/fixed
+  yang digambar di luar induknya memakai opacity induk itu, tetapi dicampur sebagai
+  grup terpisah, sehingga bagian yang bertumpuk tampak lebih pekat. Di atas 64 grup
+  bersarang, opacity diabaikan.
 - Frame dapat di-encode/decode dengan format `AEGISFR1`; decoder membatasi
   alokasi berdasarkan ukuran input dan memvalidasi ulang frame.
+
+### SVG
+
+- File SVG dari `<img>` dan elemen `<svg>` di halaman digambar pada ukuran tampilnya,
+  sehingga tetap tajam. File `.svgz` dan teks di dalam SVG belum didukung.
+- SVG tidak pernah memuat file, alamat, atau gambar lain, dan skripnya tidak jalan.
+- CSS halaman tidak berlaku di dalam `<svg>`, kecuali `color` elemen `<svg>` (untuk
+  `currentColor`) dan `display: none`. Atribut, `style`, dan `<style>` di dalam SVG
+  itu sendiri berlaku. `foreignObject` dan referensi ke `<svg>` lain dilewati.
+- Batas per gambar: sumber 2 MB, 500.000 elemen setelah semua referensi (`<use>`,
+  pattern, mask, dan sejenisnya) dihitung ulang tiap kali dipakai, kedalaman 128
+  elemen atau 2048 lewat referensi, 8192 px per sisi, dan 128M pixel untuk layer
+  sementara. Referensi melingkar ditolak. Seluruh SVG di halaman berbagi 16M pixel.
+  Waktu menggambar tidak dibatasi.
 
 ## 4. Batasan dan deviasi yang diketahui
 
 - Belum ada `box-sizing`, `min/max-height`, `object-fit`, `float`/`clear`, `white-space: pre`,
-  `vertical-align` di luar tabel, `z-index`, `opacity`, `transform` CSS,
+  `vertical-align` di luar tabel, `z-index`, `transform` CSS,
   pseudo-element, atau animasi/transition.
-- Elemen inline biasa tidak memiliki box dekorasi sendiri (lihat §3 inline).
 - Static position untuk absolute/fixed dengan inset `auto` belum menghitung
   posisi flow asli; nilainya memakai origin containing block.
 - Margin persen yang di-collapse melalui parent dihitung terhadap lebar container
   luar, bukan parent itu sendiri.
-- Gambar hanya PNG dan JPEG dari `<img src>`: belum ada GIF, WebP, SVG, `srcset`,
+- Gambar hanya PNG, JPEG, dan SVG dari `<img src>`: belum ada GIF, WebP, `srcset`,
   `<picture>`, `background-image`, atau teks `alt`. Profil warna diabaikan.
 - Absolute/fixed di dalam flex/grid tidak memengaruhi track; namun karena
   layout parent sudah selesai saat out-of-flow diproses, kontribusinya ke
@@ -283,25 +306,25 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ## 5. Verifikasi
 
 - `crates/aegis-layout/tests/layout.rs`: box model, auto margin centering,
-  margin collapse, `max-width`, tabel, penanda daftar, ukuran gambar, inline wrapping/overlong split, `<br>` dan `text-align`,
+  margin collapse, `max-width`, tabel, penanda daftar, ukuran gambar dan SVG, box elemen inline, inline wrapping/overlong split, `<br>` dan `text-align`,
   inline-block flow, flex grow/column/wrap/anonymous text, grid px/fr/auto/
   gap/align, positioning relatif/absolute/fixed, overflow dan scroll clamp,
   viewport scroll, text metrics, resource limit, malformed HTML/CSS smoke,
   dan whitespace intrinsic sizing.
 - `crates/aegis-compositor/tests/compositor.rs`: blend coverage, display-list
   validasi/bounds, frame encode/decode roundtrip, mutasi byte malformed,
-  raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar, skala gambar,
+  raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar, skala gambar, grup opacity,
   serta penolakan frame oversized.
 - `crates/aegis-text/tests/text.rs`: pemetaan keluarga, metrik, cakupan karakter,
   bentuk dan posisi glyph, karakter tak terlihat, serta batas ukuran.
 - `crates/aegis-renderer/tests/renderer.rs`: pipeline end-to-end, ekstraksi
   `<style>` dan media query viewport, invalidasi DOM bertahap, scroll
   viewport/container tanpa relayout, scroll offset bertahan setelah relayout,
-  malformed HTML/CSS, garis dekorasi teks, latar dan border tabel, background kanvas, decoding gambar
-  beserta batasnya, dan golden layout/pixel hash dengan fixture
+  malformed HTML/CSS, garis dekorasi teks, latar dan border tabel, background kanvas, opacity, decoding gambar
+  beserta batasnya, SVG termasuk yang dibuat untuk menghabiskan memori, dan golden layout/pixel hash dengan fixture
   `tests/corpus/golden.{html,css}`.
-- `fuzz/fuzz_targets/image_decode.rs`: byte sembarang → decoder PNG/JPEG dengan
-  batas pixel.
+- `fuzz/fuzz_targets/image_decode.rs`: byte sembarang → decoder PNG/JPEG atau SVG
+  dengan batas pixel.
 - `fuzz/fuzz_targets/layout_paint.rs`: HTML+CSS malformed → style → layout →
   frame → encode/decode → rasterisasi 64x64 dengan batas resource. Target
   fuzz M2 (`style_engine`) juga telah diperbaiki agar mengompilasi terhadap

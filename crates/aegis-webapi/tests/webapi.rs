@@ -493,3 +493,25 @@ fn finds_and_moves_elements() {
     assert!(ctx.eval("document.querySelector('p[')").is_err());
     ctx.document().check_invariants().expect("DOM invariants");
 }
+
+#[test]
+fn svg_markup_keeps_its_rules_inside_a_drawing() {
+    let mut ctx = WebContext::new(document(
+        "<!doctype html><body><svg id=s></svg><div id=d></div></body>",
+    ))
+    .expect("context");
+    let result = ctx
+        .eval(
+            r#"
+            const s = document.getElementById('s');
+            s.innerHTML = '<path id=a /><g><circle r=1 /></g><path id=b />';
+            const d = document.getElementById('d');
+            d.innerHTML = '<svg><path/><path/></svg><p>x</p>';
+            [s.children.length, s.children[1].children.length, d.children.length,
+             d.children[0].children.length].join('|');
+            "#,
+        )
+        .expect("script");
+    assert_eq!(result.value, HostValue::String("3|1|2|2".into()));
+    ctx.document().check_invariants().expect("DOM invariants");
+}

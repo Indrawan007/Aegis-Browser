@@ -3,12 +3,17 @@ use std::collections::HashMap;
 use aegis_core::Rect;
 use aegis_text::{FontFamily, GlyphMask, Typeface};
 
-use crate::display_list::{BorderStyle, DisplayItem, PaintBorder, TextPaint, Transform};
+use crate::display_list::{
+    BorderStyle, DisplayItem, PaintBorder, TextPaint, Transform, union_rect,
+};
 use crate::{CompositorError, CompositorFrame, ImageBitmap, ImageStore, Rgba};
 
 /// Maximum width or height accepted by the software rasterizer.
 pub const MAX_RASTER_DIMENSION: u32 = 8192;
 const MAX_RASTER_PIXELS: u64 = 64 * 1024 * 1024;
+/// Pixels of an opacity group painted at once. Groups nest, so this bounds the
+/// memory they take together.
+const MAX_GROUP_PIXELS: u32 = 1024 * 1024;
 
 /// A straight-alpha RGBA8 image produced by the software rasterizer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +142,9 @@ fn paint_items(
     items: &[DisplayItem],
 ) {
     let mut transforms = Vec::new();
-    for item in items {
+    let mut index = 0;
+    while let Some(item) = items.get(index) {
+        index += 1;
         match item {
             DisplayItem::FillRect { rect, color } => {
                 let rect = state.transform.apply_rect(*rect);
@@ -153,6 +160,9 @@ fn paint_items(
                 let rect = state.transform.apply_rect(*rect);
                 if let Some(bitmap) = images.get(image_id) {
                     draw_bitmap(image, state.clips.last().copied(), rect, bitmap);
+                    continue;
+                }
+                if color.is_transparent() {
                     continue;
                 }
                 fill_rect(image, state.clips.last().copied(), rect, *color);
@@ -182,8 +192,128 @@ fn paint_items(
                     state.transform = previous;
                 }
             }
+            DisplayItem::PushOpacity { opacity } => {
+                let group = &items[index..index + group_len(&items[index..])];
+                index += group.len();
+                paint_group(image, state, glyphs, images, group, *opacity);
+            }
+            DisplayItem::PopOpacity => {}
         }
     }
+}
+
+/// Number of items before the `PopOpacity` that ends the current group.
+fn group_len(items: &[DisplayItem]) -> usize {
+    let mut depth = 0_usize;
+    items
+        .iter()
+        .position(|item| {
+            match item {
+                DisplayItem::PushOpacity { .. } => depth += 1,
+                DisplayItem::PopOpacity if depth == 0 => return true,
+                DisplayItem::PopOpacity => depth -= 1,
+                _ => {}
+            }
+            false
+        })
+        .unwrap_or(items.len())
+}
+
+/// Paint items on transparent ground and blend the result with `opacity`. A
+/// large group is painted in several strips to save memory.
+fn paint_group(
+    image: &mut RasterImage,
+    state: &PaintState,
+    glyphs: &mut GlyphCache,
+    images: &ImageStore,
+    items: &[DisplayItem],
+    opacity: f32,
+) {
+    let Some(&clip) = state.clips.last() else {
+        return;
+    };
+    let Some(area) = painted_area(items, state.transform, clip) else {
+        return;
+    };
+    let left = area.x.floor().max(0.0) as u32;
+    let right = area.right().ceil().min(image.width as f32) as u32;
+    let mut top = area.y.floor().max(0.0) as u32;
+    let bottom = area.bottom().ceil().min(image.height as f32) as u32;
+    if opacity <= 0.0 || left >= right {
+        return;
+    }
+    let width = right - left;
+    let strip_height = (MAX_GROUP_PIXELS / width).max(1);
+    while top < bottom {
+        let height = strip_height.min(bottom - top);
+        let mut group = RasterImage {
+            width,
+            height,
+            pixels: vec![Rgba::TRANSPARENT; width as usize * height as usize],
+        };
+        let to_group = Transform::translation(-(left as f32), -(top as f32));
+        let strip = Rect::new(0.0, 0.0, width as f32, height as f32);
+        let mut group_state = PaintState {
+            transform: to_group.then(state.transform),
+            clips: vec![intersect(to_group.apply_rect(clip), strip)],
+        };
+        paint_items(&mut group, &mut group_state, glyphs, images, items);
+        for (y, row) in (top..).zip(group.pixels.chunks_exact(width as usize)) {
+            for (x, &color) in (left..).zip(row) {
+                blend_pixel(image, x as i32, y as i32, color, opacity);
+            }
+        }
+        top += height;
+    }
+}
+
+/// The part of the image that items can change.
+fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Option<Rect> {
+    let mut area = None;
+    let mut transform = transform;
+    let mut transforms = Vec::new();
+    let mut clip = clip;
+    let mut clips = Vec::new();
+    for item in items {
+        let rect = match item {
+            DisplayItem::FillRect { rect, .. } | DisplayItem::Border(PaintBorder { rect, .. }) => {
+                *rect
+            }
+            // The edges are snapped to whole pixels.
+            DisplayItem::Image { rect, .. } => outset(*rect, 1.0),
+            DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
+            DisplayItem::PushClip { rect } => {
+                clips.push(clip);
+                clip = intersect(clip, transform.apply_rect(*rect));
+                continue;
+            }
+            DisplayItem::PopClip => {
+                clip = clips.pop().unwrap_or(clip);
+                continue;
+            }
+            DisplayItem::PushTransform { transform: inner } => {
+                transforms.push(transform);
+                transform = transform.then(*inner);
+                continue;
+            }
+            DisplayItem::PopTransform => {
+                transform = transforms.pop().unwrap_or(transform);
+                continue;
+            }
+            DisplayItem::PushOpacity { .. } | DisplayItem::PopOpacity => continue,
+        };
+        union_rect(&mut area, intersect(transform.apply_rect(rect), clip));
+    }
+    area
+}
+
+fn outset(rect: Rect, by: f32) -> Rect {
+    Rect::new(
+        rect.x - by,
+        rect.y - by,
+        rect.width + 2.0 * by,
+        rect.height + 2.0 * by,
+    )
 }
 
 /// Draw a bitmap with its edges snapped to whole pixels, so that images shown at
