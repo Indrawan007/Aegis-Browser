@@ -2,14 +2,14 @@
 
 use aegis_css::parser::trim_whitespace as trim;
 use aegis_css::{
-    Color, ComponentValue, LengthPercentage, Token, parse_ident, parse_integer,
-    parse_number, parse_percentage,
+    Color, ComponentValue, LengthPercentage, Token, parse_ident, parse_integer, parse_number,
+    parse_percentage,
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Direction, Display, FlexDirection,
-    FlexWrap, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow, Position,
-    TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Direction, Display,
+    FlexDirection, FlexWrap, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow,
+    Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -464,7 +464,10 @@ fn parse_border_collapse(values: &[ComponentValue]) -> Option<BorderCollapse> {
 
 fn parse_border_spacing(values: &[ComponentValue]) -> Option<SpecifiedValue> {
     let (horizontal, vertical) = match whitespace_parts(values).as_slice() {
-        [both] => (parse_non_negative_length(both)?, parse_non_negative_length(both)?),
+        [both] => (
+            parse_non_negative_length(both)?,
+            parse_non_negative_length(both)?,
+        ),
         [horizontal, vertical] => (
             parse_non_negative_length(horizontal)?,
             parse_non_negative_length(vertical)?,
@@ -1143,9 +1146,7 @@ fn border_entries(
             Longhand::BorderTopWidth
             | Longhand::BorderRightWidth
             | Longhand::BorderBottomWidth
-            | Longhand::BorderLeftWidth => {
-                SpecifiedValue::BorderWidth(parts.width.clone())
-            }
+            | Longhand::BorderLeftWidth => SpecifiedValue::BorderWidth(parts.width.clone()),
             Longhand::BorderTopStyle
             | Longhand::BorderRightStyle
             | Longhand::BorderBottomStyle

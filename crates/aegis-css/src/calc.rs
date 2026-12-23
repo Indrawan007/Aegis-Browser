@@ -160,8 +160,7 @@ impl Parser {
     }
 
     fn sum(&mut self, values: &[ComponentValue], depth: usize) -> Option<Operand> {
-        let is_space =
-            |index: usize| values.get(index).is_some_and(ComponentValue::is_whitespace);
+        let is_space = |index: usize| values.get(index).is_some_and(ComponentValue::is_whitespace);
         let mut terms = Vec::new();
         let mut start = 0;
         let mut sign = 1.0;

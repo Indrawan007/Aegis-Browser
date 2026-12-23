@@ -375,15 +375,14 @@ impl<'a> Builder<'a> {
                 &style,
                 containing.rect.width,
                 forced_content_width,
-                forced_content_height
-                    .or_else(|| {
-                        content_height(
-                            &style,
-                            &style.height,
-                            containing.definite_height,
-                            containing.rect.width,
-                        )
-                    }),
+                forced_content_height.or_else(|| {
+                    content_height(
+                        &style,
+                        &style.height,
+                        containing.definite_height,
+                        containing.rect.width,
+                    )
+                }),
             )
         });
         let table = if !replaced && matches!(style.display, Display::Table | Display::InlineTable) {
@@ -1404,17 +1403,16 @@ impl<'a> Builder<'a> {
         };
         let basis = content.definite_height;
         let container_width = content.rect.width;
-        let height = if let Some(height) =
-            content_height(style, &style.height, basis, container_width)
-        {
-            height
-        } else if self.is_replaced(style, element)? {
-            // An image that grew or shrank changes its height as well.
-            self.replaced_size(element, style, container_width, Some(width), None)
-                .1
-        } else {
-            self.measured_height(element, container_width, Some(width), depth)?
-        };
+        let height =
+            if let Some(height) = content_height(style, &style.height, basis, container_width) {
+                height
+            } else if self.is_replaced(style, element)? {
+                // An image that grew or shrank changes its height as well.
+                self.replaced_size(element, style, container_width, Some(width), None)
+                    .1
+            } else {
+                self.measured_height(element, container_width, Some(width), depth)?
+            };
         let height = limit_height(height, style, basis, container_width);
         Ok(finite_nonneg(height + item.cross_edges))
     }
@@ -1557,9 +1555,8 @@ impl<'a> Builder<'a> {
                 intrinsic_rows[item.row] = intrinsic_rows[item.row].max(finite_nonneg(outer));
             }
         }
-        let resolve_rows = |height| {
-            resolve_grid_rows(&template_rows, row_count, &intrinsic_rows, height, row_gap)
-        };
+        let resolve_rows =
+            |height| resolve_grid_rows(&template_rows, row_count, &intrinsic_rows, height, row_gap);
         let mut rows = resolve_rows(content.definite_height);
         if content.definite_height.is_none() {
             let gaps = row_gap * row_count.saturating_sub(1) as f32;
@@ -1965,9 +1962,7 @@ impl<'a> Builder<'a> {
             return Ok(0.0);
         }
         let is_table = matches!(style.display, Display::Table | Display::InlineTable);
-        if let Some(width) =
-            content_width(&style, &style.width, available).filter(|_| !is_table)
-        {
+        if let Some(width) = content_width(&style, &style.width, available).filter(|_| !is_table) {
             return Ok(limit_width(width, &style, available));
         }
         if self.is_replaced(&style, element)? {

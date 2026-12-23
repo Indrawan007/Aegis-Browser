@@ -27,9 +27,8 @@ pub(super) fn lines(text: &str, white_space: WhiteSpace) -> Vec<Cow<'_, str>> {
     if white_space.keeps_line_feeds() {
         return text.split('\n').map(Cow::Borrowed).collect();
     }
-    let is_plain = |text: &str| {
-        !text.contains("  ") && !text.chars().any(|ch| ch != ' ' && is_css_space(ch))
-    };
+    let is_plain =
+        |text: &str| !text.contains("  ") && !text.chars().any(|ch| ch != ' ' && is_css_space(ch));
     if white_space.wraps() || is_plain(text) {
         return vec![Cow::Borrowed(text)];
     }

@@ -13,8 +13,8 @@ use aegis_style::{
 
 use super::widths::ContentWidths;
 use super::{
-    Builder, ContainingBlock, ResolvedEdges, finite_extent, finite_nonneg, is_blank,
-    limit_width, resolve_edges, resolve_size_height,
+    Builder, ContainingBlock, ResolvedEdges, finite_extent, finite_nonneg, is_blank, limit_width,
+    resolve_edges, resolve_size_height,
 };
 use crate::error::LayoutError;
 use crate::geometry::Edges;

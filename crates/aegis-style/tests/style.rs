@@ -750,7 +750,7 @@ fn malformed_css_and_html_fuzz_smoke_is_deterministic_and_panic_free() {
             assert!(style.font_size.is_finite());
             let _ = (
                 style.display,
-                style.padding_top,
+                style.padding_top.clone(),
                 style.grid_template_columns.clone(),
             );
         }

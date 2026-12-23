@@ -1164,7 +1164,10 @@ fn text_only_wraps_where_it_can() {
         // What is not separated by a space moves to the next line together.
         ("aaaa bbb<b>ccc</b>", vec!["aaaa", "bbb|ccc"]),
         ("aaaa bbb<i>ccc</i>.", vec!["aaaa", "bbb|ccc|."]),
-        ("aaaa <nobr>b b <b>c c</b></nobr> d", vec!["aaaa", "b b|c c|d"]),
+        (
+            "aaaa <nobr>b b <b>c c</b></nobr> d",
+            vec!["aaaa", "b b|c c|d"],
+        ),
         ("aaaaaaa<wbr>bbbbbb", vec!["aaaaaaa", "bbbbbb"]),
         ("aaaaaa <b>中</b>中中中", vec!["aaaaaa|中", "中中中"]),
         // Too long for any line.
@@ -1243,7 +1246,8 @@ fn heights_are_limited() {
     assert_close(rect("cell").height, 50.0);
 
     // Images that are too high keep their shape.
-    let html = "<img id=x width=200 height=100 style='width: auto; height: auto; max-height: 20px'>";
+    let html =
+        "<img id=x width=200 height=100 style='width: auto; height: auto; max-height: 20px'>";
     let (document, _, tree) = layout(html, "img { display: block }");
     let image = rect_for(&document, &tree, "x");
     assert_close(image.height, 20.0);
@@ -1302,7 +1306,10 @@ fn flex_and_grid_heights_come_from_the_real_layout() {
         "<div class=row><div class=grid><div class=column>".repeat(depth),
         "</div></div></div>".repeat(depth)
     );
-    let (_, _, tree) = layout(&html, "div { flex: 1 } .row { display: flex }
-        .grid { display: grid } .column { display: flex; flex-direction: column }");
+    let (_, _, tree) = layout(
+        &html,
+        "div { flex: 1 } .row { display: flex }
+        .grid { display: grid } .column { display: flex; flex-direction: column }",
+    );
     assert_eq!(lines(&tree).len(), 1);
 }
