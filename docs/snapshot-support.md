@@ -13,30 +13,34 @@ ber-policy, JavaScript, dan renderer.
    1 detik waktu virtual.
 3. `<link rel="stylesheet">` yang berlaku diganti dengan elemen `<style>` di
    posisi yang sama, sehingga urutan cascade tetap benar.
-4. Style, layout, paint, rasterisasi, lalu encoding PNG.
+4. Gambar PNG dan JPEG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
+   diambil sekali; yang gagal dilaporkan dan diganti kotak placeholder.
+5. Style, layout, paint, rasterisasi, lalu encoding PNG.
 
 ## Keamanan dan privasi
 
 - Semua berjalan dalam **satu proses tanpa sandbox OS**. Sesuai
   `docs/security-policy.md`, program gagal tertutup. Hanya build debug yang
   menerima `--no-sandbox`, dan program menampilkan peringatan.
-- Setiap request, termasuk skrip dan stylesheet, melewati `aegis-privacy`.
+- Setiap request, termasuk skrip, stylesheet, dan gambar, melewati `aegis-privacy`.
 - Daftar tracker bawaan kosong; isi lewat `--block`.
 - Profil hanya berada di memori. Cookie dan event privasi tidak disimpan ke disk.
 - Karakter kontrol pada teks dari halaman dibuang sebelum dicetak ke terminal.
 
 ## Batas
 
-- 64 skrip/stylesheet per halaman, 60 detik total waktu jaringan, dan gambar
-  maksimum 8192 px per sisi.
+- 64 skrip/stylesheet per halaman dan 60 detik total waktu jaringan.
+- 128 gambar berbeda per halaman, 10 MB per file, dan 32 juta pixel untuk semua
+  gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan.
+- PNG hasil maksimum 8192 px per sisi.
 
 ## Belum didukung
 
-- Gambar (hanya kotak placeholder).
+- Gambar GIF, WebP, SVG, `data:`, `srcset`, `<picture>`, dan `background-image`.
 - Aksara di luar Latin, Yunani, dan Sirilik, serta emoji (tampil sebagai kotak), dan
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
-- Garis bawah tautan dan tata letak tabel.
+- Tata letak tabel dan penanda daftar.
 - `@import`, `url()` di CSS, atribut `media` pada `<style>`, dan `<base href>`.
 - `window.addEventListener`, event `load`, ES modules, `fetch`, dan
   `querySelector`. Skrip yang memakainya gagal dan dilaporkan sebagai peringatan.

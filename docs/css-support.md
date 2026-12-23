@@ -131,11 +131,13 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 - Color: `color`, `background-color`, `background` (color + keyword/URL
   gambar yang dikenali); hanya warna yang masuk ke computed style.
 - Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `width`,
-  `height`, `margin` (+ longhand), `padding` (+ longhand), `border`,
+  `height`, `max-width`, `margin` (+ longhand), `padding` (+ longhand), `border`,
   `border-top/right/bottom/left`,
   `border-width`, `border-style`, `border-color` (+ longhand per sisi).
 - Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
-  `line-height`, `font` shorthand, `text-align`.
+  `line-height`, `font` shorthand, `text-align`, `text-decoration`/
+  `text-decoration-line` (`underline`, `line-through`, `none`; nilai lain yang sah
+  diterima tanpa efek).
 - Overflow: `overflow`, `overflow-x`, `overflow-y`.
 - Flexbox: `flex-direction`, `flex-wrap`, `flex-flow`, `flex`,
   `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`,
@@ -150,7 +152,12 @@ UA stylesheet minimal mencakup default `display` HTML (block, inline, list-item,
 table keluarga), `head`/`style`/`script`/`meta`/`link`/`title`/`base`/`template`
 `display: none`, `body { margin: 8px }`, `strong/b` bold, `em/i/cite/dfn`
 italic, heading ukuran/bold, `pre/code/kbd/samp` monospace,
-`small`/`big`, dan link `a:any-link` berwarna biru.
+`small`/`big`, link `a:any-link` biru bergaris bawah, `u/ins` bergaris bawah,
+`s/strike/del` dicoret, serta margin bawaan untuk paragraf, heading, daftar,
+`blockquote`, `figure`, `dd`, `pre`, dan `hr`.
+
+Atribut `width`/`height` pada `<img>` menjadi declaration author berspesifisitas
+nol sebelum stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya.
 
 ## 6. Media query
 
