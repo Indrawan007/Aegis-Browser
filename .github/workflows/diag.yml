@@ -56,6 +56,81 @@ jobs:
       - name: shot1dpng
         if: always()
         run: python3 .github/emit.py shot1dpng shot1.b 3
+      - name: sites
+        if: always()
+        run: |
+          for x in "2 760 500 https://example.com" "3 900 900 https://news.ycombinator.com" "4 1000 900 https://en.wikipedia.org/wiki/Jakarta" "5 1000 800 https://www.rust-lang.org" "6 1000 800 https://doc.rust-lang.org/book/ch03-02-data-types.html"; do
+            set -- $x
+            (time timeout 100 ./target/debug/aegis-snapshot --no-sandbox --width $2 --height $3 $4 shot$1.png) > o.txt 2>&1 || true
+            cut -c1-300 o.txt | tail -25 >> sites.txt
+          done
+          python3 .github/emit.py sites sites.txt; python3 .github/q.py; for n in 2 3 4 5 6; do base64 -w0 shot$n.png > shot$n.b || true; ls -l shot$n.png || true; done
+      - name: s2
+        if: always()
+        run: python3 .github/emit.py shot2png shot2.b 0
+      - name: s2b
+        if: always()
+        run: python3 .github/emit.py shot2bpng shot2.b 1
+      - name: s3
+        if: always()
+        run: python3 .github/emit.py shot3png shot3.b 0
+      - name: s3b
+        if: always()
+        run: python3 .github/emit.py shot3bpng shot3.b 1
+      - name: s3c
+        if: always()
+        run: python3 .github/emit.py shot3cpng shot3.b 2
+      - name: s3d
+        if: always()
+        run: python3 .github/emit.py shot3dpng shot3.b 3
+      - name: s3e
+        if: always()
+        run: python3 .github/emit.py shot3epng shot3.b 4
+      - name: s4
+        if: always()
+        run: python3 .github/emit.py shot4png shot4.b 0
+      - name: s4b
+        if: always()
+        run: python3 .github/emit.py shot4bpng shot4.b 1
+      - name: s4c
+        if: always()
+        run: python3 .github/emit.py shot4cpng shot4.b 2
+      - name: s4d
+        if: always()
+        run: python3 .github/emit.py shot4dpng shot4.b 3
+      - name: s4e
+        if: always()
+        run: python3 .github/emit.py shot4epng shot4.b 4
+      - name: s5
+        if: always()
+        run: python3 .github/emit.py shot5png shot5.b 0
+      - name: s5b
+        if: always()
+        run: python3 .github/emit.py shot5bpng shot5.b 1
+      - name: s5c
+        if: always()
+        run: python3 .github/emit.py shot5cpng shot5.b 2
+      - name: s5d
+        if: always()
+        run: python3 .github/emit.py shot5dpng shot5.b 3
+      - name: s5e
+        if: always()
+        run: python3 .github/emit.py shot5epng shot5.b 4
+      - name: s6
+        if: always()
+        run: python3 .github/emit.py shot6png shot6.b 0
+      - name: s6b
+        if: always()
+        run: python3 .github/emit.py shot6bpng shot6.b 1
+      - name: s6c
+        if: always()
+        run: python3 .github/emit.py shot6cpng shot6.b 2
+      - name: s6d
+        if: always()
+        run: python3 .github/emit.py shot6dpng shot6.b 3
+      - name: s6e
+        if: always()
+        run: python3 .github/emit.py shot6epng shot6.b 4
       - name: deny
         if: always()
         run: |

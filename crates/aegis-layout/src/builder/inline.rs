@@ -689,7 +689,8 @@ impl Builder<'_> {
     ) -> Result<(), LayoutError> {
         let metrics = self.measure(word.text, style);
         let ends = ends(word.text);
-        let needed = self.needed_width(run, metrics.width, ends, word.wraps, word.trailing, next)?;
+        let needed =
+            self.needed_width(run, metrics.width, ends, word.wraps, word.trailing, next)?;
         self.make_room(run, needed)?;
         if word.wraps && metrics.width > run.available + EPSILON {
             self.push_split_word(run, owner, style, word)?;
