@@ -7,6 +7,7 @@
 //! decisions, and basic geometry.
 
 pub mod error;
+pub mod fetch;
 pub mod geometry;
 pub mod id;
 pub mod origin;
@@ -16,6 +17,7 @@ pub mod site;
 pub mod time;
 
 pub use error::CoreError;
+pub use fetch::{FetchMode, FetchRequest, FetchResponse, RedirectMode, ResponseKind};
 pub use geometry::{Point, Rect, Size};
 pub use id::{
     CompositorFrameId, FrameId, NavigationId, RendererId, RequestId, SiteInstanceId, StorageHandle,

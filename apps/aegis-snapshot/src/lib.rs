@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
-use aegis_core::{Origin, RequestMethod, ResourceType, Site, Url};
+use aegis_core::{
+    CredentialMode, FetchRequest, FetchResponse, Origin, RequestMethod, ResourceType, Site, Url,
+};
 use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document};
@@ -35,6 +37,13 @@ const MAX_IMAGES: usize = 128;
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
 const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+/// Requests that scripts of one page can make with `fetch`.
+const MAX_FETCHES: usize = 64;
+/// Bytes of all responses to them together.
+const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
+/// Time for all of them together, so that a server that never answers leaves
+/// some for the stylesheets and images.
+const MAX_FETCH_TIME: Duration = Duration::from_secs(15);
 /// Longest part of a page-supplied URL quoted in a warning.
 const MAX_QUOTED_URL_CHARS: usize = 200;
 /// Scripts may insert further scripts; bound how often the document is rescanned.
@@ -231,6 +240,9 @@ struct PageLoader {
     deadline: Instant,
     subresources_left: usize,
     images_left: usize,
+    fetches_left: usize,
+    fetch_bytes_left: usize,
+    fetch_time_left: Duration,
     top_level_site: Site,
     origin: Origin,
 }
@@ -255,6 +267,9 @@ impl PageLoader {
             deadline: Instant::now() + options.network_budget,
             subresources_left: MAX_SUBRESOURCES,
             images_left: MAX_IMAGES,
+            fetches_left: MAX_FETCHES,
+            fetch_bytes_left: MAX_FETCH_BYTES,
+            fetch_time_left: MAX_FETCH_TIME,
             top_level_site: site_of(url)?,
             origin: Origin::from_url(url),
         })
@@ -301,6 +316,34 @@ impl PageLoader {
         Ok(self.fetch_subresource(url, ResourceType::Image)?.body)
     }
 
+    /// Send a request for a script.
+    fn script_fetch(&mut self, request: FetchRequest) -> Result<FetchResponse, String> {
+        if self.fetches_left == 0 {
+            return Err(format!("page exceeds {MAX_FETCHES} requests"));
+        }
+        self.fetches_left -= 1;
+        let start = Instant::now();
+        let time = self
+            .deadline
+            .saturating_duration_since(start)
+            .min(self.fetch_time_left);
+        let response = self.runtime.block_on(async {
+            let fetch = self
+                .browser
+                .fetch_for_script(&self.top_level_site, &self.origin, request);
+            tokio::time::timeout(time, fetch).await
+        });
+        self.fetch_time_left = self.fetch_time_left.saturating_sub(start.elapsed());
+        let response = response
+            .map_err(|_| "the time for requests of scripts is used up".to_owned())?
+            .map_err(|error| error.to_string())?;
+        self.fetch_bytes_left = self
+            .fetch_bytes_left
+            .checked_sub(response.body.len())
+            .ok_or_else(|| format!("responses exceed {MAX_FETCH_BYTES} bytes"))?;
+        Ok(response)
+    }
+
     fn fetch_subresource(
         &self,
         url: Url,
@@ -315,6 +358,7 @@ impl PageLoader {
                 resource_type,
                 is_user_initiated: false,
                 is_top_level_navigation: false,
+                credentials: CredentialMode::Include,
                 headers: Vec::new(),
                 body: Vec::new(),
             })
@@ -379,9 +423,26 @@ fn run_scripts(
         if context.has_new_scripts() {
             run_pending_scripts(context, page_url, loader)?;
         }
+        answer_fetches(context, loader);
         context.advance_time(SETTLE_STEP_MS, MAX_TIMER_CALLBACKS_PER_STEP)?;
     }
     run_pending_scripts(context, page_url, loader)
+}
+
+/// Send the requests that scripts made so far.
+fn answer_fetches(context: &mut WebContext, loader: &mut PageLoader) {
+    for (id, request) in context.take_fetches() {
+        let url: String = request
+            .url
+            .as_str()
+            .chars()
+            .take(MAX_QUOTED_URL_CHARS)
+            .collect();
+        let result = loader
+            .script_fetch(request)
+            .map_err(|error| format!("failed to fetch {url}: {error}"));
+        context.finish_fetch(id, result);
+    }
 }
 
 fn run_pending_scripts(

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use aegis_core::FetchRequest;
 use aegis_css::MediaContext;
 use aegis_dom::{Document, DomError, NodeId};
 use aegis_ipc::ConsoleMessage;
@@ -34,7 +35,16 @@ pub(crate) struct WebState {
     pub(crate) executed_scripts: HashSet<NodeId>,
     /// A script that must be fetched was inserted since the last look.
     pub(crate) has_new_scripts: bool,
+    /// Requests that the host has not taken yet.
+    pub(crate) fetches: Vec<(FetchId, FetchRequest)>,
+    pub(crate) next_fetch_id: u32,
+    /// The content of responses. Scripts know them by their position.
+    pub(crate) bodies: Vec<Vec<u8>>,
 }
+
+/// Stands for a request of a script until the host has the response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FetchId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootKind {
@@ -50,6 +60,7 @@ pub(crate) enum Hook {
     SetUrl,
     SetCurrentScript,
     SetReadyState,
+    FinishFetch,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +89,9 @@ impl WebState {
             errors: Vec::new(),
             executed_scripts: HashSet::new(),
             has_new_scripts: false,
+            fetches: Vec::new(),
+            next_fetch_id: 0,
+            bodies: Vec::new(),
         }
     }
 
