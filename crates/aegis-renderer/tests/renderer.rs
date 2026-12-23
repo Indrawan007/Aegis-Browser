@@ -767,8 +767,8 @@ fn hostile_drawings_do_not_exhaust_the_machine() {
         let links: String = (0..length)
             .map(|index| {
                 format!(
-                    "<{name} id='d{index}' width='9' height='9' {attribute}='url(#d{0})'>\
-                     <rect width='9' height='9' {attribute}='url(#d{0})'/></{name}>",
+                    "<{name} id='d{index}' width='9' height='9'>\
+                     <rect width='9' height='9' {attribute}='url(#d{})'/></{name}>",
                     index + 1
                 )
             })
@@ -802,10 +802,16 @@ fn hostile_drawings_do_not_exhaust_the_machine() {
     bomb.push_str("<rect width='9' height='9' fill='url(#p0)'/>");
     let tile = "<pattern id='p' patternUnits='userSpaceOnUse' width='200000' height='200000'>\
                 <rect width='9' height='9'/></pattern><rect width='9' height='9' fill='url(#p)'/>";
-    for source in [bomb.as_str(), tile] {
-        let LoadedImage::Svg(image) = svg(source).expect("SVG") else {
-            panic!("not a drawing")
-        };
-        assert!(image.rasterize(100, 100).is_none());
-    }
+    assert!(svg(&bomb).is_err());
+    let LoadedImage::Svg(image) = svg(tile).expect("SVG") else {
+        panic!("not a drawing")
+    };
+    assert!(image.rasterize(100, 100).is_none());
+
+    assert!(svg("<g id='a' mask='url(#m)'/><mask id='m'><use href='#a'/></mask>").is_err());
+    // References that only look like they go around in circles.
+    let harmless = "<style>.a{fill:url(#p)} rect{stroke:url('#g')}</style><g class='a'>\
+         <pattern id='p' width='1' height='1'><path d='M0 0h9v9' fill='red'/></pattern>\
+         <linearGradient id='g'><stop/></linearGradient><rect width='9' height='9'/></g>";
+    assert!(svg(harmless).is_ok());
 }

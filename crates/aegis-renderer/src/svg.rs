@@ -3,6 +3,7 @@
 //! Drawings never load anything: references to files, addresses, and embedded
 //! images are ignored, and text is not drawn. Scripts in them do not run here.
 
+mod complexity;
 mod limits;
 
 use aegis_compositor::ImageBitmap;
@@ -58,11 +59,11 @@ impl SvgImage {
         };
         let document = roxmltree::Document::parse_with_options(source, options)
             .map_err(|error| error.to_string())?;
-        if limits::is_too_deep(&document) {
-            return Err("the elements nest too deeply".to_owned());
+        if complexity::is_too_complex(&document) {
+            return Err("it is too complex or refers to itself".to_owned());
         }
         let options = Options {
-            max_depth: limits::MAX_DEPTH,
+            max_depth: complexity::MAX_DEPTH,
             ..Options::default()
         };
         // The default resolver would read local files.

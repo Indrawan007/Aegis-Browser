@@ -1,18 +1,10 @@
-//! Checks that keep a small but hostile drawing from exhausting memory.
-
-use std::collections::HashMap;
+//! Limits on the memory that drawing takes.
 
 use resvg::tiny_skia::Transform;
-use resvg::usvg::roxmltree::{self, NodeId};
 use resvg::usvg::{ClipPath, Group, Mask, Node, Paint, Path, Pattern};
 
-/// Deepest nesting of elements in a drawing. Parsing and drawing are recursive.
-pub(super) const MAX_DEPTH: u32 = 128;
-/// Deepest nesting through definitions that refer to one another, such as a
-/// pattern filled with another pattern.
-const MAX_LINKED_DEPTH: u32 = 2048;
-/// Stack for work on a drawing with the nesting above. Unused parts of it take
-/// no memory.
+/// Stack for work on a drawing with the nesting that `complexity` allows. Unused
+/// parts of it take no memory.
 const STACK_BYTES: usize = 128 * 1024 * 1024;
 /// Pixels of all temporary layers and pattern tiles of a drawing together.
 const MAX_LAYER_PIXELS: f64 = 128.0 * 1024.0 * 1024.0;
@@ -34,77 +26,6 @@ pub(super) fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Opti
             .join()
             .ok()
     })
-}
-
-#[derive(Default)]
-struct Definition {
-    /// Levels of elements below it.
-    height: u32,
-    /// Whether it can lead to other definitions.
-    linked: bool,
-    /// Whether it shows elements from elsewhere, so that `height` is not enough.
-    borrows: bool,
-}
-
-/// Whether the elements nest too deeply, also through references.
-pub(super) fn is_too_deep(document: &roxmltree::Document<'_>) -> bool {
-    let mut depths: HashMap<NodeId, u32> = HashMap::new();
-    let mut definitions: HashMap<NodeId, Definition> = HashMap::new();
-    let mut styles_refer = false;
-    // Parents come before their children.
-    for element in document.descendants().filter(roxmltree::Node::is_element) {
-        let depth = element
-            .parent_element()
-            .and_then(|parent| depths.get(&parent.id()))
-            .map_or(1, |depth| depth + 1);
-        if depth > MAX_DEPTH {
-            return true;
-        }
-        depths.insert(element.id(), depth);
-
-        let name = element.tag_name().name();
-        let refers = |node: &roxmltree::Node<'_, '_>| {
-            node.attributes()
-                .any(|attribute| attribute.value().contains("url("))
-        };
-        let borrows = matches!(name, "use" | "feImage");
-        let linked = borrows || refers(&element);
-        styles_refer |= name == "style"
-            && element
-                .children()
-                .any(|child| child.text().is_some_and(|text| text.contains("url(")));
-        if matches!(
-            name,
-            "pattern" | "mask" | "clipPath" | "filter" | "marker"
-        ) {
-            let definition = Definition {
-                // References are inherited.
-                linked: element.ancestors().any(|ancestor| refers(&ancestor)),
-                ..Definition::default()
-            };
-            definitions.insert(element.id(), definition);
-        }
-        for ancestor in element.ancestors() {
-            if let Some(definition) = definitions.get_mut(&ancestor.id()) {
-                let top = depths.get(&ancestor.id()).copied().unwrap_or_default();
-                definition.height = definition.height.max(depth - top + 1);
-                definition.linked |= linked;
-                definition.borrows |= borrows;
-            }
-        }
-    }
-    let linked_depth = definitions
-        .values()
-        .filter(|definition| definition.linked || styles_refer)
-        .map(|definition| {
-            if definition.borrows {
-                MAX_DEPTH
-            } else {
-                definition.height
-            }
-        })
-        .fold(0, u32::saturating_add);
-    linked_depth > MAX_LINKED_DEPTH
 }
 
 /// Whether drawing `root` on `pixels` pixels stays within the memory limit.
