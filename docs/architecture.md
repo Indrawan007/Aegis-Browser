@@ -299,7 +299,7 @@ flowchart LR
 
 - Box tree dibangun dari DOM + computed style. Layout tree terpisah dari DOM agar perubahan layout tidak memutasi dokumen.
 - Formatting context: block dan inline untuk MVP; flexbox dan grid sebagai algoritma terpisah di belakang trait `LayoutAlgorithm`.
-- Text measurement memakai trait `TextShaper`. Implementasi saat ini (`aegis-text`) memakai font bundle, `ttf-parser` untuk membaca font, dan `ab_glyph_rasterizer` untuk rasterisasi glyph. `fontdb` tidak diperlukan karena font sistem tidak dibaca. Shaping kompleks belum ada; `rustybuzz` tetap kandidat (lihat §10). Line breaking dan box layout tetap custom.
+- Text measurement memakai trait `TextShaper`. Implementasi saat ini (`aegis-text`) memakai font bundle, `skrifa` untuk membaca font, dan `ab_glyph_rasterizer` untuk rasterisasi glyph. `fontdb` tidak diperlukan karena font sistem tidak dibaca. Shaping kompleks belum ada; `rustybuzz` tetap kandidat (lihat §10). Line breaking dan box layout tetap custom.
 - Overflow dan scrolling dimodelkan di layout tree; scroll offset disimpan terpisah dari posisi layout agar scrolling tidak memicu relayout.
 - Layout invalidation dipicu oleh perubahan style, ukuran viewport, font, atau konten. Frame scheduling menggabungkan invalidation dalam satu batch per frame.
 

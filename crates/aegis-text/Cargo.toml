@@ -8,7 +8,7 @@ description = "Bundled fonts, text measurement, and glyph rasterization for Aegi
 
 [dependencies]
 ab_glyph_rasterizer = "0.1.8"
-ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

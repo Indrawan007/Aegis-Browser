@@ -1,5 +1,7 @@
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
-use ttf_parser::OutlineBuilder;
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
 
 use crate::Typeface;
 
@@ -39,7 +41,12 @@ impl Typeface {
             start: point(0.0, 0.0),
             current: point(0.0, 0.0),
         };
-        font.face.outline_glyph(glyph, &mut outline)?;
+        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+        font.font
+            .outline_glyphs()
+            .get(glyph)?
+            .draw(settings, &mut outline)
+            .ok()?;
         outline.fill()
     }
 }
@@ -116,7 +123,7 @@ impl Outline {
     }
 }
 
-impl OutlineBuilder for Outline {
+impl OutlinePen for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
         self.start = self.to_pixels(x, y);
         self.current = self.start;

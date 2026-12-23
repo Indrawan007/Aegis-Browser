@@ -1,6 +1,9 @@
 use std::sync::LazyLock;
 
-use ttf_parser::{Face, GlyphId};
+use skrifa::charmap::Charmap;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::metrics::GlyphMetrics;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 /// Tab stops are not modelled; a tab is as wide as eight spaces.
 const TAB_SPACES: f32 = 8.0;
@@ -90,12 +93,11 @@ impl Typeface {
 
     #[must_use]
     pub fn metrics(self, font_size: f32) -> FontMetrics {
-        let font = self.font();
-        let scale = font_size * font.em_scale;
+        let em = self.font().em_metrics;
         FontMetrics {
-            ascent: f32::from(font.face.ascender()) * scale,
-            descent: -f32::from(font.face.descender()) * scale,
-            line_gap: f32::from(font.face.line_gap()) * scale,
+            ascent: em.ascent * font_size,
+            descent: em.descent * font_size,
+            line_gap: em.line_gap * font_size,
         }
     }
 
@@ -108,10 +110,10 @@ impl Typeface {
         }
         let font = self.font();
         if let Some(units) = font.ascii_advances.get(ch as usize) {
-            return f32::from(*units) * font.em_scale * font_size;
+            return units * font.em_scale * font_size;
         }
         self.glyph(ch).map_or(0.0, |(font, glyph)| {
-            f32::from(font.advance_units(glyph)) * font.em_scale * font_size
+            font.advance_units(glyph) * font.em_scale * font_size
         })
     }
 
@@ -133,9 +135,9 @@ impl Typeface {
         };
         let found = [self, fallback].into_iter().find_map(|typeface| {
             let font = typeface.font();
-            Some((font, font.face.glyph_index(ch)?))
+            Some((font, font.charmap.map(ch)?))
         });
-        Some(found.unwrap_or((self.font(), GlyphId(0))))
+        Some(found.unwrap_or((self.font(), GlyphId::NOTDEF)))
     }
 
     fn font(self) -> &'static LoadedFont {
@@ -149,30 +151,44 @@ impl Typeface {
 }
 
 pub(crate) struct LoadedFont {
-    pub(crate) face: Face<'static>,
+    pub(crate) font: FontRef<'static>,
+    charmap: Charmap<'static>,
+    /// Unscaled metrics, in font design units.
+    glyph_metrics: GlyphMetrics<'static>,
+    /// Vertical metrics for a font size of one pixel.
+    em_metrics: FontMetrics,
     /// Ems per font design unit.
     pub(crate) em_scale: f32,
     /// Advances of ASCII characters, which dominate text measurement.
-    ascii_advances: [u16; 128],
+    ascii_advances: [f32; 128],
 }
 
 impl LoadedFont {
     fn load(data: &'static [u8]) -> Self {
-        let face = Face::parse(data, 0).expect("bundled fonts are valid");
+        let font = FontRef::new(data).expect("bundled fonts are valid");
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        let em_scale = 1.0 / f32::from(metrics.units_per_em);
         let mut font = Self {
-            em_scale: 1.0 / f32::from(face.units_per_em()),
-            face,
-            ascii_advances: [0; 128],
+            charmap: font.charmap(),
+            glyph_metrics: font.glyph_metrics(Size::unscaled(), LocationRef::default()),
+            font,
+            em_metrics: FontMetrics {
+                ascent: metrics.ascent * em_scale,
+                descent: -metrics.descent * em_scale,
+                line_gap: metrics.leading * em_scale,
+            },
+            em_scale,
+            ascii_advances: [0.0; 128],
         };
         for code in b' '..=b'~' {
-            let glyph = font.face.glyph_index(char::from(code)).unwrap_or_default();
+            let glyph = font.charmap.map(code).unwrap_or(GlyphId::NOTDEF);
             font.ascii_advances[usize::from(code)] = font.advance_units(glyph);
         }
         font
     }
 
-    fn advance_units(&self, glyph: GlyphId) -> u16 {
-        self.face.glyph_hor_advance(glyph).unwrap_or(0)
+    fn advance_units(&self, glyph: GlyphId) -> f32 {
+        self.glyph_metrics.advance_width(glyph).unwrap_or(0.0)
     }
 }
 
