@@ -911,3 +911,233 @@ fn floating_boxes_are_painted_above_blocks_and_below_text() {
     assert_eq!(color(5, 30), (0, 255, 0));
     assert_eq!(color(95, 45), (255, 255, 0));
 }
+
+const TEAL: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+    <rect width='10' height='10' fill='#008080'/></svg>";
+
+/// Name the colors of pixels: white, red, green, blue, or teal.
+fn colors<const N: usize>(renderer: &Renderer, points: [(u32, u32); N]) -> String {
+    let image = renderer.rasterize().expect("rasterize");
+    points
+        .map(|(x, y)| match image.pixel(x, y) {
+            Some(Rgba::WHITE) => '.',
+            Some(Rgba {
+                r: 255, g: 0, b: 0, ..
+            }) => 'r',
+            Some(Rgba {
+                r: 0, g: 128, b: 0, ..
+            }) => 'g',
+            Some(Rgba {
+                r: 0, g: 0, b: 255, ..
+            }) => 'b',
+            Some(Rgba {
+                r: 0,
+                g: 128,
+                b: 128,
+                ..
+            }) => 't',
+            _ => '?',
+        })
+        .iter()
+        .collect()
+}
+
+/// Render with a teal square in place of every image that stylesheets refer to.
+fn with_style_images(html: &str, css: &str, width: f32, height: f32) -> Renderer {
+    let mut renderer = renderer(html, css, width, height);
+    let image = load_image(TEAL.as_bytes(), 0).expect("SVG");
+    for url in renderer.missing_style_images() {
+        renderer.set_style_image(url, image.clone());
+    }
+    assert!(renderer.missing_style_images().is_empty());
+    let update = renderer.render().expect("render");
+    assert!(update.repainted && !update.relaid_out);
+    renderer
+}
+
+#[test]
+fn background_images_are_placed_in_their_box() {
+    let html = "<body style='margin:0'><div id=a></div>";
+    let base = "#a { width: 40px; height: 30px; padding: 5px; border: 5px solid blue;";
+    let points = [
+        (2, 25),
+        (7, 7),
+        (12, 12),
+        (20, 20),
+        (25, 25),
+        (47, 37),
+        (52, 25),
+    ];
+    for (css, expected) in [
+        ("background: url(a)", "btttttt"),
+        ("background: url(a) no-repeat", "bttrrrr"),
+        ("background: url(a) no-repeat content-box", "b.trrr."),
+        ("background: url(a) no-repeat right bottom", "brrrrtr"),
+        ("background: url(a) no-repeat center", "brrrtrr"),
+        ("background: url(a) no-repeat center / cover", "btttttt"),
+        ("background: url(a) no-repeat 0 0 / 20px", "btttrrr"),
+        ("background: none, url(a) repeat-x", "bttrrrr"),
+        ("background: url(a) repeat-y right", "brrrrtt"),
+    ] {
+        let page = with_style_images(html, &format!("{base} {css} red }}"), 60.0, 50.0);
+        assert_eq!(colors(&page, points), expected, "{css}");
+    }
+    // Without the image, the color shows.
+    let page = renderer(
+        html,
+        &format!("{base} background: url(a) red }}"),
+        60.0,
+        50.0,
+    );
+    assert_eq!(colors(&page, points), "brrrrrr");
+}
+
+#[test]
+fn page_backgrounds_scroll_with_the_page() {
+    let html = "<body style='margin:0; height:300px'>";
+    let css = "html { background: url(a) no-repeat 0 20px / 10px }";
+    let mut page = with_style_images(html, css, 40.0, 40.0);
+    assert_eq!(colors(&page, [(5, 5), (5, 25), (15, 25)]), ".t.");
+    assert!(page.scroll_viewport_to(0.0, 20.0));
+    page.render().expect("render");
+    assert_eq!(colors(&page, [(5, 5), (5, 25), (15, 5)]), "t..");
+}
+
+#[test]
+fn only_images_that_can_show_are_requested() {
+    let html = "<style id=s>#a { background: url(a) } #b { mask: url(b) }</style>
+        <p id=a>1<p id=b>2<p style='display: none; background: url(c)'>3
+        <p style='visibility: hidden; background: url(d)'>4<p style='background: url(a)'>5";
+    let mut page = renderer(html, "", 100.0, 100.0);
+    let style = page.document().and_then(|it| it.get_element_by_id("s"));
+    page.set_stylesheet_url(style.expect("style"), "http://x.test/y.css");
+    page.render().expect("render");
+    let urls: Vec<_> = page
+        .missing_style_images()
+        .into_iter()
+        .map(|url| (url.url.to_string(), url.base.map(|base| base.to_string())))
+        .collect();
+    let base = Some("http://x.test/y.css".to_owned());
+    let expected = [
+        ("a".to_owned(), base.clone()),
+        ("b".to_owned(), base),
+        ("a".to_owned(), None),
+    ];
+    assert_eq!(urls, expected);
+}
+
+#[test]
+fn masks_cut_out_the_element() {
+    let html = "<body style='margin:0'><div id=a><p style='margin:0; height:10px'></p></div>";
+    let css = "#a { width: 20px; height: 20px; background: red;
+        mask: url(a) no-repeat right / 10px } p { background: blue }";
+    let points = [(5, 7), (15, 2), (15, 7), (15, 12), (15, 17)];
+    // Nothing shows while the image is missing.
+    assert_eq!(colors(&renderer(html, css, 30.0, 30.0), points), ".....");
+    let page = with_style_images(html, css, 30.0, 30.0);
+    assert_eq!(colors(&page, points), "..br.");
+}
+
+#[test]
+fn boxes_overlap_in_the_order_of_their_stacking() {
+    let css = "body { margin: 0 } div { width: 20px; height: 20px }
+        .a { position: absolute; left: 0; top: 0 } .r { position: relative }
+        .red { background: red } .green { background: green } .blue { background: blue }
+        .up { margin-top: -20px }";
+    for (html, expected) in [
+        // Positioned boxes are in front of others, also if they come first.
+        ("<div class='a red'></div><div class=blue></div>", 'r'),
+        // Among each other, the order of the elements counts.
+        ("<div class='a red'></div><div class='r blue'></div>", 'b'),
+        (
+            "<div class='a red' style='z-index:1'></div><div class='r blue'></div>",
+            'r',
+        ),
+        (
+            "<div class='a red' style='z-index:-1'></div><div class=blue></div>",
+            'b',
+        ),
+        ("<div class='a red' style='z-index:-1'></div>", 'r'),
+        // Without a position, `z-index` has no effect.
+        (
+            "<div class=red style='z-index:5'></div><div class='up blue'></div>",
+            'b',
+        ),
+        // A context holds its content together.
+        (
+            "<div class='r' style='z-index:1'><div class='a red' style='z-index:9'></div></div>
+             <div class='a blue' style='z-index:2'></div>",
+            'b',
+        ),
+        (
+            "<div class='r'><div class='a red' style='z-index:9'></div></div>
+             <div class='a blue' style='z-index:2'></div>",
+            'r',
+        ),
+        // Content behind a context stays in front of its background.
+        (
+            "<div class='r red' style='z-index:0'><div class='a green' style='z-index:-1'></div>
+             </div>",
+            'g',
+        ),
+        // Transforms, opacity, and flex items take part.
+        (
+            "<div class=red style='transform:translate(0)'></div><div class='up blue'></div>",
+            'r',
+        ),
+        (
+            "<div style='display:flex'><div class=red style='z-index:1'></div>
+             <div class=blue style='margin-left:-20px'></div></div>",
+            'r',
+        ),
+        (
+            "<div class='red' style='position:fixed;top:0'></div><div class='r blue'
+             style='z-index:1'></div>",
+            'b',
+        ),
+    ] {
+        let page = renderer(html, css, 40.0, 40.0);
+        assert_eq!(colors(&page, [(10, 10)]), expected.to_string(), "{html}");
+    }
+}
+
+#[test]
+fn stacked_boxes_are_clipped_and_scrolled_by_their_ancestors() {
+    let html = "<body style='margin:0'><div id=s><div id=x></div><div id=y></div></div>";
+    let css = "#s { width: 20px; height: 20px; overflow: auto } #x { height: 10px }
+        #y { position: relative; width: 50px; height: 50px; background: red }";
+    let mut page = renderer(html, css, 60.0, 60.0);
+    let points = [(5, 5), (5, 15), (5, 25), (25, 15)];
+    assert_eq!(colors(&page, points), ".r..");
+    let scroller = page.document().and_then(|it| it.get_element_by_id("s"));
+    assert!(page.scroll_to(scroller.expect("scroller"), 0.0, 10.0));
+    page.render().expect("render");
+    assert_eq!(colors(&page, points), "rr..");
+
+    // The clip does not apply to a box that it does not contain.
+    let css = css.replace("relative", "absolute");
+    let page = renderer(html, &css, 60.0, 60.0);
+    assert_eq!(colors(&page, [(25, 5), (25, 25)]), "rr");
+}
+
+#[test]
+fn hidden_elements_keep_their_place_and_show_visible_children() {
+    let html = "<body style='margin:0'><div id=a>abc<div id=b></div></div><div id=c></div>";
+    let css = "div { height: 10px } #a { visibility: hidden; height: 40px; background: red;
+        border: 5px solid blue } #b { visibility: visible; background: green } #c { background: blue }";
+    let page = renderer(html, css, 40.0, 70.0);
+    let b = page.document().and_then(|it| it.get_element_by_id("b"));
+    let b = page
+        .layout()
+        .and_then(|it| it.box_for_node(b?))
+        .expect("box");
+    let y = b.rect.y as u32 + 5;
+    assert_eq!(colors(&page, [(2, 2), (10, 8), (10, y), (10, 55)]), "..gb");
+}
+
+#[test]
+fn deeply_nested_stacking_contexts_are_painted() {
+    let html = "<div style='position:relative;z-index:0;overflow:auto;height:900px'>".repeat(100);
+    let page = renderer(&html, "", 50.0, 50.0);
+    page.rasterize().expect("rasterize");
+}

@@ -4,7 +4,7 @@ use aegis_core::Rect;
 use aegis_text::{FontFamily, Glyph, GlyphMask, Typeface};
 
 use crate::display_list::{
-    BorderStyle, DisplayItem, PaintBorder, TextPaint, Transform, union_rect,
+    BorderStyle, DisplayItem, ImagePattern, PaintBorder, TextPaint, Transform, union_rect,
 };
 use crate::{CompositorError, CompositorFrame, ImageBitmap, ImageStore, Rgba};
 
@@ -195,23 +195,33 @@ fn paint_items(
             DisplayItem::PushOpacity { opacity } => {
                 let group = &items[index..index + group_len(&items[index..])];
                 index += group.len();
-                paint_group(image, state, glyphs, images, group, *opacity);
+                paint_group(image, state, glyphs, images, group, *opacity, &[]);
             }
-            DisplayItem::PopOpacity => {}
+            DisplayItem::PushMask { layers } => {
+                let group = &items[index..index + group_len(&items[index..])];
+                index += group.len();
+                paint_group(image, state, glyphs, images, group, 1.0, layers);
+            }
+            DisplayItem::Pattern(pattern) => {
+                visit_pattern(image, state, images, pattern, |pixel, color| {
+                    *pixel = color.over_with_coverage(*pixel, 1.0);
+                });
+            }
+            DisplayItem::PopOpacity | DisplayItem::PopMask => {}
         }
     }
 }
 
-/// Number of items before the `PopOpacity` that ends the current group.
+/// Number of items before the one that ends the current group.
 fn group_len(items: &[DisplayItem]) -> usize {
     let mut depth = 0_usize;
     items
         .iter()
         .position(|item| {
             match item {
-                DisplayItem::PushOpacity { .. } => depth += 1,
-                DisplayItem::PopOpacity if depth == 0 => return true,
-                DisplayItem::PopOpacity => depth -= 1,
+                DisplayItem::PushOpacity { .. } | DisplayItem::PushMask { .. } => depth += 1,
+                DisplayItem::PopOpacity | DisplayItem::PopMask if depth == 0 => return true,
+                DisplayItem::PopOpacity | DisplayItem::PopMask => depth -= 1,
                 _ => {}
             }
             false
@@ -219,8 +229,9 @@ fn group_len(items: &[DisplayItem]) -> usize {
         .unwrap_or(items.len())
 }
 
-/// Paint items on transparent ground and blend the result with `opacity`. A
-/// large group is painted in several strips to save memory.
+/// Paint items on transparent ground and blend the result with `opacity`. Only
+/// parts where one of `masks` is opaque remain, unless there are none. A large
+/// group is painted in several strips to save memory.
 fn paint_group(
     image: &mut RasterImage,
     state: &PaintState,
@@ -228,6 +239,7 @@ fn paint_group(
     images: &ImageStore,
     items: &[DisplayItem],
     opacity: f32,
+    masks: &[ImagePattern],
 ) {
     let Some(&clip) = state.clips.last() else {
         return;
@@ -258,6 +270,10 @@ fn paint_group(
             clips: vec![intersect(to_group.apply_rect(clip), strip)],
         };
         paint_items(&mut group, &mut group_state, glyphs, images, items);
+        if !masks.is_empty() {
+            group_state.clips = vec![strip];
+            apply_masks(&mut group, &group_state, images, masks);
+        }
         for (y, row) in (top..).zip(group.pixels.chunks_exact(width as usize)) {
             for (x, &color) in (left..).zip(row) {
                 blend_pixel(image, x as i32, y as i32, color, opacity);
@@ -275,33 +291,37 @@ fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Opti
     let mut clip = clip;
     let mut clips = Vec::new();
     for item in items {
-        let rect = match item {
-            DisplayItem::FillRect { rect, .. } | DisplayItem::Border(PaintBorder { rect, .. }) => {
-                *rect
-            }
-            // The edges are snapped to whole pixels.
-            DisplayItem::Image { rect, .. } => outset(*rect, 1.0),
-            DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
-            DisplayItem::PushClip { rect } => {
-                clips.push(clip);
-                clip = intersect(clip, transform.apply_rect(*rect));
-                continue;
-            }
-            DisplayItem::PopClip => {
-                clip = clips.pop().unwrap_or(clip);
-                continue;
-            }
-            DisplayItem::PushTransform { transform: inner } => {
-                transforms.push(transform);
-                transform = transform.then(*inner);
-                continue;
-            }
-            DisplayItem::PopTransform => {
-                transform = transforms.pop().unwrap_or(transform);
-                continue;
-            }
-            DisplayItem::PushOpacity { .. } | DisplayItem::PopOpacity => continue,
-        };
+        let rect =
+            match item {
+                DisplayItem::FillRect { rect, .. }
+                | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
+                // The edges are snapped to whole pixels.
+                DisplayItem::Image { rect, .. }
+                | DisplayItem::Pattern(ImagePattern { rect, .. }) => outset(*rect, 1.0),
+                DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
+                DisplayItem::PushClip { rect } => {
+                    clips.push(clip);
+                    clip = intersect(clip, transform.apply_rect(*rect));
+                    continue;
+                }
+                DisplayItem::PopClip => {
+                    clip = clips.pop().unwrap_or(clip);
+                    continue;
+                }
+                DisplayItem::PushTransform { transform: inner } => {
+                    transforms.push(transform);
+                    transform = transform.then(*inner);
+                    continue;
+                }
+                DisplayItem::PopTransform => {
+                    transform = transforms.pop().unwrap_or(transform);
+                    continue;
+                }
+                DisplayItem::PushOpacity { .. }
+                | DisplayItem::PopOpacity
+                | DisplayItem::PushMask { .. }
+                | DisplayItem::PopMask => continue,
+            };
         union_rect(&mut area, intersect(transform.apply_rect(rect), clip));
     }
     area
@@ -343,6 +363,105 @@ fn draw_bitmap(image: &mut RasterImage, clip: Option<Rect>, rect: Rect, bitmap: 
             let color = scaled.pixel((x - left) as usize, (y - top) as usize);
             blend_pixel(image, x as i32, y as i32, color, 1.0);
         }
+    }
+}
+
+/// Copies of an image along one axis, snapped to whole pixels.
+struct PatternAxis {
+    first: f32,
+    /// Length of a copy before it was rounded to `pixels`.
+    length: f32,
+    pixels: usize,
+    step: f32,
+}
+
+impl PatternAxis {
+    fn new(start: f32, length: f32, step: f32) -> Self {
+        Self {
+            first: start.round(),
+            length,
+            pixels: length.round().max(1.0) as usize,
+            step,
+        }
+    }
+
+    /// The pixel of a copy that is shown at `position`.
+    fn source(&self, position: i64) -> Option<usize> {
+        let offset = position as f32 + 0.5 - self.first;
+        if self.step <= 0.0 {
+            let is_inside = offset >= 0.0 && offset < self.pixels as f32;
+            return is_inside.then_some(offset as usize);
+        }
+        let offset = offset.rem_euclid(self.step);
+        // Rounding leaves gaps that are narrower than a pixel.
+        if offset >= self.length && self.step - self.length >= 0.5 {
+            return None;
+        }
+        let pixel = offset * self.pixels as f32 / self.length;
+        Some((pixel as usize).min(self.pixels - 1))
+    }
+}
+
+/// Call `visit` with every pixel that a pattern covers and the color there.
+fn visit_pattern(
+    image: &mut RasterImage,
+    state: &PaintState,
+    images: &ImageStore,
+    pattern: &ImagePattern,
+    mut visit: impl FnMut(&mut Rgba, Rgba),
+) {
+    let (Some(&clip), Some(bitmap)) = (state.clips.last(), images.get(&pattern.image_id)) else {
+        return;
+    };
+    let rect = intersect(state.transform.apply_rect(pattern.rect), clip);
+    let tile = state.transform.apply_rect(pattern.tile);
+    if rect.is_empty() || tile.is_empty() {
+        return;
+    }
+    let step_x = pattern.step.width * state.transform.scale_x.abs();
+    let step_y = pattern.step.height * state.transform.scale_y.abs();
+    let columns = PatternAxis::new(tile.x, tile.width, step_x);
+    let rows = PatternAxis::new(tile.y, tile.height, step_y);
+    let scaled = bitmap.scaled(columns.pixels, rows.pixels);
+
+    let left = rect.x.round().max(0.0) as i64;
+    let right = (rect.right().round() as i64).min(i64::from(image.width));
+    let top = rect.y.round().max(0.0) as i64;
+    let bottom = (rect.bottom().round() as i64).min(i64::from(image.height));
+    let sources: Vec<(usize, usize)> = (left..right)
+        .filter_map(|x| Some((x as usize, columns.source(x)?)))
+        .collect();
+    for y in top..bottom {
+        let Some(source_y) = rows.source(y) else {
+            continue;
+        };
+        let row = y as usize * image.width as usize;
+        for &(x, source_x) in &sources {
+            visit(&mut image.pixels[row + x], scaled.pixel(source_x, source_y));
+        }
+    }
+}
+
+/// Make an image transparent except where one of `masks` is opaque.
+fn apply_masks(
+    image: &mut RasterImage,
+    state: &PaintState,
+    images: &ImageStore,
+    masks: &[ImagePattern],
+) {
+    let mut coverage = RasterImage {
+        width: image.width,
+        height: image.height,
+        pixels: vec![Rgba::TRANSPARENT; image.pixels.len()],
+    };
+    for mask in masks {
+        visit_pattern(&mut coverage, state, images, mask, |pixel, color| {
+            let uncovered = u16::from(255 - pixel.a) * u16::from(255 - color.a);
+            pixel.a = 255 - (uncovered / 255) as u8;
+        });
+    }
+    for (pixel, mask) in image.pixels.iter_mut().zip(&coverage.pixels) {
+        pixel.a = ((u16::from(pixel.a) * u16::from(mask.a) + 127) / 255) as u8;
     }
 }
 

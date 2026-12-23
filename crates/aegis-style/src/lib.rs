@@ -6,9 +6,11 @@
 //! inheritance, CSS custom properties, media queries, and produces typed
 //! [`ComputedStyle`] values for layout and paint.
 
+mod layers;
 mod logical;
 mod matching;
 mod parse;
+mod transform;
 
 pub mod computed;
 pub mod engine;
@@ -21,6 +23,9 @@ pub use computed::{
     VerticalAlign, WhiteSpace,
 };
 pub use engine::{StyleEngine, StyledDocument};
+pub use layers::{
+    BoxArea, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize, ImageUrl,
+};
 pub use matching::matches_selector;
 
 use aegis_dom::NodeId;

@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use aegis_compositor::{
     BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, ImageBitmap,
-    ImageStore, Layer, LayerId, PaintBorder, RasterImage, Rgba, SoftwareRasterizer, TextPaint,
-    Transform, decode_frame, encode_frame,
+    ImagePattern, ImageStore, Layer, LayerId, PaintBorder, RasterImage, Rgba, SoftwareRasterizer,
+    TextPaint, Transform, decode_frame, encode_frame,
 };
 use aegis_core::{Point, Rect, Size};
 
@@ -545,4 +545,147 @@ fn opacity_groups_must_be_balanced() {
         build(&mut list);
         assert!(list.validate().is_err(), "list {index}");
     }
+}
+
+/// Paint `list` on a white 8x8 frame. Image 7 has a red and a blue column, image
+/// 8 an opaque and a transparent one.
+fn draw_patterns(list: DisplayList) -> RasterImage {
+    let columns = |a: [u8; 4], b: [u8; 4]| {
+        let pixels = [a, b, a, b].concat();
+        Arc::new(ImageBitmap::from_rgba8(2, 2, &pixels).expect("bitmap"))
+    };
+    let area = Rect::new(0.0, 0.0, 8.0, 8.0);
+    let mut frame = CompositorFrame::new(Size {
+        width: 8.0,
+        height: 8.0,
+    });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(LayerId(0), area, list));
+    let decoded = decode_frame(&encode_frame(&frame).expect("encode")).expect("decode");
+    assert_eq!(decoded, frame);
+    let images = ImageStore::from([
+        (7, columns([255, 0, 0, 255], [0, 0, 255, 255])),
+        (8, columns([0, 0, 0, 255], [0; 4])),
+    ]);
+    SoftwareRasterizer::new()
+        .rasterize_with_images(&frame, &images)
+        .expect("rasterize")
+}
+
+fn pattern(rect: Rect, tile: Rect, step: (f32, f32), image_id: u64) -> ImagePattern {
+    ImagePattern {
+        rect,
+        tile,
+        step: Size {
+            width: step.0,
+            height: step.1,
+        },
+        image_id,
+    }
+}
+
+fn row(image: &RasterImage, y: u32) -> String {
+    (0..image.width())
+        .map(|x| match image.pixel(x, y) {
+            Some(RED) => 'r',
+            Some(BLUE) => 'b',
+            Some(Rgba::WHITE) => '.',
+            _ => '?',
+        })
+        .collect()
+}
+
+#[test]
+fn patterns_repeat_an_image_inside_their_area() {
+    let rect = Rect::new(1.0, 1.0, 6.0, 4.0);
+    let draw = |tile, step| {
+        let mut list = DisplayList::new();
+        list.pattern(pattern(rect, tile, step, 7));
+        list.pattern(pattern(rect, tile, step, 99));
+        let image = draw_patterns(list);
+        [0, 1, 3, 4, 5].map(|y| row(&image, y))
+    };
+    let natural = Rect::new(2.0, 1.0, 2.0, 2.0);
+    let blank = "........";
+    // The tile starts at the second pixel of the area.
+    let full = ".brbrbr.";
+    assert_eq!(draw(natural, (2.0, 2.0)), [blank, full, full, full, blank]);
+    assert_eq!(
+        draw(natural, (0.0, 0.0)),
+        [blank, "..rb....", blank, blank, blank]
+    );
+    assert_eq!(
+        draw(natural, (3.0, 3.0)),
+        [blank, "..rb.rb.", blank, "..rb.rb.", blank]
+    );
+    // Copies far outside the area count as well.
+    let far = Rect::new(-398.0, -399.0, 2.0, 2.0);
+    assert_eq!(draw(far, (2.0, 2.0)), [blank, full, full, full, blank]);
+}
+
+#[test]
+fn masks_keep_what_lies_behind_opaque_pixels() {
+    let area = Rect::new(0.0, 0.0, 8.0, 8.0);
+    let tile = Rect::new(0.0, 0.0, 2.0, 2.0);
+    let draw = |layers: Vec<ImagePattern>| {
+        let mut list = DisplayList::new();
+        list.push_opacity(1.0);
+        list.push_mask(layers);
+        list.fill_rect(area, RED);
+        list.pop_mask();
+        list.pop_opacity();
+        let image = draw_patterns(list);
+        [0, 7].map(|y| row(&image, y))
+    };
+    assert_eq!(
+        draw(vec![pattern(area, tile, (2.0, 2.0), 8)]),
+        ["r.r.r.r.", "r.r.r.r."]
+    );
+    // Layers add up.
+    let second = pattern(area, Rect::new(1.0, 0.0, 2.0, 2.0), (0.0, 0.0), 8);
+    assert_eq!(
+        draw(vec![pattern(area, tile, (2.0, 2.0), 8), second]),
+        ["rrr.r.r.", "r.r.r.r."]
+    );
+    // Nothing remains without the image.
+    assert_eq!(
+        draw(vec![pattern(area, tile, (2.0, 2.0), 99)]),
+        ["........", "........"]
+    );
+}
+
+#[test]
+fn invalid_patterns_and_masks_are_rejected() {
+    let area = Rect::new(0.0, 0.0, 8.0, 8.0);
+    let is_valid = |build: &dyn Fn(&mut DisplayList)| {
+        let mut list = DisplayList::new();
+        build(&mut list);
+        list.validate().is_ok()
+    };
+    for (tile, step, expected) in [
+        (area, (8.0, 8.0), true),
+        (area, (0.0, 0.0), true),
+        (area, (7.0, 8.0), false),
+        (area, (f32::NAN, 8.0), false),
+        (area, (-1.0, 8.0), false),
+        (Rect::new(0.0, 0.0, 0.0, 8.0), (0.0, 0.0), false),
+    ] {
+        let pattern = pattern(area, tile, step, 7);
+        assert_eq!(
+            is_valid(&|list| list.pattern(pattern)),
+            expected,
+            "{step:?}"
+        );
+        let mask = |list: &mut DisplayList| {
+            list.push_mask(vec![pattern]);
+            list.pop_mask();
+        };
+        assert_eq!(is_valid(&mask), expected, "{step:?}");
+    }
+    assert!(!is_valid(&|list| list.push_mask(Vec::new())));
+    assert!(!is_valid(&|list| list.pop_mask()));
+    assert!(!is_valid(&|list| {
+        list.push_mask(Vec::new());
+        list.pop_opacity();
+    }));
 }

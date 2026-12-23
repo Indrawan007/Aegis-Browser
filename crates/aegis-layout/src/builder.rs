@@ -599,6 +599,17 @@ impl<'a> Builder<'a> {
                 self.relative_offsets.push((id, (dx, dy)));
             }
         }
+        if style.has_transform() {
+            let distance = [&style.translate, &style.transform]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .fold((0.0, 0.0), |(x, y), [dx, dy]| {
+                    let dx = resolve_margin_value(dx, rect.width);
+                    (x + dx, y + resolve_margin_value(dy, rect.height))
+                });
+            self.relative_offsets.push((id, distance));
+        }
         Ok(id)
     }
 
@@ -1777,24 +1788,26 @@ impl<'a> Builder<'a> {
             let fixed = style.position == Position::Fixed;
             let mut containing_block = self.viewport.rect();
             let mut parent_box = None;
-            if !fixed {
-                if let Ok(ancestors) = self.document.ancestors(element) {
-                    for ancestor in ancestors {
-                        if ancestor == element {
-                            continue;
-                        }
-                        let Ok(ancestor_style) = self.element_style(ancestor) else {
-                            continue;
-                        };
-                        if ancestor_style.position != Position::Static {
-                            if let Some(box_id) = self.node_boxes.get(&ancestor).copied() {
-                                if let Ok(box_) = self.box_ref(box_id) {
-                                    containing_block = box_.padding_box();
-                                    parent_box = Some(box_id);
-                                    break;
-                                }
-                            }
-                        }
+            if let Ok(ancestors) = self.document.ancestors(element) {
+                for ancestor in ancestors {
+                    if ancestor == element {
+                        continue;
+                    }
+                    let Ok(ancestor_style) = self.element_style(ancestor) else {
+                        continue;
+                    };
+                    let contains_element = if fixed {
+                        ancestor_style.contains_fixed()
+                    } else {
+                        ancestor_style.contains_absolute()
+                    };
+                    if contains_element
+                        && let Some(box_id) = self.node_boxes.get(&ancestor).copied()
+                        && let Ok(box_) = self.box_ref(box_id)
+                    {
+                        containing_block = box_.padding_box();
+                        parent_box = Some(box_id);
+                        break;
                     }
                 }
             }
@@ -1861,10 +1874,10 @@ impl<'a> Builder<'a> {
                 containing_block.y
             };
             self.translate_box(child, mx, my)?;
-            if fixed {
-                roots.push(child);
-            } else if let Some(parent_box) = parent_box {
+            if let Some(parent_box) = parent_box {
                 self.box_mut(parent_box)?.children.push(child);
+            } else if fixed {
+                roots.push(child);
             } else if let Some(root) = roots.first().copied() {
                 self.box_mut(root)?.children.push(child);
             } else {
@@ -2556,6 +2569,8 @@ fn is_blank_run(items: &[FlowItem]) -> bool {
 /// content is painted as a group, or its text has a direction of its own.
 fn has_inline_box(style: &ComputedStyle) -> bool {
     style.background_color.a > 0
+        || style.background.has_images()
+        || style.mask.has_images()
         || style.border_top_width > 0.0
         || style.border_bottom_width > 0.0
         || style.opacity < 1.0

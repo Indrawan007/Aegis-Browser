@@ -19,24 +19,27 @@ pub mod paint;
 mod svg;
 mod text;
 
+pub use aegis_style::ImageUrl;
 pub use decode::{ImageError, LoadedImage, decode_image, load_image};
 pub use error::RenderError;
 pub use paint::{build_display_list, build_frame};
 pub use svg::SvgImage;
 pub use text::FontShaper;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use aegis_compositor::{
     CompositorFrame, ImageBitmap, ImageStore, RasterImage, Rgba, SoftwareRasterizer,
 };
-use aegis_core::{Point, Size};
+use aegis_core::Point;
 use aegis_css::MediaContext;
 use aegis_dom::{DirtyFlags, Document, NodeId, NodeKind};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, ImageSizes, LayoutEngine, LayoutTree, Viewport};
 use aegis_style::{StyleEngine, StyledDocument};
+
+use paint::{StyleImages, Tile, Tiles};
 
 /// Pixels of all rasterized drawings of a page together.
 const MAX_SVG_PIXELS: u64 = 16 * 1024 * 1024;
@@ -74,6 +77,14 @@ pub struct Renderer {
     drawings: HashMap<NodeId, Arc<SvgImage>>,
     /// What the drawings in `images` were rasterized from.
     rasterized: HashMap<NodeId, Drawing>,
+    /// Addresses of the stylesheets in `<style>` elements that were loaded.
+    stylesheet_urls: HashMap<NodeId, String>,
+    /// Images that stylesheets refer to.
+    style_images: StyleImages,
+    /// Rasterized drawings among them.
+    style_drawings: HashMap<Tile, Arc<ImageBitmap>>,
+    /// Identifiers of the style images in `images`.
+    tile_ids: Vec<u64>,
     pending_dirty: DirtyFlags,
 }
 
@@ -92,6 +103,10 @@ impl Renderer {
             image_sizes: ImageSizes::new(),
             drawings: HashMap::new(),
             rasterized: HashMap::new(),
+            stylesheet_urls: HashMap::new(),
+            style_images: StyleImages::new(),
+            style_drawings: HashMap::new(),
+            tile_ids: Vec::new(),
             pending_dirty: DirtyFlags::CLEAN,
         }
     }
@@ -166,6 +181,10 @@ impl Renderer {
         self.image_sizes.clear();
         self.drawings.clear();
         self.rasterized.clear();
+        self.stylesheet_urls.clear();
+        self.style_images.clear();
+        self.style_drawings.clear();
+        self.tile_ids.clear();
         self.pending_dirty = DirtyFlags::ALL;
     }
 
@@ -186,23 +205,60 @@ impl Renderer {
         self.images.remove(&paint::image_id(node));
         self.drawings.remove(&node);
         self.rasterized.remove(&node);
-        let size = match image.into() {
+        let image = image.into();
+        self.image_sizes.insert(node, image.size());
+        match image {
             LoadedImage::Bitmap(image) => {
-                let size = Size {
-                    width: image.width() as f32,
-                    height: image.height() as f32,
-                };
                 self.images.insert(paint::image_id(node), image);
-                size
             }
             LoadedImage::Svg(image) => {
-                let size = image.size();
                 self.drawings.insert(node, image);
-                size
             }
-        };
-        self.image_sizes.insert(node, size);
+        }
         self.pending_dirty = self.pending_dirty.union(DirtyFlags::LAYOUT);
+    }
+
+    /// Tell that the content of a `<style>` element of the loaded document came
+    /// from `url`, which relative addresses in it refer to.
+    pub fn set_stylesheet_url(&mut self, style: NodeId, url: impl Into<String>) {
+        self.stylesheet_urls.insert(style, url.into());
+        self.pending_dirty = self.pending_dirty.union(DirtyFlags::ALL);
+    }
+
+    /// Images that stylesheets refer to and that the last layout has a use for,
+    /// in the order of their elements. Those that are set already are left out.
+    #[must_use]
+    pub fn missing_style_images(&self) -> Vec<ImageUrl> {
+        let (Some(styles), Some(layout)) = (&self.styles, &self.layout) else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut urls = Vec::new();
+        for style in layout
+            .boxes()
+            .iter()
+            .filter(|layout_box| layout_box.kind != BoxKind::Text)
+            .filter_map(|layout_box| styles.get(layout_box.node?))
+            .filter(|style| style.visible || style.mask.has_images())
+        {
+            for url in [&style.background, &style.mask]
+                .into_iter()
+                .flat_map(|layers| layers.iter())
+                .filter_map(|layer| layer.image)
+            {
+                if !self.style_images.contains_key(url) && seen.insert(url) {
+                    urls.push(url.clone());
+                }
+            }
+        }
+        urls
+    }
+
+    /// Show `image` wherever stylesheets of the loaded document refer to `url`.
+    pub fn set_style_image(&mut self, url: ImageUrl, image: impl Into<LoadedImage>) {
+        self.style_drawings.retain(|tile, _| tile.url != url);
+        self.style_images.insert(url, image.into());
+        self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
     }
 
     #[must_use]
@@ -277,14 +333,21 @@ impl Renderer {
             || self.frame.is_none()
             || dirty.contains(DirtyFlags::PAINT)
         {
-            let frame = {
+            let (frame, tiles) = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
                 let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
                 let layout = self.layout.as_ref().ok_or(RenderError::NoDocument)?;
-                paint::build_frame(document, styles, layout, self.background)?
+                paint::build_frame_with_images(
+                    document,
+                    styles,
+                    layout,
+                    self.background,
+                    &self.style_images,
+                )?
             };
             self.frame = Some(frame);
-            self.rasterize_drawings();
+            let pixels_left = self.rasterize_drawings();
+            self.prepare_tiles(tiles, pixels_left);
             update.repainted = true;
         }
 
@@ -292,16 +355,17 @@ impl Renderer {
     }
 
     /// Turn SVG images and `<svg>` elements into bitmaps of the size they are
-    /// shown at. Unchanged ones are kept.
-    fn rasterize_drawings(&mut self) {
+    /// shown at. Unchanged ones are kept. Returns how many of `MAX_SVG_PIXELS`
+    /// are left.
+    fn rasterize_drawings(&mut self) -> u64 {
+        let mut pixels_left = MAX_SVG_PIXELS;
         let (Some(document), Some(styles), Some(layout)) =
             (&self.document, &self.styles, &self.layout)
         else {
-            return;
+            return pixels_left;
         };
         let mut previous = std::mem::take(&mut self.rasterized);
         let mut shared: HashMap<(*const SvgImage, u32, u32), Arc<ImageBitmap>> = HashMap::new();
-        let mut pixels_left = MAX_SVG_PIXELS;
         for layout_box in layout.boxes() {
             let Some(node) = layout_box
                 .node
@@ -358,6 +422,39 @@ impl Renderer {
         }
         for node in previous.into_keys() {
             self.images.remove(&paint::image_id(node));
+        }
+        pixels_left
+    }
+
+    /// Provide the style images that the current frame refers to.
+    fn prepare_tiles(&mut self, tiles: Tiles, mut pixels_left: u64) {
+        for id in self.tile_ids.drain(..) {
+            self.images.remove(&id);
+        }
+        let mut previous = std::mem::take(&mut self.style_drawings);
+        for (id, tile) in tiles.into_sorted() {
+            let bitmap = match self.style_images.get(&tile.url) {
+                Some(LoadedImage::Bitmap(bitmap)) => Arc::clone(bitmap),
+                Some(LoadedImage::Svg(image)) => {
+                    let pixels = u64::from(tile.width) * u64::from(tile.height);
+                    if pixels > pixels_left {
+                        continue;
+                    }
+                    pixels_left -= pixels;
+                    let bitmap = previous.remove(&tile).or_else(|| {
+                        let bitmap = image.rasterize(tile.width, tile.height)?;
+                        Some(Arc::new(bitmap))
+                    });
+                    let Some(bitmap) = bitmap else {
+                        continue;
+                    };
+                    self.style_drawings.insert(tile, Arc::clone(&bitmap));
+                    bitmap
+                }
+                None => continue,
+            };
+            self.images.insert(id, bitmap);
+            self.tile_ids.push(id);
         }
     }
 
@@ -437,8 +534,11 @@ impl Renderer {
         for css in &self.author_css {
             engine.add_author_css(css);
         }
-        for css in extract_document_styles(document) {
-            engine.add_author_css(&css);
+        for (node, css) in extract_document_styles(document) {
+            match self.stylesheet_urls.get(&node) {
+                Some(url) => engine.add_author_css_from(&css, url),
+                None => engine.add_author_css(&css),
+            }
         }
         Ok(engine.compute_styles(document)?)
     }
@@ -478,7 +578,7 @@ pub fn render_html(html: &str, css: &str, viewport: Viewport) -> Result<Renderer
     Ok(renderer)
 }
 
-fn extract_document_styles(document: &Document) -> Vec<String> {
+fn extract_document_styles(document: &Document) -> Vec<(NodeId, String)> {
     let mut sheets = Vec::new();
     let root = document.root();
     let Ok(descendants) = document.descendants(root) else {
@@ -496,7 +596,7 @@ fn extract_document_styles(document: &Document) -> Vec<String> {
         }
         if let Ok(css) = document.text_content(node) {
             if !css.is_empty() {
-                sheets.push(css);
+                sheets.push((node, css));
             }
         }
     }

@@ -1,13 +1,16 @@
-use aegis_core::{Point, Rect};
+use aegis_core::{Point, Rect, Size};
 use aegis_text::{FontFamily, Typeface};
 
 use crate::{CompositorError, Rgba};
 
 /// Upper bound on paint commands in a single display list.
 pub const MAX_DISPLAY_ITEMS: usize = 1_000_000;
-/// Deepest accepted nesting of opacity groups.
+/// Deepest accepted nesting of opacity groups and masks together.
 pub const MAX_OPACITY_GROUPS: usize = 64;
-const MAX_NESTING: usize = 64;
+/// Most images of a single mask.
+pub const MAX_MASK_LAYERS: usize = 64;
+/// Deepest nesting of clips and of transforms.
+const MAX_NESTING: usize = 2048;
 const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// An axis-aligned translation and scale transform.
@@ -169,6 +172,20 @@ impl TextPaint {
     }
 }
 
+/// An area covered with copies of an image, like a CSS background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImagePattern {
+    /// The area to cover.
+    pub rect: Rect,
+    /// Where one copy is. It can lie outside the area.
+    pub tile: Rect,
+    /// Distance between the starts of neighboring copies in each direction, or
+    /// zero if there is only one copy.
+    pub step: Size,
+    /// Nothing shows if there is no such image.
+    pub image_id: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
     FillRect {
@@ -186,6 +203,7 @@ pub enum DisplayItem {
         image_id: u64,
         color: Rgba,
     },
+    Pattern(ImagePattern),
     PushClip {
         rect: Rect,
     },
@@ -200,6 +218,12 @@ pub enum DisplayItem {
         opacity: f32,
     },
     PopOpacity,
+    /// Paint the items up to the matching `PopMask` together, then keep them only
+    /// where one of the images is opaque.
+    PushMask {
+        layers: Vec<ImagePattern>,
+    },
+    PopMask,
 }
 
 /// An ordered, pointer-free paint command list.
@@ -257,6 +281,10 @@ impl DisplayList {
         });
     }
 
+    pub fn pattern(&mut self, pattern: ImagePattern) {
+        self.items.push(DisplayItem::Pattern(pattern));
+    }
+
     pub fn push_clip(&mut self, rect: Rect) {
         self.items.push(DisplayItem::PushClip { rect });
     }
@@ -281,6 +309,14 @@ impl DisplayList {
         self.items.push(DisplayItem::PopOpacity);
     }
 
+    pub fn push_mask(&mut self, layers: Vec<ImagePattern>) {
+        self.items.push(DisplayItem::PushMask { layers });
+    }
+
+    pub fn pop_mask(&mut self) {
+        self.items.push(DisplayItem::PopMask);
+    }
+
     /// Check bounds, finite values, and balanced clip/transform/opacity stacks.
     pub fn validate(&self) -> Result<(), CompositorError> {
         if self.items.len() > MAX_DISPLAY_ITEMS {
@@ -288,8 +324,9 @@ impl DisplayList {
         }
         let mut clip_depth = 0_usize;
         let mut transform_depth = 0_usize;
-        // Clip and transform depth at the start of each open opacity group.
-        let mut groups: Vec<(usize, usize)> = Vec::new();
+        // Clip and transform depth at the start of each open group, and whether
+        // it is a mask.
+        let mut groups: Vec<(usize, usize, bool)> = Vec::new();
         for item in &self.items {
             match item {
                 DisplayItem::FillRect { rect, .. } | DisplayItem::Image { rect, .. } => {
@@ -359,15 +396,33 @@ impl DisplayList {
                             "opacity must be between 0 and 1",
                         ));
                     }
-                    groups.push((clip_depth, transform_depth));
+                    groups.push((clip_depth, transform_depth, false));
                     if groups.len() > MAX_OPACITY_GROUPS {
                         return Err(CompositorError::LimitExceeded("opacity nesting"));
                     }
                 }
                 DisplayItem::PopOpacity => {
-                    if groups.pop() != Some((clip_depth, transform_depth)) {
+                    if groups.pop() != Some((clip_depth, transform_depth, false)) {
                         return Err(CompositorError::InvalidFrame(
                             "unbalanced PopOpacity in display list",
+                        ));
+                    }
+                }
+                DisplayItem::Pattern(pattern) => validate_pattern(pattern)?,
+                DisplayItem::PushMask { layers } => {
+                    if layers.len() > MAX_MASK_LAYERS {
+                        return Err(CompositorError::LimitExceeded("mask layer count"));
+                    }
+                    layers.iter().try_for_each(validate_pattern)?;
+                    groups.push((clip_depth, transform_depth, true));
+                    if groups.len() > MAX_OPACITY_GROUPS {
+                        return Err(CompositorError::LimitExceeded("mask nesting"));
+                    }
+                }
+                DisplayItem::PopMask => {
+                    if groups.pop() != Some((clip_depth, transform_depth, true)) {
+                        return Err(CompositorError::InvalidFrame(
+                            "unbalanced PopMask in display list",
                         ));
                     }
                 }
@@ -391,6 +446,7 @@ impl DisplayList {
             match item {
                 DisplayItem::FillRect { rect, .. }
                 | DisplayItem::Image { rect, .. }
+                | DisplayItem::Pattern(ImagePattern { rect, .. })
                 | DisplayItem::Border(PaintBorder { rect, .. }) => {
                     union_rect(&mut bounds, transform.apply_rect(*rect));
                 }
@@ -411,7 +467,9 @@ impl DisplayList {
                 }
                 DisplayItem::PopClip
                 | DisplayItem::PushOpacity { .. }
-                | DisplayItem::PopOpacity => {}
+                | DisplayItem::PopOpacity
+                | DisplayItem::PushMask { .. }
+                | DisplayItem::PopMask => {}
             }
         }
         bounds
@@ -429,6 +487,20 @@ fn validate_rect(rect: Rect) -> Result<(), CompositorError> {
         return Err(CompositorError::InvalidFrame(
             "rectangle values must be finite and non-negative",
         ));
+    }
+    Ok(())
+}
+
+fn validate_pattern(pattern: &ImagePattern) -> Result<(), CompositorError> {
+    validate_rect(pattern.rect)?;
+    validate_rect(pattern.tile)?;
+    let ImagePattern { tile, step, .. } = pattern;
+    for (step, size) in [(step.width, tile.width), (step.height, tile.height)] {
+        if !step.is_finite() || size <= 0.0 || (step != 0.0 && step < size) {
+            return Err(CompositorError::InvalidFrame(
+                "image copies must not be empty or overlap",
+            ));
+        }
     }
     Ok(())
 }

@@ -15,7 +15,10 @@ ber-policy, JavaScript, dan renderer.
    posisi yang sama, sehingga urutan cascade tetap benar.
 4. Gambar PNG, JPEG, dan SVG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
    diambil sekali; yang gagal dilaporkan dan diganti kotak placeholder.
-5. Style, layout, paint, rasterisasi, lalu encoding PNG.
+5. Style, layout, dan paint. Baru sesudah itu gambar dari CSS (`background-image` dan
+   `mask-image`) diambil, hanya untuk elemen yang tampil. Alamat relatif mengacu ke
+   stylesheet-nya.
+6. Paint ulang, rasterisasi, lalu encoding PNG.
 
 ## Keamanan dan privasi
 
@@ -30,18 +33,18 @@ ber-policy, JavaScript, dan renderer.
 ## Batas
 
 - 64 skrip/stylesheet per halaman dan 60 detik total waktu jaringan.
-- 128 gambar berbeda per halaman, 10 MB per file, dan 32 juta pixel untuk semua
+- 128 gambar berbeda per halaman (alamat `data:` tidak dihitung), 10 MB per file, dan 32 juta pixel untuk semua
   gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan. SVG
   punya batas sendiri; lihat `docs/layout-paint-support.md`.
 - PNG hasil maksimum 8192 px per sisi.
 
 ## Belum didukung
 
-- Gambar GIF, WebP, `data:`, `srcset`, `<picture>`, dan `background-image`.
+- Gambar GIF, WebP, `srcset`, dan `<picture>`.
 - Aksara Ibrani, Korea, Thai, Hindi, dan lainnya (tampil sebagai kotak), serta
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
-- `@import`, `url()` di CSS, atribut `media` pada `<style>`, dan `<base href>`.
+- `@import`, atribut `media` pada `<style>`, dan `<base href>`.
 - `window.addEventListener`, event `load`, ES modules, dan `fetch`. Skrip yang memakainya gagal dan dilaporkan sebagai peringatan.
 - Encoding selain UTF-8.
 - `--full-page` menata ulang halaman dengan viewport setinggi dokumen, sehingga

@@ -1,7 +1,9 @@
 use aegis_core::{Point, Rect, Size};
 
-use crate::display_list::{DisplayItem, DisplayList, PaintBorder, TextPaint, Transform};
-use crate::{BorderStyle, CompositorError, MAX_DISPLAY_ITEMS, Rgba};
+use crate::display_list::{
+    DisplayItem, DisplayList, ImagePattern, PaintBorder, TextPaint, Transform,
+};
+use crate::{BorderStyle, CompositorError, MAX_DISPLAY_ITEMS, MAX_MASK_LAYERS, Rgba};
 
 pub const MAX_FRAME_LAYERS: usize = 4096;
 pub const MAX_DAMAGE_RECTS: usize = 100_000;
@@ -281,6 +283,18 @@ fn encode_item(out: &mut Vec<u8>, item: &DisplayItem) {
             push_f32(out, *opacity);
         }
         DisplayItem::PopOpacity => out.push(9),
+        DisplayItem::Pattern(pattern) => {
+            out.push(10);
+            push_pattern(out, pattern);
+        }
+        DisplayItem::PushMask { layers } => {
+            out.push(11);
+            push_u32(out, u32::try_from(layers.len()).unwrap_or(u32::MAX));
+            for layer in layers {
+                push_pattern(out, layer);
+            }
+        }
+        DisplayItem::PopMask => out.push(12),
     }
 }
 
@@ -359,6 +373,16 @@ fn decode_item(cursor: &mut Cursor<'_>, out: &mut DisplayList) -> Result<(), Fra
         7 => out.pop_transform(),
         8 => out.push_opacity(cursor.f32()?),
         9 => out.pop_opacity(),
+        10 => out.pattern(cursor.pattern()?),
+        11 => {
+            let count = cursor.u32()? as usize;
+            if count > MAX_MASK_LAYERS {
+                return Err(CompositorError::LimitExceeded("mask layer count"));
+            }
+            let layers = (0..count).map(|_| cursor.pattern());
+            out.push_mask(layers.collect::<Result<_, _>>()?);
+        }
+        12 => out.pop_mask(),
         _ => return Err(CompositorError::InvalidFrame("unknown display item tag")),
     }
     Ok(())
@@ -414,6 +438,14 @@ fn push_rect(out: &mut Vec<u8>, rect: Rect) {
     push_f32(out, rect.y);
     push_f32(out, rect.width);
     push_f32(out, rect.height);
+}
+
+fn push_pattern(out: &mut Vec<u8>, pattern: &ImagePattern) {
+    push_rect(out, pattern.rect);
+    push_rect(out, pattern.tile);
+    push_f32(out, pattern.step.width);
+    push_f32(out, pattern.step.height);
+    push_u64(out, pattern.image_id);
 }
 
 fn push_string(out: &mut Vec<u8>, value: &str) {
@@ -499,6 +531,18 @@ impl<'a> Cursor<'a> {
             self.f32()?,
             self.f32()?,
         ))
+    }
+
+    fn pattern(&mut self) -> Result<ImagePattern, FrameError> {
+        Ok(ImagePattern {
+            rect: self.rect()?,
+            tile: self.rect()?,
+            step: Size {
+                width: self.f32()?,
+                height: self.f32()?,
+            },
+            image_id: self.u64()?,
+        })
     }
 
     fn string(&mut self) -> Result<String, FrameError> {

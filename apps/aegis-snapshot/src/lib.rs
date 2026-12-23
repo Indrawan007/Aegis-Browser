@@ -9,6 +9,8 @@
 //! Everything runs in one process **without an OS sandbox**. Callers must gate
 //! untrusted content accordingly; see `src/main.rs`.
 
+mod data_url;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -148,7 +150,7 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
     drop(context);
 
     let viewport = Viewport::new(options.width as f32, options.height as f32);
-    inline_stylesheets(
+    let stylesheets = inline_stylesheets(
         &mut document,
         &page_url,
         viewport,
@@ -156,13 +158,17 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
         &mut warnings,
     )?;
 
-    let images = load_images(&document, &page_url, &mut loader, &mut warnings)?;
+    let mut images = ImageLoader::new(&mut loader);
+    let content = load_images(&document, &page_url, &mut images, &mut warnings)?;
 
     let mut renderer = Renderer::new(viewport);
     // Scripts ran, so fallback content must not be shown.
     renderer.add_author_css("noscript { display: none; }");
     renderer.load_document(document);
-    for (node, image) in images {
+    for (style, url) in stylesheets {
+        renderer.set_stylesheet_url(style, url);
+    }
+    for (node, image) in content {
         renderer.set_image(node, image);
     }
     renderer.render()?;
@@ -183,6 +189,18 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
         ));
         renderer.render()?;
     }
+    // Only now it is known which of the images in stylesheets are needed. They
+    // do not change the layout.
+    for url in renderer.missing_style_images() {
+        let base = url.base.as_deref().and_then(|base| Url::parse(base).ok());
+        let base = base.as_ref().unwrap_or(&page_url);
+        match images.load(&url.url, base) {
+            Ok(Some(image)) => renderer.set_style_image(url, image),
+            Ok(None) => {}
+            Err(warning) => warnings.push(warning),
+        }
+    }
+    renderer.render()?;
 
     Ok(Snapshot {
         image: renderer.rasterize()?,
@@ -259,15 +277,22 @@ impl PageLoader {
     }
 
     /// Load a script or stylesheet.
-    fn subresource(&mut self, url: Url, resource_type: ResourceType) -> Result<String, String> {
+    fn subresource(
+        &mut self,
+        url: Url,
+        resource_type: ResourceType,
+    ) -> Result<NetworkResponse, String> {
         if self.subresources_left == 0 {
             return Err(format!("page exceeds {MAX_SUBRESOURCES} subresources"));
         }
         self.subresources_left -= 1;
-        Ok(self.fetch_subresource(url, resource_type)?.body_text())
+        self.fetch_subresource(url, resource_type)
     }
 
     fn image(&mut self, url: Url) -> Result<Vec<u8>, String> {
+        if url.scheme() == "data" {
+            return data_url::decode(url.as_str());
+        }
         if self.images_left == 0 {
             return Err(format!("page exceeds {MAX_IMAGES} images"));
         }
@@ -303,7 +328,8 @@ impl PageLoader {
 impl ScriptLoader for PageLoader {
     fn load(&mut self, url: &str) -> Result<String, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
-        self.subresource(url, ResourceType::Script)
+        let response = self.subresource(url, ResourceType::Script)?;
+        Ok(response.body_text())
     }
 }
 
@@ -373,14 +399,15 @@ fn run_pending_scripts(
 
 /// Replace each applicable `<link rel="stylesheet">` with a `<style>` element
 /// holding the fetched text. Substituting in place keeps the cascade order
-/// between external and embedded stylesheets.
+/// between external and embedded stylesheets. Returns the new elements with the
+/// addresses that their content came from.
 fn inline_stylesheets(
     document: &mut Document,
     page_url: &Url,
     viewport: Viewport,
     loader: &mut PageLoader,
     warnings: &mut Vec<String>,
-) -> Result<(), DomError> {
+) -> Result<Vec<(NodeId, Url)>, DomError> {
     let media = MediaContext {
         width: viewport.width,
         height: viewport.height,
@@ -390,13 +417,14 @@ fn inline_stylesheets(
         .descendants(document.root())?
         .filter_map(|node| Some((node, stylesheet_href(document, node, &media)?)))
         .collect();
+    let mut stylesheets = Vec::new();
     for (link, href) in links {
-        let css = page_url
+        let response = page_url
             .join(&href)
             .map_err(|error| error.to_string())
             .and_then(|url| loader.subresource(url, ResourceType::Stylesheet));
-        let css = match css {
-            Ok(css) => css,
+        let response = match response {
+            Ok(response) => response,
             Err(error) => {
                 warnings.push(format!("failed to load stylesheet {href}: {error}"));
                 continue;
@@ -406,53 +434,71 @@ fn inline_stylesheets(
             continue;
         };
         let style = document.create_element("style")?;
-        document.append_text(style, &css)?;
+        document.append_text(style, &response.body_text())?;
         document.insert_before(parent, style, Some(link))?;
         document.remove_child(parent, link)?;
+        stylesheets.push((style, response.url));
     }
-    Ok(())
+    Ok(stylesheets)
 }
 
-/// Fetch and decode the images of `<img src>` elements. Each address is loaded
-/// once; a failed one leaves a warning and a placeholder.
+/// Fetches and decodes images, each address once.
+struct ImageLoader<'a> {
+    loader: &'a mut PageLoader,
+    pixels_left: u64,
+    loaded: HashMap<Url, Option<LoadedImage>>,
+}
+
+impl<'a> ImageLoader<'a> {
+    fn new(loader: &'a mut PageLoader) -> Self {
+        Self {
+            loader,
+            pixels_left: MAX_IMAGE_PIXELS,
+            loaded: HashMap::new(),
+        }
+    }
+
+    /// Load the image at `address`, which can be relative to `base`. The first
+    /// attempt that fails returns a warning, later ones nothing.
+    fn load(&mut self, address: &str, base: &Url) -> Result<Option<LoadedImage>, String> {
+        let warning = |error: String| {
+            let quoted: String = address.chars().take(MAX_QUOTED_URL_CHARS).collect();
+            format!("failed to load image {quoted}: {error}")
+        };
+        let url = base
+            .join(address)
+            .map_err(|error| warning(error.to_string()))?;
+        if let Some(image) = self.loaded.get(&url) {
+            return Ok(image.clone());
+        }
+        let image = self.loader.image(url.clone()).and_then(|bytes| {
+            load_image(&bytes, self.pixels_left).map_err(|error| error.to_string())
+        });
+        if let Ok(LoadedImage::Bitmap(bitmap)) = &image {
+            self.pixels_left -= u64::from(bitmap.width()) * u64::from(bitmap.height());
+        }
+        self.loaded.insert(url, image.as_ref().ok().cloned());
+        image.map(Some).map_err(warning)
+    }
+}
+
+/// Load the images of `<img src>` elements. One that fails leaves a warning and a
+/// placeholder.
 fn load_images(
     document: &Document,
     page_url: &Url,
-    loader: &mut PageLoader,
+    loader: &mut ImageLoader<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<(NodeId, LoadedImage)>, DomError> {
-    let mut pixels_left = MAX_IMAGE_PIXELS;
-    let mut loaded: HashMap<String, Option<LoadedImage>> = HashMap::new();
     let mut images = Vec::new();
     for node in document.descendants(document.root())? {
         let Some(src) = image_source(document, node) else {
             continue;
         };
-        if !loaded.contains_key(src) {
-            let image = page_url
-                .join(src)
-                .map_err(|error| error.to_string())
-                .and_then(|url| loader.image(url))
-                .and_then(|bytes| {
-                    load_image(&bytes, pixels_left).map_err(|error| error.to_string())
-                });
-            let image = match image {
-                Ok(image) => {
-                    if let LoadedImage::Bitmap(bitmap) = &image {
-                        pixels_left -= u64::from(bitmap.width()) * u64::from(bitmap.height());
-                    }
-                    Some(image)
-                }
-                Err(error) => {
-                    let quoted: String = src.chars().take(MAX_QUOTED_URL_CHARS).collect();
-                    warnings.push(format!("failed to load image {quoted}: {error}"));
-                    None
-                }
-            };
-            loaded.insert(src.to_owned(), image);
-        }
-        if let Some(Some(image)) = loaded.get(src) {
-            images.push((node, image.clone()));
+        match loader.load(src, page_url) {
+            Ok(Some(image)) => images.push((node, image)),
+            Ok(None) => {}
+            Err(warning) => warnings.push(warning),
         }
     }
     Ok(images)

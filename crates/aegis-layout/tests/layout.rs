@@ -1535,3 +1535,46 @@ fn many_floating_boxes_are_fast() {
     let last = tree.boxes().iter().rfind(|it| it.floating);
     assert_close(last.expect("floating box").rect.y, 20.0 * 1052.0);
 }
+
+#[test]
+fn translations_move_boxes_after_layout() {
+    let html = "<body style='margin:0'><div id=a><div id=b></div></div><div id=c></div>";
+    let css = "div { height: 20px } #a { width: 200px; transform: translate(50%, -100%) }
+        #b { width: 10px; translate: 5px; transform: translateY(calc(50% + 1px)) }";
+    let (document, _, tree) = layout(html, css);
+    assert_rect(
+        rect_for(&document, &tree, "a"),
+        Rect::new(100.0, -20.0, 200.0, 20.0),
+    );
+    assert_rect(
+        rect_for(&document, &tree, "b"),
+        Rect::new(105.0, -9.0, 10.0, 20.0),
+    );
+    assert_rect(
+        rect_for(&document, &tree, "c"),
+        Rect::new(0.0, 20.0, 800.0, 20.0),
+    );
+
+    // Centering an absolutely positioned box.
+    let css = "div { height: 20px } #a { position: relative; width: 200px }
+        #b { position: absolute; left: 50%; top: 50%; width: 40px;
+             transform: translate(-50%, -50%) }";
+    let (document, _, tree) = layout(html, css);
+    assert_rect(
+        rect_for(&document, &tree, "b"),
+        Rect::new(80.0, 0.0, 40.0, 20.0),
+    );
+}
+
+#[test]
+fn transformed_elements_contain_positioned_descendants() {
+    let html = "<body style='margin:0'><div id=a><div id=b></div><div id=c></div></div>";
+    let css = "#a { margin-left: 50px; width: 200px; height: 20px; transform: translate(10px, 0) }
+        #b { position: absolute } #c { position: fixed } #b, #c { right: 0; width: 5px }";
+    let (document, _, tree) = layout(html, css);
+    assert_close(rect_for(&document, &tree, "b").right(), 260.0);
+    assert_close(rect_for(&document, &tree, "c").right(), 260.0);
+    let (document, _, tree) = layout(html, &format!("{css} #a {{ transform: none }}"));
+    assert_close(rect_for(&document, &tree, "b").right(), 800.0);
+    assert_close(rect_for(&document, &tree, "c").right(), 800.0);
+}
