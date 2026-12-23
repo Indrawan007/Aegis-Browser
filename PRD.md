@@ -5,7 +5,7 @@
 **Project Name:** Aegis Browser Engine  
 **Product Category:** Privacy-First Web Browser Engine  
 **Primary Language:** Rust  
-**Target Platform:** Desktop (Linux, Windows, macOS)  
+**Target Platform:** Desktop (Linux)  
 **Development Approach:** From Scratch  
 **Document Status:** Initial Product Specification  
 **Architecture Philosophy:** Privacy by Architecture
@@ -505,8 +505,6 @@ Angka tersebut adalah target engineering awal, bukan klaim performa yang sudah t
 Target:
 
 - Linux x86_64 dan ARM64.
-- Windows x86_64.
-- macOS Apple Silicon dan Intel jika memungkinkan.
 
 ## 8.4 Maintainability
 

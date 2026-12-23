@@ -1,4 +1,5 @@
 use aegis_core::{Point, Rect};
+use aegis_text::{FontFamily, Typeface};
 
 use crate::{CompositorError, Rgba};
 
@@ -334,12 +335,17 @@ impl DisplayList {
                     union_rect(&mut bounds, transform.apply_rect(*rect));
                 }
                 DisplayItem::Text(text) => {
-                    let width = approximate_text_width(&text.text, text.font_size);
+                    let typeface = Typeface::new(
+                        FontFamily::resolve([&text.font_family]),
+                        text.font_weight,
+                        text.italic,
+                    );
+                    let metrics = typeface.metrics(text.font_size);
                     let rect = Rect::new(
                         text.origin.x,
-                        text.origin.y - text.font_size * 0.8,
-                        width,
-                        text.font_size,
+                        text.origin.y - metrics.ascent,
+                        typeface.text_width(&text.text, text.font_size),
+                        metrics.ascent + metrics.descent,
                     );
                     union_rect(&mut bounds, transform.apply_rect(rect));
                 }
@@ -391,19 +397,4 @@ fn union_rect(bounds: &mut Option<Rect>, rect: Rect) {
             Rect::new(x, y, right - x, bottom - y)
         }
     });
-}
-
-#[must_use]
-pub fn approximate_text_width(text: &str, font_size: f32) -> f32 {
-    text.chars()
-        .map(|ch| {
-            if ch.is_ascii() && ch != '\n' {
-                font_size * 0.6
-            } else if ch == '\n' {
-                0.0
-            } else {
-                font_size
-            }
-        })
-        .sum()
 }

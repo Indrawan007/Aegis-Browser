@@ -11,11 +11,13 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - `aegis-layout` bergantung pada `aegis-core`, `aegis-dom`, dan `aegis-style`
   (dev-dependency test: `aegis-html`). Crate ini membangun `LayoutTree`
   terpisah dari DOM dan tidak melakukan I/O, jaringan, atau akses perangkat.
-- `aegis-compositor` hanya bergantung pada `aegis-core`. Crate ini tidak
+- `aegis-text` berisi font bundel, pengukuran, dan rasterisasi glyph. Crate ini
+  tidak bergantung pada crate Aegis lain dan tidak membaca filesystem.
+- `aegis-compositor` hanya bergantung pada `aegis-core` dan `aegis-text`. Crate ini tidak
   mengetahui DOM, CSS, atau layout; inputnya display list dan frame yang
   koordinatnya sudah dalam device-independent pixel.
 - `aegis-renderer` mengorkestrasi `aegis-html`, `aegis-style`, `aegis-layout`,
-  dan `aegis-compositor` (serta `aegis-core`/`aegis-css` untuk tipe
+  `aegis-text`, dan `aegis-compositor` (serta `aegis-core`/`aegis-css` untuk tipe
   pendukung). Renderer hanya bekerja pada dokumen in-memory; gambar dan
   stylesheet eksternal sengaja belum dimuat karena resource loading belum
   dimiliki milestone ini.
@@ -59,8 +61,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Codec biner `AEGISFR1`: `encode_frame`/`decode_frame` dengan batas ukuran
   input dan validasi hasil decode; input rusak/terpotong mengembalikan error.
 - `SoftwareRasterizer` + `RasterImage`: rasterisasi RGBA8 deterministik untuk
-  background, rect, border, clip, transform translasi/skala, teks bitmap
-  5x7 internal, dan placeholder gambar. Batas raster 8192px per sisi dan
+  background, rect, border, clip, transform translasi/skala, teks
+  anti-alias dari `aegis-text`, dan placeholder gambar. Batas raster 8192px per sisi dan
   64M pixel.
 
 ### `aegis-renderer`
@@ -166,14 +168,31 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ### Text measurement (FR-LAYOUT-006)
 
-- `TextShaper` memisahkan pengukuran teks dari layout baris/box. Implementasi
-  M3 `SimpleTextShaper` deterministik dan tidak bergantung font sistem:
+- `TextShaper` memisahkan pengukuran teks dari layout baris/box. Renderer memakai
+  `FontShaper`, yang mengukur teks dengan font yang sama dengan yang digambar.
+  `line-height` diterapkan dengan half-leading, sehingga teks berada di tengah
+  baris.
+- `SimpleTextShaper` tetap menjadi default `aegis-layout` untuk test geometri:
   advance ASCII `0.6 * font-size`, tab `2.4 * font-size`, karakter non-ASCII
   `1.0 * font-size`; ascent `0.8 * font-size`, descent `0.2 * font-size`;
   `line-height` normal `1.2 * font-size` (dibatasi minimal `font-size`).
-- Shaper dapat diganti di masa depan dengan font discovery/shaping nyata tanpa
-  mengubah algoritma box/line layout. Belum ada kerning, shaping kompleks,
-  BiDi, atau font fallback.
+
+### Font (`aegis-text`)
+
+- Font dibundel di dalam program: Arimo (sans-serif), Tinos (serif), dan Cousine
+  (monospace), masing-masing regular, bold, italic, dan bold italic. Lebar hurufnya
+  sama dengan Arial, Times New Roman, dan Courier New. Asal, lisensi, dan cara
+  membuat ulang ada di `crates/aegis-text/fonts/README.md`.
+- Font sistem tidak pernah dibaca, sehingga daftar font terpasang tidak dapat dipakai
+  untuk fingerprinting dan hasil render sama di setiap mesin.
+- Nama generik dan nama font umum (mis. Arial, Georgia, Consolas) dipetakan ke tiga
+  keluarga itu. Nama lain dilewati; daftar tanpa nama yang dikenal memakai serif.
+- Hanya ada bobot 400 dan 700; `font-weight` di atas 500 memakai bold.
+- Cakupan: Latin (termasuk aksen dan Vietnam), Yunani, Sirilik, tanda baca, dan
+  simbol umum. Karakter lain tampil sebagai kotak: antara lain Arab, Ibrani, CJK,
+  dan emoji.
+- Belum ada kerning, ligatur, shaping kompleks, BiDi, `@font-face`, atau
+  `text-decoration`. Font di atas 2048 px tidak digambar.
 
 ### Scrolling dan layout invalidation (FR-LAYOUT-007, FR-LAYOUT-008)
 
@@ -197,8 +216,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   z-index/stacking context, transform CSS, atau layerisasi kompleks; renderer
   saat ini menghasilkan satu layer frame.
 - `SoftwareRasterizer` memakai blend source-over dengan coverage untuk tepi
-  fractional, 5x7 bitmap glyph internal untuk teks, dan placeholder kotak
-  bergaris untuk gambar. Belum ada backend GPU/wgpu pada milestone ini;
+  fractional, coverage glyph dengan posisi horizontal subpixel (1/4 px) dan
+  baseline dibulatkan ke pixel, serta placeholder kotak bergaris untuk gambar. Belum ada backend GPU/wgpu pada milestone ini;
   software rasterizer adalah fallback deterministik yang dapat diuji.
 - Frame dapat di-encode/decode dengan format `AEGISFR1`; decoder membatasi
   alokasi berdasarkan ukuran input dan memvalidasi ulang frame.
@@ -235,6 +254,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   validasi/bounds, frame encode/decode roundtrip, mutasi byte malformed,
   raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar,
   serta penolakan frame oversized.
+- `crates/aegis-text/tests/text.rs`: pemetaan keluarga, metrik, cakupan karakter,
+  bentuk dan posisi glyph, karakter tak terlihat, serta batas ukuran.
 - `crates/aegis-renderer/tests/renderer.rs`: pipeline end-to-end, ekstraksi
   `<style>` dan media query viewport, invalidasi DOM bertahap, scroll
   viewport/container tanpa relayout, scroll offset bertahan setelah relayout,

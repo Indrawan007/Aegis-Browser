@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Rebuild the fonts bundled in crates/aegis-text/fonts.
+
+Downloads the pinned upstream files from google/fonts, verifies their Git blob
+hashes, and reduces them to the characters and tables the engine uses. Running
+it again with the same fontTools version reproduces the committed files.
+
+    pip install fonttools==4.69.1
+    python3 scripts/build_fonts.py
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import urllib.request
+from pathlib import Path
+
+from fontTools.subset import Options, Subsetter
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+
+OUTPUT = Path(__file__).resolve().parent.parent / "crates/aegis-text/fonts"
+BLOB_URL = "https://api.github.com/repos/google/fonts/git/blobs/{}"
+
+# Output name -> (Git blob in google/fonts, weight to pin for variable fonts).
+FONTS = {
+    "Arimo-Regular": ("428b8cb4539e4910832f64384b53ae73de91e423", 400),
+    "Arimo-Bold": ("428b8cb4539e4910832f64384b53ae73de91e423", 700),
+    "Arimo-Italic": ("2d2519e651227ab7c6bb6c9d1722529291a1f626", 400),
+    "Arimo-BoldItalic": ("2d2519e651227ab7c6bb6c9d1722529291a1f626", 700),
+    "Tinos-Regular": ("893a1b525962984481aee5ce275516d384eb4865", None),
+    "Tinos-Bold": ("887fc97a95d30a08190217b6075a5e0a0f92bec7", None),
+    "Tinos-Italic": ("5aed4f3757537bf334ca89dd6893063a3ef9ecc9", None),
+    "Tinos-BoldItalic": ("a9abd086816f68d6eb3672f1d0babd1db1807d4a", None),
+    "Cousine-Regular": ("e01ff6f05338a180c65ebadb5617f732d941e961", None),
+    "Cousine-Bold": ("966b5bdb8b94770baa7bb72ac269095946418f80", None),
+    "Cousine-Italic": ("e40f400320afdf8ae0d34181e8ac5e98ca51fc14", None),
+    "Cousine-BoldItalic": ("2c8731f8a5ab7aa32b966b162d8dc60993dca8e6", None),
+}
+
+# Scripts that render correctly without shaping. Hebrew and Arabic are left out
+# because they need bidirectional layout.
+RANGES = [
+    (0x0020, 0x052F),  # Latin, IPA, combining marks, Greek, Cyrillic
+    (0x1D00, 0x1DBF),  # phonetic extensions
+    (0x1E00, 0x1FFF),  # Latin Extended Additional, Greek Extended
+    (0x2000, 0x2BFF),  # punctuation, currency, arrows, math, symbols
+    (0xFB00, 0xFB06),  # Latin ligatures
+    (0xFFFD, 0xFFFD),  # replacement character
+]
+
+
+def fetch(blob: str) -> bytes:
+    request = urllib.request.Request(
+        BLOB_URL.format(blob), headers={"Accept": "application/vnd.github.raw"}
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        data = response.read()
+    digest = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    if digest != blob:
+        raise SystemExit(f"blob {blob} has unexpected hash {digest}")
+    return data
+
+
+def main() -> None:
+    options = Options()
+    options.hinting = False
+    options.layout_features = []
+    options.drop_tables += ["GSUB", "GPOS", "GDEF", "STAT", "DSIG", "meta"]
+    options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14]
+    options.notdef_outline = True
+    options.recalc_timestamp = False
+    unicodes = [code for first, last in RANGES for code in range(first, last + 1)]
+
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    for name, (blob, weight) in FONTS.items():
+        font = TTFont(io.BytesIO(fetch(blob)), recalcTimestamp=False)
+        if weight is not None:
+            instantiateVariableFont(font, {"wght": weight}, inplace=True)
+        subsetter = Subsetter(options)
+        subsetter.populate(unicodes=unicodes)
+        subsetter.subset(font)
+        path = OUTPUT / f"{name}.ttf"
+        font.save(path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        print(f"{digest}  {name}.ttf  {path.stat().st_size} bytes")
+
+
+if __name__ == "__main__":
+    main()

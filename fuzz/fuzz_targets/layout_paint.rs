@@ -5,7 +5,7 @@ use aegis_compositor::{
 };
 use aegis_html::{HtmlParser, ParserLimits};
 use aegis_layout::{LayoutEngine, Viewport};
-use aegis_renderer::paint::build_frame;
+use aegis_renderer::{FontShaper, paint::build_frame};
 use aegis_style::StyleEngine;
 use libfuzzer_sys::fuzz_target;
 
@@ -41,7 +41,8 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let viewport = Viewport::new(64.0, 64.0);
-    let Ok(layout) = LayoutEngine::new(viewport).layout(&document, &styles) else {
+    let engine = LayoutEngine::new(viewport);
+    let Ok(layout) = engine.layout_with_shaper(&document, &styles, &FontShaper) else {
         return;
     };
     for layout_box in layout.boxes() {

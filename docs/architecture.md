@@ -43,7 +43,7 @@ Aegis harus menjadi browser engine desktop independen berbasis Rust yang mempros
 | Performance | Pada perangkat referensi, startup < 3 detik dan simple HTML < 500 ms setelah resource tersedia; UI tidak menunggu network. | Benchmark harness |
 | Reliability | Malformed HTML 10 MB tidak menyebabkan crash; renderer crash hanya memengaruhi tab terkait. | Fuzzing + crash injection |
 | Maintainability | Perubahan parser HTML tidak memerlukan perubahan network/storage. | Dependency graph CI |
-| Portability | Build dan test berjalan di Linux x86_64, Windows x86_64, macOS arm64. | CI matrix |
+| Portability | Build dan test berjalan di Linux x86_64. | CI |
 | Testability | Parser dan IPC decoder dapat diuji tanpa proses/OS. | Unit test + fuzz target |
 | Operability | Pengguna dapat melihat koneksi dan keputusan privasi tanpa telemetry. | `about:net`, `about:privacy` |
 
@@ -51,7 +51,7 @@ Aegis harus menjadi browser engine desktop independen berbasis Rust yang mempros
 
 - Core engine ditulis Rust; tidak memakai Chromium, Gecko, atau WebKit sebagai basis rendering.
 - Library eksternal hanya untuk fungsi pendukung non-diferensiasi: TLS, kriptografi, window management, GPU abstraction, JavaScript runtime.
-- Target desktop: Linux x86_64/ARM64, Windows x86_64, macOS Apple Silicon/Intel.
+- Target desktop: Linux x86_64/ARM64. Windows dan macOS di luar cakupan.
 - Roadmap 24 bulan; tim diasumsikan kecil. Ini constraint arsitektur, bukan detail proyek.
 - Tidak ada telemetry, analytics, remote configuration tersembunyi, atau koneksi eksternal tanpa dokumentasi.
 - Stack yang disetujui PRD: Tokio, Hyper, Rustls, `url`, wgpu, winit, SQLite, Serde, tracing, thiserror, Boa, cargo-fuzz.
@@ -299,7 +299,7 @@ flowchart LR
 
 - Box tree dibangun dari DOM + computed style. Layout tree terpisah dari DOM agar perubahan layout tidak memutasi dokumen.
 - Formatting context: block dan inline untuk MVP; flexbox dan grid sebagai algoritma terpisah di belakang trait `LayoutAlgorithm`.
-- Text measurement memakai trait `TextShaper`. Rekomendasi implementasi: `fontdb` untuk font discovery terbatas, `rustybuzz` untuk shaping, `swash` untuk rasterisasi glyph. Line breaking dan box layout tetap custom. Ini keputusan dependency yang perlu dikonfirmasi (lihat §10).
+- Text measurement memakai trait `TextShaper`. Implementasi saat ini (`aegis-text`) memakai font bundle, `ttf-parser` untuk membaca font, dan `ab_glyph_rasterizer` untuk rasterisasi glyph. `fontdb` tidak diperlukan karena font sistem tidak dibaca. Shaping kompleks belum ada; `rustybuzz` tetap kandidat (lihat §10). Line breaking dan box layout tetap custom.
 - Overflow dan scrolling dimodelkan di layout tree; scroll offset disimpan terpisah dari posisi layout agar scrolling tidak memicu relayout.
 - Layout invalidation dipicu oleh perubahan style, ukuran viewport, font, atau konten. Frame scheduling menggabungkan invalidation dalam satu batch per frame.
 
@@ -585,15 +585,13 @@ Prinsip:
 - Pesan IPC membawa `protocol_version`, `renderer_id`, dan `sequence`; browser membandingkan dengan identitas channel, bukan hanya field pesan.
 - Jika validasi gagal: tutup channel, matikan renderer, catat security event. Browser tidak panic.
 
-**Sandbox per platform**
+**Sandbox Linux**
 
 | Platform | Renderer | Network | GPU |
 |---|---|---|---|
 | Linux | User/mount/PID/net namespace, `no_new_privs`, seccomp-bpf allowlist, rlimit/cgroup; hanya read-only font/resource bundle | Network namespace + syscall jaringan; tanpa mount profile | Akses `/dev/dri/renderD*`; tanpa network/FS profile |
-| macOS | Seatbelt/App Sandbox profile; deny file-write, deny network; read-only bundle | Allow network; deny profile FS | Allow GPU/IOKit; deny network |
-| Windows | AppContainer/low integrity, restricted token, job object, process mitigation (DEP/ASLR/CFG/ACG/CIG), win32k lockdown bila memungkinkan | AppContainer dengan internetClient; tanpa FS profile | Restricted token/job object; akses GPU terbatas |
 
-- Sandbox adalah pekerjaan platform-spesifik dan harus diuji per OS. Jika sandbox tidak dapat diterapkan pada release build, Aegis menolak memuat konten web (fail closed).
+- Sandbox memakai primitif kernel Linux dan harus diuji di distribusi yang didukung. Jika sandbox tidak dapat diterapkan pada release build, Aegis menolak memuat konten web (fail closed).
 - `--no-sandbox` hanya tersedia di debug build dan menampilkan warning besar; tidak boleh ada di release.
 - Renderer tidak mendapat file descriptor warisan selain channel IPC dan resource read-only yang eksplisit.
 
@@ -650,7 +648,7 @@ pub enum RendererToBrowser {
 - `aegis-ipc` memakai frame length-prefixed dengan batas ukuran. Codec awal: Serde + binary codec (mis. `postcard`); codec berada di balik trait agar bisa diganti.
 - Semua proses dijalankan dari build yang sama; handshake memeriksa `protocol_version`. Kompatibilitas lintas versi tidak menjadi target MVP. Jika nanti dibutuhkan, pesan harus berevolusi dengan field opsional/versioned enum, bukan mengubah arti field lama.
 - Deserialisasi wajib bounded: panjang string/vec divalidasi sebelum alokasi; enum unknown ditolak; tidak ada path, pointer, atau file descriptor mentah di payload.
-- Transport: socketpair/pipe per proses. Unix memakai `UnixStream`/`socketpair`; Windows memakai named pipe/anonymous pipe dengan handle terbatas. Tidak ada listening socket yang dapat diakses proses lain.
+- Transport: socketpair/pipe per proses. Implementasinya `UnixStream`/`socketpair`. Tidak ada listening socket yang dapat diakses proses lain.
 - Shared memory dipakai untuk frame/tile dan payload besar. Metadata divalidasi browser/GPU; region dipetakan read-only bila hanya dibaca. Siklus hidup buffer memakai ID + ack, bukan asumsi urutan.
 
 ### 3.13 Desktop shell dan komposisi
@@ -890,7 +888,7 @@ Gunakan **modular monolith yang siap diproses**, lalu pecah proses secara bertah
 - **Boa bukan security boundary.** Sandbox renderer adalah batas sebenarnya.
 - **Enkripsi at-rest belum selesai di MVP.** Skema disiapkan untuk crypto-erasure, tetapi implementasi dan key management adalah pekerjaan terpisah.
 - **Web compatibility akan rendah pada awalnya.** WPT subset dan html5lib tests adalah target realistis, bukan full compatibility.
-- **Sandbox lintas platform sulit.** Dukungan Linux user namespaces, macOS Seatbelt, dan Windows AppContainer harus divalidasi; fail-closed dapat mengurangi environment yang didukung.
+- **Sandbox Linux bergantung pada konfigurasi kernel.** Dukungan user namespace berbeda antar-distribusi dan harus divalidasi; fail-closed dapat mengurangi environment yang didukung.
 - **Revocation TLS belum diselesaikan.** Perlu keputusan threat model.
 - **Aksesibilitas/IME belum dirancang rinci.** Browser desktop yang serius memerlukannya; ini harus masuk roadmap sebelum alpha.
 
@@ -1032,7 +1030,7 @@ Karena ini aplikasi desktop, tidak ada alert server. Gate operasional:
 | Scope terlalu besar | Critical | MVP sempit; milestone gate; tunda flex/grid/OOPIF/disk cache |
 | Web compatibility rendah | High | WPT subset, html5lib, prioritas halaman umum; jangan klaim full compatibility |
 | Boa tidak memadai | High | Ukur Test262/performa; isolasi runtime; trait tipis untuk evaluasi runtime lain |
-| Sandbox platform gagal | Critical | Fail closed; uji per OS; audit; jangan release tanpa sandbox |
+| Sandbox platform gagal | Critical | Fail closed; uji di Linux; audit; jangan release tanpa sandbox |
 | Fingerprinting tetap mungkin | High | Uji konsistensi surface; jangan klaim anonimitas; dokumentasikan residual risk |
 | Enkripsi at-rest tertunda | High | Skema key siap; prioritaskan sebelum alpha jika data sensitif |
 | Dependency vulnerability | High | `cargo-deny`/audit; minimal deps; review `unsafe`; lockfile |
@@ -1051,7 +1049,7 @@ Karena ini aplikasi desktop, tidak ada alert server. Gate operasional:
 6. **Disk cache:** Apakah diperlukan untuk target performa MVP? Jika ya, partitioning/deletion/enkripsi cache harus lebih awal.
 7. **Reference hardware:** Perangkat apa yang dipakai untuk target startup/render? Tanpa ini, benchmark tidak dapat diinterpretasikan.
 8. **Canvas/WebGL:** Diimplementasikan atau distub dengan proteksi fingerprint? Memengaruhi GPU scope dan test privasi.
-9. **Sandbox matrix:** Apakah Linux tanpa user namespace didukung? Apakah Windows AppContainer cukup untuk GPU? Fail-closed policy harus disepakati.
+9. **Sandbox matrix:** Apakah Linux tanpa user namespace didukung? Fail-closed policy harus disepakati.
 10. **Aksesibilitas/IME:** Apakah alpha harus mendukung screen reader dan IME? Jika ya, perlu bridge aksesibilitas di browser process.
 11. **Certificate revocation:** Strategi apa yang dipakai? Ini risiko keamanan yang belum tertutup.
 12. **Process UI:** Apakah UI perlu proses terpisah untuk crash isolation? Jika ya, IPC UI/compositor harus dirancang lebih awal.
@@ -1079,7 +1077,7 @@ Karena ini aplikasi desktop, tidak ada alert server. Gate operasional:
 | SEC-012..016 | Storage/network | File permission, deletion, TLS validation, encryption plan |
 | NFR performance | Renderer/network/GPU | Benchmark harness, profiling, regression gate |
 | NFR reliability | Process/storage/network | Crash/corruption/timeout tests |
-| NFR portability | CI | Linux/Windows/macOS build and smoke tests |
+| NFR portability | CI | Linux build and tests |
 | NFR maintainability | Workspace | Dependency graph check, docs, CI, audit |
 
 ---

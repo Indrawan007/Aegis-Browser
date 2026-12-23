@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use aegis_core::Rect;
+use aegis_text::{FontFamily, GlyphMask, Typeface};
 
 use crate::display_list::{BorderStyle, DisplayItem, PaintBorder, TextPaint, Transform};
 use crate::{CompositorError, CompositorFrame, Rgba};
@@ -91,6 +94,7 @@ impl SoftwareRasterizer {
             pixels: vec![background; width as usize * height as usize],
         };
         let viewport = Rect::new(0.0, 0.0, frame.size.width, frame.size.height);
+        let mut glyphs = GlyphCache::default();
         for layer in &frame.layers {
             let mut state = PaintState {
                 transform: Transform::translation(layer.offset.x, layer.offset.y),
@@ -99,7 +103,12 @@ impl SoftwareRasterizer {
             if state.clips[0].is_empty() {
                 continue;
             }
-            paint_items(&mut image, &mut state, layer.display_list.items());
+            paint_items(
+                &mut image,
+                &mut state,
+                &mut glyphs,
+                layer.display_list.items(),
+            );
         }
         Ok(image)
     }
@@ -110,7 +119,12 @@ struct PaintState {
     clips: Vec<Rect>,
 }
 
-fn paint_items(image: &mut RasterImage, state: &mut PaintState, items: &[DisplayItem]) {
+fn paint_items(
+    image: &mut RasterImage,
+    state: &mut PaintState,
+    glyphs: &mut GlyphCache,
+    items: &[DisplayItem],
+) {
     let mut transforms = Vec::new();
     for item in items {
         match item {
@@ -119,7 +133,7 @@ fn paint_items(image: &mut RasterImage, state: &mut PaintState, items: &[Display
                 fill_rect(image, state.clips.last().copied(), rect, *color);
             }
             DisplayItem::Border(border) => paint_border(image, state, border),
-            DisplayItem::Text(text) => paint_text(image, state, text),
+            DisplayItem::Text(text) => paint_text(image, state, glyphs, text),
             DisplayItem::Image { rect, color, .. } => {
                 let rect = state.transform.apply_rect(*rect);
                 fill_rect(image, state.clips.last().copied(), rect, *color);
@@ -296,98 +310,112 @@ fn paint_dashed_side(
     }
 }
 
-fn paint_text(image: &mut RasterImage, state: &PaintState, text: &TextPaint) {
-    let clip = state.clips.last().copied();
-    let scale_x = state.transform.scale_x.abs();
-    let scale_y = state.transform.scale_y.abs();
-    let font_size = text.font_size * scale_y;
-    if font_size <= 0.0 || text.text.is_empty() {
+fn paint_text(
+    image: &mut RasterImage,
+    state: &PaintState,
+    glyphs: &mut GlyphCache,
+    text: &TextPaint,
+) {
+    let Some(&clip) = state.clips.last() else {
+        return;
+    };
+    let size_x = text.font_size * state.transform.scale_x.abs();
+    let size_y = text.font_size * state.transform.scale_y.abs();
+    let typeface = Typeface::new(
+        FontFamily::resolve([&text.font_family]),
+        text.font_weight,
+        text.italic,
+    );
+    let origin = state.transform.apply_point(text.origin);
+    // Whole-pixel baselines keep horizontal strokes sharp.
+    let baseline = origin.y.round();
+    // No glyph reaches further than two ems from its origin.
+    if baseline + 2.0 * size_y < clip.y || baseline - 2.0 * size_y > clip.bottom() {
         return;
     }
-    let origin = state.transform.apply_point(text.origin);
-    let advance = font_size * 0.6 * (scale_x / scale_y.max(f32::EPSILON)).max(0.01);
-    let cell_height = font_size * 0.75;
-    let top = origin.y - font_size * 0.75;
-    let bold = text.font_weight >= 600;
     let mut pen_x = origin.x;
     for ch in text.text.chars() {
-        if ch == '\n' {
-            continue;
-        }
-        let width = if ch.is_ascii() {
-            advance
-        } else {
-            font_size * (scale_x / scale_y.max(f32::EPSILON)).max(0.01)
-        };
-        if ch != ' ' {
-            draw_glyph(
-                image,
-                clip,
+        if pen_x + 2.0 * size_x >= clip.x && pen_x - 2.0 * size_x <= clip.right() {
+            let column = pen_x.floor();
+            let key = GlyphKey {
+                typeface,
                 ch,
-                pen_x,
-                top,
-                width,
-                cell_height,
-                text.color,
-                bold,
-                text.italic,
-            );
+                size_x: size_x.to_bits(),
+                size_y: size_y.to_bits(),
+                subpixel: ((pen_x - column) * SUBPIXEL_STEPS) as u8,
+            };
+            if let Some(mask) = glyphs.get(key) {
+                draw_mask(image, clip, mask, column as i32, baseline as i32, text.color);
+            }
         }
-        pen_x += width;
+        pen_x += typeface.advance(ch, size_x);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_glyph(
+fn draw_mask(
     image: &mut RasterImage,
-    clip: Option<Rect>,
-    ch: char,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
+    clip: Rect,
+    mask: &GlyphMask,
+    pen_x: i32,
+    baseline: i32,
     color: Rgba,
-    bold: bool,
-    italic: bool,
 ) {
-    if width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    let rows = glyph(ch);
-    let Some(clip) = clip else {
-        return;
-    };
-    let x0 = x.floor().max(clip.x.floor()).max(0.0) as i32;
-    let y0 = y.floor().max(clip.y.floor()).max(0.0) as i32;
-    let x1 = ((x + width).ceil().min(clip.right()).min(image.width as f32)) as i32;
-    let y1 = ((y + height)
-        .ceil()
-        .min(clip.bottom())
-        .min(image.height as f32)) as i32;
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let local_x = (px as f32 + 0.5 - x) / width;
-            let local_y = (py as f32 + 0.5 - y) / height;
-            let italic_shift = if italic { local_y * 0.12 } else { 0.0 };
-            let local_x = local_x - italic_shift;
-            if !(0.0..1.0).contains(&local_x) {
-                continue;
-            }
-            let column = (local_x * 5.0).floor() as usize;
-            let row = (local_y * 7.0).floor() as usize;
-            if column >= 5 || row >= 7 {
-                continue;
-            }
-            if rows[row] & (1 << (4 - column)) != 0 {
-                blend_pixel(image, px, py, color, 1.0);
-                if bold {
-                    blend_pixel(image, px + 1, py, color, 0.75);
-                }
+    // A clip edge inside a pixel keeps the pixel if it covers its center.
+    let columns = clip.x.round() as i32..clip.right().round() as i32;
+    let rows = clip.y.round() as i32..clip.bottom().round() as i32;
+    for (y, row) in (baseline + mask.top..).zip(mask.coverage.chunks_exact(mask.width)) {
+        if !rows.contains(&y) {
+            continue;
+        }
+        for (x, &coverage) in (pen_x + mask.left..).zip(row) {
+            if coverage > 0 && columns.contains(&x) {
+                blend_pixel(image, x, y, color, f32::from(coverage) / 255.0);
             }
         }
+    }
+}
+
+/// Horizontal glyph positions are quantized to this many steps per pixel.
+const SUBPIXEL_STEPS: f32 = 4.0;
+/// Glyph masks kept during one rasterization, in bytes.
+const MAX_GLYPH_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    typeface: Typeface,
+    ch: char,
+    size_x: u32,
+    size_y: u32,
+    subpixel: u8,
+}
+
+/// Masks of glyphs drawn so far; text repeats few distinct ones.
+#[derive(Default)]
+struct GlyphCache {
+    masks: HashMap<GlyphKey, Option<GlyphMask>>,
+    bytes: usize,
+}
+
+impl GlyphCache {
+    fn get(&mut self, key: GlyphKey) -> Option<&GlyphMask> {
+        if !self.masks.contains_key(&key) {
+            let mask = key.typeface.rasterize(
+                key.ch,
+                f32::from_bits(key.size_x),
+                f32::from_bits(key.size_y),
+                f32::from(key.subpixel) / SUBPIXEL_STEPS,
+            );
+            let bytes = size_of::<GlyphKey>()
+                + size_of::<Option<GlyphMask>>()
+                + mask.as_ref().map_or(0, |mask| mask.coverage.len());
+            if self.bytes + bytes > MAX_GLYPH_CACHE_BYTES {
+                self.masks.clear();
+                self.bytes = 0;
+            }
+            self.bytes += bytes;
+            self.masks.insert(key, mask);
+        }
+        self.masks.get(&key)?.as_ref()
     }
 }
 
@@ -441,184 +469,3 @@ fn intersect(a: Rect, b: Rect) -> Rect {
 /// A compact, deterministic 5x7 bitmap font for printable ASCII. Lowercase
 /// letters share uppercase shapes; non-ASCII characters use a hollow box.
 /// This keeps M3 self-contained and avoids system font discovery.
-fn glyph(ch: char) -> [u8; 7] {
-    let ch = ch.to_ascii_uppercase();
-    match ch {
-        'A' => [
-            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
-        ],
-        'B' => [
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
-        ],
-        'C' => [
-            0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111,
-        ],
-        'D' => [
-            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
-        ],
-        'E' => [
-            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
-        ],
-        'F' => [
-            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
-        ],
-        'G' => [
-            0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
-        ],
-        'H' => [
-            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
-        ],
-        'I' => [
-            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111,
-        ],
-        'J' => [
-            0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100,
-        ],
-        'K' => [
-            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
-        ],
-        'L' => [
-            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
-        ],
-        'M' => [
-            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
-        ],
-        'N' => [
-            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
-        ],
-        'O' => [
-            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
-        ],
-        'P' => [
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
-        ],
-        'Q' => [
-            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
-        ],
-        'R' => [
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
-        ],
-        'S' => [
-            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
-        ],
-        'T' => [
-            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
-        ],
-        'U' => [
-            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
-        ],
-        'V' => [
-            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
-        ],
-        'W' => [
-            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
-        ],
-        'X' => [
-            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
-        ],
-        'Y' => [
-            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
-        ],
-        'Z' => [
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
-        ],
-        '0' => [
-            0b01110, 0b10011, 0b10101, 0b10101, 0b10101, 0b11001, 0b01110,
-        ],
-        '1' => [
-            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-        ],
-        '2' => [
-            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-        ],
-        '3' => [
-            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
-        ],
-        '4' => [
-            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-        ],
-        '5' => [
-            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-        ],
-        '6' => [
-            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-        ],
-        '7' => [
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-        ],
-        '8' => [
-            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-        ],
-        '9' => [
-            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
-        ],
-        ' ' => [0, 0, 0, 0, 0, 0, 0],
-        '!' => [
-            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
-        ],
-        '"' => [0b01010, 0b01010, 0, 0, 0, 0, 0],
-        '#' => [
-            0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010,
-        ],
-        '$' => [
-            0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100,
-        ],
-        '%' => [0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0],
-        '&' => [
-            0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101,
-        ],
-        '\'' => [0b00100, 0b00100, 0, 0, 0, 0, 0],
-        '(' => [
-            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
-        ],
-        ')' => [
-            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
-        ],
-        '*' => [0b00000, 0b00100, 0b10101, 0b01110, 0b10101, 0b00100, 0],
-        '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
-        ',' => [0, 0, 0, 0, 0b00100, 0b00100, 0b01000],
-        '-' => [0, 0, 0, 0b11111, 0, 0, 0],
-        '.' => [0, 0, 0, 0, 0, 0b00110, 0b00110],
-        '/' => [
-            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
-        ],
-        ':' => [0, 0b00110, 0b00110, 0, 0b00110, 0b00110, 0],
-        ';' => [0, 0b00110, 0b00110, 0, 0b00110, 0b00110, 0b01000],
-        '<' => [
-            0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010,
-        ],
-        '=' => [0, 0, 0b11111, 0, 0b11111, 0, 0],
-        '>' => [
-            0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000,
-        ],
-        '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
-        '@' => [
-            0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01111,
-        ],
-        '[' => [
-            0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
-        ],
-        '\\' => [
-            0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001,
-        ],
-        ']' => [
-            0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
-        ],
-        '^' => [0b00100, 0b01010, 0b10001, 0, 0, 0, 0],
-        '_' => [0, 0, 0, 0, 0, 0, 0b11111],
-        '`' => [0b01000, 0b00100, 0, 0, 0, 0, 0],
-        '{' => [
-            0b00010, 0b00100, 0b00100, 0b01000, 0b00100, 0b00100, 0b00010,
-        ],
-        '|' => [
-            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
-        ],
-        '}' => [
-            0b01000, 0b00100, 0b00100, 0b00010, 0b00100, 0b00100, 0b01000,
-        ],
-        '~' => [0, 0b01001, 0b10110, 0, 0, 0, 0],
-        _ => [
-            0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111,
-        ],
-    }
-}

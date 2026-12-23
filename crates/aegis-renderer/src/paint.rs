@@ -7,8 +7,10 @@ use aegis_css::Color;
 use aegis_dom::{Document, NodeId};
 use aegis_layout::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 use aegis_style::{
-    BorderStyle as StyleBorderStyle, ComputedStyle, FontStyle, Overflow, Position, StyledDocument,
+    BorderStyle as StyleBorderStyle, ComputedStyle, Overflow, Position, StyledDocument,
 };
+
+use crate::text::{is_italic, typeface};
 
 const MAX_PAINT_DEPTH: usize = 512;
 
@@ -200,21 +202,16 @@ fn paint_text(list: &mut DisplayList, styles: &StyledDocument, layout_box: &Layo
     if color.a == 0 {
         return;
     }
-    let font_family = style
-        .font_family
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "serif".to_owned());
     list.text(TextPaint {
         origin: Point {
             x: layout_box.rect.x,
             y: layout_box.baseline,
         },
         text: text.to_owned(),
-        font_family,
+        font_family: typeface(style).family().css_name().to_owned(),
         font_size: style.font_size.max(0.0),
         font_weight: style.font_weight,
-        italic: matches!(style.font_style, FontStyle::Italic | FontStyle::Oblique),
+        italic: is_italic(style),
         color,
     });
 }
