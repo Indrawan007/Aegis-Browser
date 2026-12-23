@@ -1,0 +1,266 @@
+//! End-to-end tests against a local HTTP server.
+
+use std::io::{BufRead, BufReader, Cursor, Write};
+use std::net::TcpListener;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use aegis_compositor::Rgba;
+use aegis_core::Url;
+use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
+
+const RED: Rgba = Rgba::new(255, 0, 0, 255);
+const GREEN: Rgba = Rgba::new(0, 255, 0, 255);
+const BLUE: Rgba = Rgba::new(0, 0, 255, 255);
+
+struct Server {
+    port: u16,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl Server {
+    /// Serve `(path, content type, body)` routes; anything else is a 404.
+    fn start(routes: Vec<(&'static str, &'static str, String)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut head = String::new();
+                while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+                let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                let route = routes.iter().find(|(candidate, _, _)| *candidate == path);
+                let (status, mime, body) = match route {
+                    Some((_, mime, body)) => ("200 OK", *mime, body.as_str()),
+                    None => ("404 Not Found", "text/html", "missing"),
+                };
+                log.lock().unwrap().push(path);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Self { port, requests }
+    }
+
+    fn page(html: &str) -> Self {
+        Self::start(vec![("/", "text/html", html.to_owned())])
+    }
+
+    fn url(&self) -> Url {
+        Url::parse(&format!("http://127.0.0.1:{}/", self.port)).unwrap()
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+fn options() -> SnapshotOptions {
+    SnapshotOptions {
+        width: 200,
+        height: 150,
+        ..SnapshotOptions::default()
+    }
+}
+
+fn render(server: &Server) -> Snapshot {
+    snapshot(&server.url(), &options()).expect("snapshot")
+}
+
+const BOX_CSS: &str = "body { margin: 0; } div { width: 100px; height: 50px; }
+    .red { background-color: #ff0000; } .green { background-color: #00ff00; }
+    .blue { background-color: #0000ff; }";
+
+#[test]
+fn renders_page_with_external_css_scripts_and_timers() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html; charset=utf-8",
+            "<!DOCTYPE html><html><head><link rel=stylesheet href=/site.css></head>\
+             <body><div id=box class=red></div><noscript><div class=red></div></noscript>\
+             <script src=app.js></script></body></html>"
+                .to_owned(),
+        ),
+        ("/site.css", "text/css", BOX_CSS.to_owned()),
+        (
+            "/app.js",
+            "text/javascript",
+            "document.getElementById('box').className = 'green';
+             console.log('ready');
+             setTimeout(function () {
+                 var late = document.createElement('div');
+                 late.className = 'blue';
+                 document.body.appendChild(late);
+             }, 100);"
+                .to_owned(),
+        ),
+    ]);
+
+    let page = render(&server);
+
+    assert_eq!(page.status, 200);
+    assert_eq!((page.image.width(), page.image.height()), (200, 150));
+    assert_eq!(page.image.pixel(10, 10), Some(GREEN));
+    assert_eq!(page.image.pixel(10, 60), Some(BLUE));
+    assert_eq!(page.image.pixel(150, 10), Some(Rgba::WHITE));
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert_eq!(page.console.len(), 1);
+    assert!(page.console[0].contains("ready"));
+
+    let png = encode_png(&page.image).expect("encode");
+    let mut reader = png::Decoder::new(Cursor::new(png))
+        .read_info()
+        .expect("valid PNG");
+    let mut pixels = vec![0; page.image.to_rgba8().len()];
+    reader.next_frame(&mut pixels).expect("image data");
+    assert_eq!(pixels, page.image.to_rgba8());
+}
+
+#[test]
+fn external_and_embedded_styles_keep_document_order() {
+    let html = |head: &str| {
+        format!("<html><head>{head}</head><body><div id=box></div></body></html>")
+    };
+    let base = format!("<style>{BOX_CSS}</style>");
+    let link = "<link rel=stylesheet href=/a.css>";
+    let embedded = "<style>#box { background-color: #0000ff; }</style>";
+    for (head, expected) in [
+        (format!("{base}{link}{embedded}"), BLUE),
+        (format!("{base}{embedded}{link}"), GREEN),
+    ] {
+        let server = Server::start(vec![
+            ("/", "text/html", html(&head)),
+            (
+                "/a.css",
+                "text/css",
+                "#box { background-color: #00ff00; }".to_owned(),
+            ),
+        ]);
+        assert_eq!(render(&server).image.pixel(10, 10), Some(expected));
+    }
+}
+
+#[test]
+fn skips_stylesheets_that_do_not_apply_and_reports_missing_ones() {
+    let server = Server::page(
+        "<html><head><link rel=stylesheet media=print href=/print.css>\
+         <link rel='alternate stylesheet' href=/alternate.css>\
+         <link rel=icon href=/icon.png>\
+         <link rel=stylesheet media=screen href=/missing.css></head><body>x</body></html>",
+    );
+
+    let page = render(&server);
+
+    assert_eq!(server.requests(), ["/", "/missing.css"]);
+    assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
+    assert!(page.warnings[0].contains("HTTP 404"));
+}
+
+#[test]
+fn blocked_tracker_is_never_contacted() {
+    let tracker = Server::start(vec![(
+        "/track.js",
+        "text/javascript",
+        "document.getElementById('box').className = 'red';".to_owned(),
+    )]);
+    // `localhost` and `127.0.0.1` are different sites served by one machine.
+    let server = Server::page(&format!(
+        "<html><head><style>{BOX_CSS}</style></head><body><div id=box class=green></div>\
+         <script src='http://localhost:{}/track.js'></script></body></html>",
+        tracker.port
+    ));
+
+    let unblocked = render(&server);
+    assert_eq!(unblocked.image.pixel(10, 10), Some(RED));
+    assert_eq!(tracker.requests(), ["/track.js"]);
+
+    let blocked = snapshot(
+        &server.url(),
+        &SnapshotOptions {
+            blocked_domains: vec!["localhost".to_owned()],
+            ..options()
+        },
+    )
+    .expect("snapshot");
+    assert_eq!(blocked.image.pixel(10, 10), Some(GREEN));
+    assert_eq!(tracker.requests().len(), 1);
+    assert!(blocked.warnings.iter().any(|line| line.contains("Tracker")));
+}
+
+#[test]
+fn full_page_grows_the_image() {
+    let server = Server::page(&format!(
+        "<html><head><style>{BOX_CSS} #tall {{ height: 700px; }}</style></head>\
+         <body><div id=tall class=red></div><div class=blue></div></body></html>"
+    ));
+
+    assert_eq!(render(&server).image.height(), 150);
+
+    let page = snapshot(
+        &server.url(),
+        &SnapshotOptions {
+            full_page: true,
+            ..options()
+        },
+    )
+    .expect("snapshot");
+    assert_eq!(page.image.height(), 750);
+    assert_eq!(page.image.pixel(10, 740), Some(BLUE));
+}
+
+#[test]
+fn rejects_unsupported_input() {
+    let file = Url::parse("file:///etc/passwd").unwrap();
+    assert!(matches!(
+        snapshot(&file, &options()),
+        Err(SnapshotError::UnsupportedUrl(_))
+    ));
+
+    let server = Server::start(vec![("/", "application/pdf", "%PDF".to_owned())]);
+    assert!(matches!(
+        snapshot(&server.url(), &options()),
+        Err(SnapshotError::UnsupportedContentType(_))
+    ));
+    assert!(matches!(
+        snapshot(
+            &server.url(),
+            &SnapshotOptions {
+                width: 0,
+                ..options()
+            }
+        ),
+        Err(SnapshotError::InvalidViewport)
+    ));
+}
+
+#[test]
+fn command_refuses_to_run_unsandboxed_unless_a_debug_build_opts_in() {
+    let server = Server::page("<html><body>hello</body></html>");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = dir.path().join("page.png");
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_aegis-snapshot"))
+            .args(flags)
+            .arg(server.url().as_str())
+            .arg(&output)
+            .status()
+            .expect("run")
+            .success()
+    };
+
+    assert!(!run(&[]));
+    assert!(server.requests().is_empty());
+    assert!(!output.exists());
+
+    let opted_in = run(&["--no-sandbox"]);
+    assert_eq!(opted_in, cfg!(debug_assertions));
+    assert_eq!(output.exists(), cfg!(debug_assertions));
+}

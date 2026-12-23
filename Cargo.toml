@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["fuzz"]
 members = [
+    "apps/aegis-snapshot",
     "crates/aegis-browser",
     "crates/aegis-compositor",
     "crates/aegis-core",

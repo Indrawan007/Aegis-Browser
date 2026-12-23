@@ -1,0 +1,53 @@
+name: diag (temporary)
+on: push
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: diff
+        run: |
+          cargo fmt --all || true
+          cargo metadata --format-version 1 > /dev/null || true
+          git diff > o.txt; python3 .github/emit.py diff o.txt
+      - name: clippy
+        if: always()
+        run: |
+          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading) ' > o.txt || true
+          python3 scripts/check_deps.py >> o.txt 2>&1 || true
+          python3 - <<'PY'
+          import re
+          t=open("o.txt").read()
+          b=[x for x in re.split(r"\n\s*\n|\n(?=warning|error)",t) if "unused" not in x or "dependency" not in x]
+          open("o.txt","w").write("\n\n".join(b))
+          PY
+          python3 .github/emit.py clippy o.txt
+      - name: test
+        if: always()
+        run: |
+          cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
+          grep -E '^error|FAILED|panicked|test result|left:|right:|assertion|warnings?:|\["' o.txt > k.txt; python3 .github/emit.py test k.txt
+      - name: deny
+        if: always()
+        run: |
+          curl -sL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | grep -oE 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1 | xargs curl -sL | tar xz --strip-components=1
+          ./cargo-deny --color never check --hide-inclusion-graph > o.txt 2>&1 && r=0 || r=$?; echo "exit $r" >> o.txt
+          python3 .github/emit.py deny o.txt 'warning[duplicate]'
+      - name: shot1
+        if: always()
+        run: |
+          cargo run -q -p aegis-snapshot -- --no-sandbox --width 700 --height 400 https://example.com a.png > o.txt 2>&1 || true
+          ls -l a.png >> o.txt || true; python3 .github/emit.py shot1log o.txt
+          base64 -w0 a.png > b.txt; python3 .github/emit.py shot1png b.txt
+      - name: shot2
+        if: always()
+        run: |
+          cargo run -q -p aegis-snapshot -- --no-sandbox --width 700 --height 500 https://news.ycombinator.com a2.png > o.txt 2>&1 || true
+          ls -l a2.png >> o.txt || true; python3 .github/emit.py shot2log o.txt
+          base64 -w0 a2.png > b.txt; python3 .github/emit.py shot2png b.txt

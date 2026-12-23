@@ -11,7 +11,7 @@ Status saat ini: **Phase 4 library selesai; Phase 5 (M5) storage foundation
 dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
 (cookie/localStorage/permission/privacy event) sebagai library; belum ada
-service proses/browser broker end-to-end, binary browser, sandboxed process,
+service proses/browser broker end-to-end, browser desktop, sandboxed process,
 GPU/wgpu backend, atau policy engine penuh.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
 `docs/css-support.md`; layout/paint/renderer di
@@ -41,6 +41,21 @@ Crate workspace:
 - `crates/aegis-storage` — storage SQLite terpartisi (cookie/localStorage/permission/privacy event) dengan isolasi partition dan pemulihan DB korup.
 - `crates/aegis-privacy` — policy decision point untuk tracker/mixed-content/referrer/credential/partition.
 - `crates/aegis-browser` — glue library awal (privacy + network + storage cookie adapter), belum proses browser penuh.
+
+- `apps/aegis-snapshot` — program baris perintah eksperimental yang merender satu
+  halaman web menjadi PNG lewat seluruh pipeline di atas.
+
+## Mencoba: URL menjadi PNG
+
+```sh
+cargo run -p aegis-snapshot -- --no-sandbox https://example.com halaman.png
+```
+
+Opsi: `--width`, `--height`, `--full-page`, dan `--block <domain>` untuk memblokir
+domain tracker beserta subdomainnya. Lihat `docs/snapshot-support.md`.
+
+**Belum ada sandbox OS.** Karena itu program menolak berjalan kecuali pada build
+debug dengan `--no-sandbox`. Gunakan hanya untuk halaman yang Anda percaya.
 
 ## Verifikasi
 
