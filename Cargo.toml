@@ -18,6 +18,7 @@ members = [
     "crates/aegis-security",
     "crates/aegis-storage",
     "crates/aegis-style",
+    "crates/aegis-text",
     "crates/aegis-webapi",
 ]
 
@@ -43,6 +44,7 @@ aegis-renderer = { path = "crates/aegis-renderer" }
 aegis-security = { path = "crates/aegis-security" }
 aegis-storage = { path = "crates/aegis-storage" }
 aegis-style = { path = "crates/aegis-style" }
+aegis-text = { path = "crates/aegis-text" }
 aegis-webapi = { path = "crates/aegis-webapi" }
 postcard = { version = "1.1", features = ["alloc"] }
 psl = "2.1"

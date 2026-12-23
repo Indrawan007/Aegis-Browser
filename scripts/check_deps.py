@@ -41,7 +41,8 @@ ALLOWED_AEGIS_DEPENDENCIES = {
     "aegis-css": set(),
     "aegis-style": {"aegis-css", "aegis-dom"},
     "aegis-layout": {"aegis-core", "aegis-dom", "aegis-style"},
-    "aegis-compositor": {"aegis-core"},
+    "aegis-text": set(),
+    "aegis-compositor": {"aegis-core", "aegis-text"},
     "aegis-renderer": {
         "aegis-compositor",
         "aegis-core",
@@ -50,6 +51,7 @@ ALLOWED_AEGIS_DEPENDENCIES = {
         "aegis-html",
         "aegis-layout",
         "aegis-style",
+        "aegis-text",
     },
     "aegis-js": set(),
     "aegis-webapi": {"aegis-core", "aegis-dom", "aegis-ipc", "aegis-js"},

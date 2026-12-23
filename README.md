@@ -7,6 +7,9 @@ Dokumen utama:
 - `PRD.md` — kebutuhan produk.
 - `docs/architecture.md` — arsitektur target dan rencana bertahap.
 
+Platform yang didukung: **Linux** (x86_64; ARM64 menjadi target tetapi belum diuji di
+CI). Windows dan macOS di luar cakupan.
+
 Status saat ini: **Phase 4 library selesai; Phase 5 (M5) storage foundation
 dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
@@ -31,6 +34,8 @@ Crate workspace:
   variables, media query, dan computed style.
 - `crates/aegis-layout` — box tree, block/inline/flex/grid layout, pengukuran
   teks deterministik, scroll offset, dan batas resource.
+- `crates/aegis-text` — font bundel (Latin, Yunani, Sirilik), pengukuran teks, dan
+  rasterisasi glyph.
 - `crates/aegis-compositor` — display list, layer/frame, codec `AEGISFR1`, dan
   software rasterizer RGBA8.
 - `crates/aegis-renderer` — orkestrasi parse → style → layout → paint/frame →

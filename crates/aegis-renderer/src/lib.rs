@@ -15,9 +15,11 @@
 
 mod error;
 pub mod paint;
+mod text;
 
 pub use error::RenderError;
 pub use paint::{build_display_list, build_frame};
+pub use text::FontShaper;
 
 use aegis_compositor::{CompositorFrame, RasterImage, Rgba, SoftwareRasterizer};
 use aegis_core::Point;
@@ -208,7 +210,11 @@ impl Renderer {
             let new_layout = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
                 let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
-                LayoutEngine::new(self.viewport).layout(document, styles)?
+                LayoutEngine::new(self.viewport).layout_with_shaper(
+                    document,
+                    styles,
+                    &FontShaper,
+                )?
             };
             self.layout = Some(restore_scroll(new_layout, previous_scroll));
             update.relaid_out = true;

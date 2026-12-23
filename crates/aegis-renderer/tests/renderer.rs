@@ -409,7 +409,7 @@ fn golden_page_layout_and_pixels_match_expected_hashes() {
         "layout hash {layout_hash:#018x}"
     );
     assert_eq!(
-        pixel_hash, 0x21ba_cedf_f1ff_077d,
+        pixel_hash, 0x0ac6_ebd5_b27e_efd7,
         "pixel hash {pixel_hash:#018x}"
     );
 
@@ -420,4 +420,44 @@ fn golden_page_layout_and_pixels_match_expected_hashes() {
     assert_eq!(image.pixel(60, 10), Some(Rgba::new(0, 255, 0, 255)));
     assert_eq!(image.pixel(30, 35), Some(Rgba::new(0, 0, 255, 255)));
     assert_eq!(image.pixel(60, 35), Some(Rgba::new(255, 255, 0, 255)));
+}
+
+#[test]
+fn layout_measures_the_font_that_is_painted() {
+    let renderer = renderer(
+        "<!doctype html><body style='margin:0'>\
+         <div id=narrow>iiii</div><div id=wide>WWWW</div>\
+         <div id=mono1>iiii</div><div id=mono2>WWWW</div>\
+         <div id=tall>x</div></body>",
+        "div { font: 20px Unknown, Arial; } #narrow, #wide, #mono1, #mono2 { display: inline-block; } \
+         #mono1, #mono2 { font-family: monospace; } #tall { line-height: 60px; }",
+        400.0,
+        200.0,
+    );
+    let document = renderer.document().expect("document");
+    let layout = renderer.layout().expect("layout");
+    let rect = |id| {
+        let node = document.get_element_by_id(id).expect("id");
+        layout.box_for_node(node).expect("box").rect
+    };
+    assert!(rect("narrow").width < rect("wide").width / 2.0);
+    assert_eq!(rect("mono1").width, rect("mono2").width);
+
+    let texts: Vec<_> = renderer.frame().expect("frame").layers[0]
+        .display_list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts[0].font_family, "sans-serif");
+    assert_eq!(texts[2].font_family, "monospace");
+
+    // Half-leading puts the glyph in the middle of a tall line.
+    let tall = rect("tall");
+    assert_eq!(tall.height, 60.0);
+    let baseline = texts[4].origin.y - tall.y;
+    assert!((35.0..40.0).contains(&baseline), "{baseline}");
 }

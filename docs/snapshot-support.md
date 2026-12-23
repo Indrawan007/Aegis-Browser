@@ -32,8 +32,11 @@ ber-policy, JavaScript, dan renderer.
 
 ## Belum didukung
 
-- Gambar (hanya kotak placeholder), font asli (bitmap 5x7, huruf kecil tampil
-  sebagai huruf besar), dan karakter non-ASCII (tampil sebagai kotak).
+- Gambar (hanya kotak placeholder).
+- Aksara di luar Latin, Yunani, dan Sirilik, serta emoji (tampil sebagai kotak), dan
+  font milik halaman (`@font-face`). Lihat bagian Font di
+  `docs/layout-paint-support.md`.
+- Garis bawah tautan dan tata letak tabel.
 - `@import`, `url()` di CSS, atribut `media` pada `<style>`, dan `<base href>`.
 - `window.addEventListener`, event `load`, ES modules, `fetch`, dan
   `querySelector`. Skrip yang memakainya gagal dan dilaporkan sebagai peringatan.

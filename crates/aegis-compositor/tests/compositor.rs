@@ -1,6 +1,7 @@
 use aegis_compositor::{
     BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, Layer, LayerId,
-    PaintBorder, Rgba, SoftwareRasterizer, TextPaint, Transform, decode_frame, encode_frame,
+    PaintBorder, RasterImage, Rgba, SoftwareRasterizer, TextPaint, Transform, decode_frame,
+    encode_frame,
 };
 use aegis_core::{Point, Rect, Size};
 
@@ -293,4 +294,111 @@ fn display_list_bounds_account_for_clip_and_transforms() {
     let bounds = list.bounds().expect("bounds");
     assert_eq!(bounds, Rect::new(11.0, 22.0, 4.0, 5.0));
     assert!(matches!(list.items()[0], DisplayItem::PushTransform { .. }));
+}
+
+fn draw_text(text: TextPaint, clip: Option<Rect>) -> RasterImage {
+    let mut list = DisplayList::new();
+    if let Some(clip) = clip {
+        list.push_clip(clip);
+    }
+    list.text(text);
+    if clip.is_some() {
+        list.pop_clip();
+    }
+    let mut frame = CompositorFrame::new(Size {
+        width: 120.0,
+        height: 40.0,
+    });
+    frame.background = Rgba::WHITE;
+    frame.add_layer(Layer::new(
+        LayerId(0),
+        Rect::new(0.0, 0.0, 120.0, 40.0),
+        list,
+    ));
+    SoftwareRasterizer::new().rasterize(&frame).expect("raster")
+}
+
+fn text_paint(text: &str) -> TextPaint {
+    TextPaint {
+        origin: Point { x: 10.0, y: 30.0 },
+        text: text.to_owned(),
+        font_family: "sans-serif".to_owned(),
+        font_size: 24.0,
+        font_weight: 400,
+        italic: false,
+        color: Rgba::BLACK,
+    }
+}
+
+/// Smallest rectangle `(left, top, right, bottom)` around non-white pixels.
+fn ink_bounds(image: &RasterImage) -> Option<(u32, u32, u32, u32)> {
+    (0..image.height())
+        .flat_map(|y| (0..image.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| image.pixel(x, y) != Some(Rgba::WHITE))
+        .fold(None, |bounds, (x, y)| {
+            let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
+            Some((left.min(x), top.min(y), right.max(x), bottom.max(y)))
+        })
+}
+
+#[test]
+fn text_uses_real_glyph_shapes_on_the_baseline() {
+    let lower = draw_text(text_paint("x"), None);
+    let upper = draw_text(text_paint("X"), None);
+    let (left, lower_top, _, lower_bottom) = ink_bounds(&lower).expect("ink");
+    let (_, upper_top, _, upper_bottom) = ink_bounds(&upper).expect("ink");
+    assert!((9..=12).contains(&left));
+    assert_eq!((lower_bottom, upper_bottom), (29, 29));
+    assert!(lower_top > upper_top + 2);
+
+    let bold = TextPaint {
+        font_weight: 700,
+        ..text_paint("x")
+    };
+    let italic = TextPaint {
+        italic: true,
+        ..text_paint("x")
+    };
+    let serif = TextPaint {
+        font_family: "serif".to_owned(),
+        ..text_paint("x")
+    };
+    for variant in [bold, italic, serif] {
+        assert_ne!(draw_text(variant, None), lower);
+    }
+    assert!(ink_bounds(&draw_text(text_paint(" \u{200b}\n"), None)).is_none());
+}
+
+#[test]
+fn text_is_clipped_and_bounded() {
+    let clip = Rect::new(20.0, 15.0, 30.0, 10.0);
+    let clipped = draw_text(text_paint("WWWWWWWW"), Some(clip));
+    let (left, top, right, bottom) = ink_bounds(&clipped).expect("ink");
+    assert!(left >= 20 && top >= 15 && right < 50 && bottom < 25);
+    let whole = draw_text(text_paint("WWWWWWWW"), None);
+    assert_eq!(clipped.pixel(35, 20), whole.pixel(35, 20));
+
+    // Oversized glyphs and far-away text are skipped instead of exhausting
+    // memory or overflowing coordinates.
+    for (x, font_size) in [(10.0, 1.0e30), (1.0e30, 24.0), (-1.0e30, 24.0)] {
+        let text = TextPaint {
+            origin: Point { x, y: 30.0 },
+            font_size,
+            ..text_paint("Aegis")
+        };
+        assert!(ink_bounds(&draw_text(text, None)).is_none());
+    }
+}
+
+#[test]
+fn text_bounds_use_font_metrics() {
+    let bounds = |text: &str| {
+        let mut list = DisplayList::new();
+        list.text(text_paint(text));
+        list.bounds().expect("bounds")
+    };
+    assert!(bounds("iiii").width < bounds("WWWW").width / 2.0);
+    let (_, top, _, bottom) = ink_bounds(&draw_text(text_paint("Ép"), None)).expect("ink");
+    let rect = bounds("Ép");
+    assert!(rect.y <= top as f32 && rect.bottom() >= bottom as f32);
 }

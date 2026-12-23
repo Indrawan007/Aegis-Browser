@@ -8,6 +8,7 @@ description = "Display lists, layers, frame encoding, and software rasterization
 
 [dependencies]
 aegis-core.workspace = true
+aegis-text.workspace = true
 thiserror.workspace = true
 
 [lints]
