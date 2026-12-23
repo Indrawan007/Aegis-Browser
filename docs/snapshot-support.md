@@ -38,7 +38,7 @@ ber-policy, JavaScript, dan renderer.
 ## Belum didukung
 
 - Gambar GIF, WebP, `data:`, `srcset`, `<picture>`, dan `background-image`.
-- Aksara Arab, Ibrani, Korea, Thai, dan lainnya (tampil sebagai kotak), serta
+- Aksara Ibrani, Korea, Thai, Hindi, dan lainnya (tampil sebagai kotak), serta
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
 - `@import`, `url()` di CSS, atribut `media` pada `<style>`, dan `<base href>`.

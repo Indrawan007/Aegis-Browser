@@ -139,8 +139,18 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   tetapi tanda baca tidak berpindah sendirian ke baris lain (sebagian dari UAX #14;
   `word-break` dan `line-break` belum didukung).
   Kata yang melebihi lebar baris dipecah per karakter. `<br>` memaksa baris
-  baru. `text-align: left/start/justify`, `right/end`, dan `center` diterapkan
-  pada fragmen baris.
+  baru. `text-align` diterapkan pada fragmen baris; `justify` sama dengan `start`.
+- Teks dua arah diurutkan per baris dengan algoritma bidirectional Unicode (UAX #9,
+  crate `unicode-bidi`), termasuk `direction`, `unicode-bidi`, dan atribut `dir`.
+  Setiap kotak teks hanya punya satu arah (`LayoutBox::rtl`), dan anak-anak kotak
+  baris berurutan seperti di layar. Elemen inline bisa terbagi menjadi beberapa
+  kotak pada satu baris.
+- Huruf Arab tetap tersambung melewati batas elemen inline (mis. tautan di tengah
+  kata), kecuali bila elemen itu punya tepi atau arah sendiri. Kata yang lebih
+  lebar dari barisnya terpotong tanpa menjaga sambungan.
+- Dengan `direction: rtl`, sisi kanan menjadi awal untuk baris, block yang lebih
+  sempit dari induknya, penanda daftar, kolom tabel, serta flexbox dan grid. Overflow
+  ke kiri belum bisa di-scroll.
 - `display: inline` dan `display: contents` di-flatten ke run inline induk.
   Margin, border, dan padding horizontal elemen inline menempati ruang: sisi kiri
   pada bagian pertama dan sisi kanan pada bagian terakhir bila elemen terpotong
@@ -231,15 +241,20 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Hanya ada bobot 400 dan 700; `font-weight` di atas 500 memakai bold.
 - Cakupan: Latin (termasuk aksen dan Vietnam), Yunani, Sirilik, tanda baca, dan
   simbol umum pada ketiga keluarga; Mandarin sederhana dan tradisional yang umum
-  serta Jepang dari Noto Sans SC; emoji satu warna dari Noto Emoji. Dua yang terakhir
-  dipakai per karakter bila keluarga yang dipilih tidak memilikinya. Karakter lain
-  tampil sebagai kotak: antara lain Arab, Ibrani, Korea, Thai, dan hanzi langka.
+  serta Jepang dari Noto Sans SC; aksara Arab (termasuk Persia dan Urdu) dari Noto
+  Sans Arabic, bobot 400 dan 700; emoji satu warna dari Noto Emoji. Font Noto dipakai
+  per karakter bila keluarga yang dipilih tidak memilikinya. Karakter lain tampil
+  sebagai kotak: antara lain Ibrani, Korea, Thai, Hindi, dan hanzi langka.
+- Huruf Arab dibentuk dengan crate `harfrust` (`Typeface::shape`): bentuknya
+  mengikuti posisi dalam kata, dan harakat menempel pada hurufnya. Hanya ada satu
+  gaya Arab; `serif` dan `monospace` memakainya juga, dan teks miring tetap tegak.
 - Font Mandarin hanya punya satu bobot. Teks tebal digambar dengan garis yang
   dilebarkan; teks miring tetap tegak. Atribut `lang` tidak memilih bentuk huruf,
   sehingga sebagian kanji dan huruf tradisional memakai bentuk Mandarin daratan.
 - Emoji gabungan (keluarga, profesi) tampil sebagai bagian-bagiannya, bendera sebagai
   dua huruf, dan warna kulit diabaikan.
-- Belum ada kerning, ligatur, shaping kompleks, BiDi, atau `@font-face`. Font di
+- Di luar aksara Arab belum ada kerning, ligatur, atau shaping. `@font-face` juga
+  belum ada. Font di
   atas 2048 px tidak digambar.
 - `text-decoration` mendukung `underline` dan `line-through`, dengan posisi dan
   tebal dari font. Gaya, warna, dan tebal khusus serta `overline` diabaikan.

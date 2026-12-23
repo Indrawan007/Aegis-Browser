@@ -135,11 +135,14 @@ pub struct PaintBorder {
     pub styles: [BorderStyle; 4],
 }
 
-/// A text run. `origin` is the baseline start in the current coordinate space.
+/// A text run of one direction. `origin` is the left end of its baseline in the
+/// current coordinate space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextPaint {
     pub origin: Point,
     pub text: String,
+    /// Whether the first character is on the right.
+    pub rtl: bool,
     pub font_family: String,
     pub font_size: f32,
     pub font_weight: u16,

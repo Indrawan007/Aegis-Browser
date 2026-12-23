@@ -2,8 +2,10 @@
 
 use aegis_core::{Point, Rect};
 use aegis_dom::NodeId;
-use aegis_style::{ComputedStyle, Size, TextAlign};
+use aegis_style::{ComputedStyle, Size, TextAlign, UnicodeBidi};
+use unicode_bidi::{BidiInfo, Level};
 
+use super::bidi::BidiText;
 use super::breaks::segments;
 use super::{
     Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, is_css_space,
@@ -17,37 +19,68 @@ use crate::tree::{BoxKind, LayoutBoxId};
 struct InlineElement {
     element: NodeId,
     edges: ResolvedEdges,
+    /// Whether it starts on the right.
+    rtl: bool,
+    /// Set if the text inside is ordered on its own: the level of the element
+    /// as a whole.
+    isolated: Option<Level>,
+}
+
+impl InlineElement {
+    fn start_width(&self) -> f32 {
+        if self.rtl {
+            self.edges.right_outer()
+        } else {
+            self.edges.left_outer()
+        }
+    }
+
+    fn end_width(&self) -> f32 {
+        if self.rtl {
+            self.edges.left_outer()
+        } else {
+            self.edges.right_outer()
+        }
+    }
+}
+
+/// Collapsed white space between two items.
+#[derive(Clone, Copy)]
+struct Space {
+    width: f32,
+    level: Level,
 }
 
 /// The start of an inline element that waits for its first content, so that it
 /// wraps together with it.
 struct Opening {
     inline: InlineElement,
-    /// Width of the collapsed space in front of the element.
-    space: f32,
+    /// The space in front of the element.
+    space: Option<Space>,
 }
 
+/// Something on a line, in the order of the document.
 enum InlineFrag {
     Text {
         owner: NodeId,
         text: String,
-        rel_x: f32,
+        level: Level,
         width: f32,
         height: f32,
         ascent: f32,
     },
     Atomic {
         box_id: LayoutBoxId,
+        level: Level,
+        width: f32,
     },
+    Space(Space),
     Open {
         inline: InlineElement,
         /// False if the element continues from the line above.
         first: bool,
-        rel_x: f32,
     },
-    Close {
-        rel_x: f32,
-    },
+    Close,
 }
 
 #[derive(Default)]
@@ -65,6 +98,7 @@ struct InlineLine {
 
 /// State of laying out consecutive inline content.
 struct InlineRun<'a> {
+    bidi: &'a BidiText,
     parent: LayoutBoxId,
     content: ContainingBlock,
     parent_style: &'a ComputedStyle,
@@ -72,8 +106,8 @@ struct InlineRun<'a> {
     base_height: f32,
     base_ascent: f32,
     line: InlineLine,
-    /// Width of white space that precedes the next item on the same line.
-    space: Option<f32>,
+    /// White space that precedes the next item on the same line.
+    space: Option<Space>,
     /// Whether `opening` holds the space before the next item, so that further
     /// white space collapses.
     collapsed: bool,
@@ -92,26 +126,23 @@ impl InlineRun<'_> {
         }
     }
 
-    fn add_space(&mut self, width: f32) {
+    fn add_space(&mut self, space: Space) {
         if self.line.has_items && !self.collapsed && self.space.is_none() {
-            self.space = Some(width);
+            self.space = Some(space);
         }
     }
 
     fn start_element(&mut self, inline: InlineElement) {
         let space = self.space.take();
         self.collapsed |= space.is_some();
-        self.opening.push(Opening {
-            inline,
-            space: space.unwrap_or_default(),
-        });
+        self.opening.push(Opening { inline, space });
     }
 
     fn end_element(&mut self, has_edges: bool) {
         if !has_edges && let Some(opening) = self.opening.pop() {
             // Nothing to show for an empty element.
-            if opening.space > 0.0 {
-                self.space = Some(opening.space);
+            if opening.space.is_some() {
+                self.space = opening.space;
                 self.collapsed = false;
             }
             return;
@@ -120,23 +151,20 @@ impl InlineRun<'_> {
         let Some(inline) = self.open.pop() else {
             return;
         };
-        self.line.used += inline.edges.right_outer();
-        self.line.frags.push(InlineFrag::Close {
-            rel_x: self.line.used,
-        });
+        self.line.used += inline.end_width();
+        self.line.frags.push(InlineFrag::Close);
         self.line.force |= has_edges;
     }
 
     /// Put the waiting starts of elements on the line.
     fn flush_opening(&mut self) {
         for Opening { inline, space } in std::mem::take(&mut self.opening) {
-            self.line.used += space;
+            self.line.push_space(space);
             self.line.frags.push(InlineFrag::Open {
                 inline,
                 first: true,
-                rel_x: self.line.used,
             });
-            self.line.used += inline.edges.left_outer();
+            self.line.used += inline.start_width();
             self.open.push(inline);
         }
     }
@@ -154,26 +182,197 @@ impl InlineRun<'_> {
             .chain(opening)
             .rev()
             .take(count)
-            .map(|inline| inline.edges.right_outer())
+            .map(|inline| inline.end_width())
             .sum()
+    }
+}
+
+impl InlineLine {
+    fn push_space(&mut self, space: Option<Space>) {
+        if let Some(space) = space {
+            self.used += space.width;
+            self.frags.push(InlineFrag::Space(space));
+        }
     }
 }
 
 /// Text that stays on one line if it fits.
 struct InlineWord<'a> {
     text: &'a str,
+    /// The flow item that the text belongs to, and its place there.
+    item: usize,
+    start: usize,
     /// Whether it directly continues the previous word.
     joined: bool,
     /// Width of the edges that directly follow it.
     closing: f32,
 }
 
-/// The part of an inline element on the line being finished.
+/// The content of a line being finished, as a tree.
+struct LineContent {
+    elements: Vec<LineElement>,
+    /// In the order of the document.
+    leaves: Vec<LineLeaf>,
+}
+
+/// An inline element on a line.
+struct LineElement {
+    inline: InlineElement,
+    parent: Option<usize>,
+    /// Whether the element starts and ends on this line.
+    first: bool,
+    last: bool,
+    /// The leftmost and the rightmost of its leaves on the screen.
+    first_position: usize,
+    last_position: usize,
+}
+
+struct LineLeaf {
+    content: LeafContent,
+    level: Level,
+    width: f32,
+    /// Index of the innermost element around it.
+    parent: Option<usize>,
+}
+
+enum LeafContent {
+    Text {
+        owner: NodeId,
+        text: String,
+        height: f32,
+        ascent: f32,
+    },
+    /// A box that was laid out with its left edge at zero.
+    Atomic(LayoutBoxId),
+    /// White space, or the place of an element without content.
+    Blank,
+}
+
+/// A part of an inline element without a gap, which is being filled. Text of
+/// both directions can divide an element into several parts on the same line.
 struct InlinePart {
     box_id: LayoutBoxId,
-    inline: InlineElement,
-    first: bool,
+    element: usize,
     rel_x: f32,
+    left_edge: bool,
+}
+
+impl LineElement {
+    // The start and the end of the element have edges, but not the places where
+    // it wraps.
+    fn has_left_edge(&self) -> bool {
+        if self.inline.rtl {
+            self.last
+        } else {
+            self.first
+        }
+    }
+
+    fn has_right_edge(&self) -> bool {
+        if self.inline.rtl {
+            self.first
+        } else {
+            self.last
+        }
+    }
+}
+
+impl LineContent {
+    fn new(frags: Vec<InlineFrag>, rtl: bool) -> Self {
+        let mut content = Self {
+            elements: Vec::new(),
+            leaves: Vec::with_capacity(frags.len()),
+        };
+        // Open elements, with the number of leaves in front of each.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        for frag in frags {
+            let parent = open.last().map(|&(element, _)| element);
+            let (leaf, level, width) = match frag {
+                InlineFrag::Text {
+                    owner,
+                    text,
+                    level,
+                    width,
+                    height,
+                    ascent,
+                } => {
+                    let text = LeafContent::Text {
+                        owner,
+                        text,
+                        height,
+                        ascent,
+                    };
+                    (text, level, width)
+                }
+                InlineFrag::Atomic {
+                    box_id,
+                    level,
+                    width,
+                } => (LeafContent::Atomic(box_id), level, width),
+                InlineFrag::Space(Space { width, level }) => (LeafContent::Blank, level, width),
+                InlineFrag::Open { inline, first } => {
+                    content.separate(&inline, parent);
+                    open.push((content.elements.len(), content.leaves.len()));
+                    content.elements.push(LineElement {
+                        inline,
+                        parent,
+                        first,
+                        last: false,
+                        first_position: usize::MAX,
+                        last_position: 0,
+                    });
+                    continue;
+                }
+                InlineFrag::Close => {
+                    if let Some((element, leaves_before)) = open.pop() {
+                        content.elements[element].last = true;
+                        content.fill_element(element, leaves_before, rtl);
+                        let LineElement { inline, parent, .. } = &content.elements[element];
+                        let (inline, parent) = (*inline, *parent);
+                        content.separate(&inline, parent);
+                    }
+                    continue;
+                }
+            };
+            content.leaves.push(LineLeaf {
+                content: leaf,
+                level,
+                width,
+                parent,
+            });
+        }
+        while let Some((element, leaves_before)) = open.pop() {
+            content.fill_element(element, leaves_before, rtl);
+        }
+        content
+    }
+
+    /// Keep text next to an isolated element from being ordered together with
+    /// the text inside.
+    fn separate(&mut self, inline: &InlineElement, parent: Option<usize>) {
+        if let Some(level) = inline.isolated {
+            self.leaves.push(LineLeaf {
+                content: LeafContent::Blank,
+                level,
+                width: 0.0,
+                parent,
+            });
+        }
+    }
+
+    /// Give an element without content a place on the line.
+    fn fill_element(&mut self, element: usize, leaves_before: usize, rtl: bool) {
+        if self.leaves.len() > leaves_before {
+            return;
+        }
+        let base = if rtl { Level::rtl() } else { Level::ltr() };
+        self.leaves.push(LineLeaf {
+            content: LeafContent::Blank,
+            level: self.leaves.last().map_or(base, |leaf| leaf.level),
+            width: 0.0,
+            parent: Some(element),
+        });
+    }
 }
 
 impl Builder<'_> {
@@ -190,7 +389,9 @@ impl Builder<'_> {
             return Err(LayoutError::LimitExceeded("inline layout depth"));
         }
         let base_metrics = self.measure("", parent_style);
+        let bidi = self.bidi_text(items, parent_style)?;
         let mut run = InlineRun {
+            bidi: &bidi,
             parent,
             content,
             parent_style,
@@ -214,17 +415,22 @@ impl Builder<'_> {
             match item {
                 FlowItem::Text { owner, text } => {
                     let style = self.element_style(*owner)?;
-                    let space = self.measure(" ", &style).width;
-                    let mut rest = text.as_str();
+                    let space_width = self.measure(" ", &style).width;
+                    let text = bidi.text(index, text);
+                    let mut rest = text;
                     while !rest.is_empty() {
                         let word = rest.trim_start_matches(is_css_space);
                         if word.len() < rest.len() {
-                            run.add_space(space);
+                            run.add_space(Space {
+                                width: space_width,
+                                level: bidi.level(index, text.len() - rest.len()),
+                            });
                         }
                         let end = word.find(is_css_space).unwrap_or(word.len());
                         rest = &word[end..];
                         if end > 0 {
                             let mut parts = segments(&word[..end]).peekable();
+                            let mut start = text.len() - word.len();
                             let mut joined = false;
                             while let Some(part) = parts.next() {
                                 let closing = if rest.is_empty() && parts.peek().is_none() {
@@ -234,10 +440,13 @@ impl Builder<'_> {
                                 };
                                 let part = InlineWord {
                                     text: part,
+                                    item: index,
+                                    start,
                                     joined,
                                     closing,
                                 };
                                 self.push_inline_word(&mut run, *owner, &style, &part)?;
+                                start += part.text.len();
                                 joined = true;
                             }
                         }
@@ -255,12 +464,21 @@ impl Builder<'_> {
                     run.start_element(InlineElement {
                         element: *element,
                         edges,
+                        rtl: style.direction.is_rtl(),
+                        isolated: matches!(
+                            style.unicode_bidi,
+                            UnicodeBidi::Isolate
+                                | UnicodeBidi::IsolateOverride
+                                | UnicodeBidi::Plaintext
+                        )
+                        .then(|| bidi.level(index, 0)),
                     });
                 }
                 FlowItem::InlineEnd { has_edges } => run.end_element(*has_edges),
                 FlowItem::Atomic { element } | FlowItem::Element { element } => {
                     let closing = run.closing_width(next);
-                    self.push_atomic(&mut run, *element, closing, depth)?;
+                    let level = bidi.level(index, 0);
+                    self.push_atomic(&mut run, *element, level, closing, depth)?;
                 }
             }
         }
@@ -272,6 +490,7 @@ impl Builder<'_> {
         &mut self,
         run: &mut InlineRun<'_>,
         element: NodeId,
+        level: Level,
         closing: f32,
         depth: usize,
     ) -> Result<(), LayoutError> {
@@ -296,8 +515,12 @@ impl Builder<'_> {
 
         self.make_room(run, outer_width + closing)?;
         let line = &mut run.line;
-        self.translate_box(child, run.content.rect.x + line.used, line.y)?;
-        line.frags.push(InlineFrag::Atomic { box_id: child });
+        self.translate_box(child, 0.0, line.y)?;
+        line.frags.push(InlineFrag::Atomic {
+            box_id: child,
+            level,
+            width: outer_width,
+        });
         line.used += outer_width;
         line.height = line.height.max(outer_height);
         line.ascent = line.ascent.max(outer_height);
@@ -311,14 +534,17 @@ impl Builder<'_> {
         let before: f32 = run
             .opening
             .iter()
-            .map(|opening| opening.space + opening.inline.edges.left_outer())
+            .map(|opening| {
+                opening.space.map_or(0.0, |space| space.width) + opening.inline.start_width()
+            })
             .sum();
-        let before = before + run.space.unwrap_or_default();
+        let before = before + run.space.map_or(0.0, |space| space.width);
         if run.line.has_items && run.line.used + before + width > run.available + EPSILON {
             self.finish_inline_line(run)?;
         }
         run.flush_opening();
-        run.line.used += run.space.take().unwrap_or_default();
+        let space = run.space.take();
+        run.line.push_space(space);
         run.collapsed = false;
         Ok(())
     }
@@ -333,19 +559,49 @@ impl Builder<'_> {
         let metrics = self.measure(word.text, style);
         self.make_room(run, metrics.width + word.closing)?;
         if metrics.width > run.available + EPSILON {
-            return self.push_split_word(run, owner, style, word.text, &metrics);
+            return self.push_split_word(run, owner, style, word);
         }
-        // One box for many characters rather than one for each.
-        if word.joined
-            && let Some(InlineFrag::Text { text, width, .. }) = run.line.frags.last_mut()
-        {
-            text.push_str(word.text);
-            *width += metrics.width;
-            run.line.used += metrics.width;
-            return Ok(());
-        }
-        push_text_frag(&mut run.line, owner, word.text.to_owned(), metrics, style);
+        self.push_text(run, owner, style, word, metrics);
         Ok(())
+    }
+
+    /// Put text on the line, with one box for each direction in it.
+    fn push_text(
+        &self,
+        run: &mut InlineRun<'_>,
+        owner: NodeId,
+        style: &ComputedStyle,
+        word: &InlineWord<'_>,
+        metrics: TextMetrics,
+    ) {
+        let runs = run
+            .bidi
+            .runs(word.item, word.start..word.start + word.text.len());
+        let is_whole = runs.len() == 1;
+        let mut joined = word.joined;
+        for (range, level) in runs {
+            let part = &word.text[range.start - word.start..range.end - word.start];
+            let mut metrics = metrics;
+            if !is_whole {
+                metrics.width = self.measure(part, style).width;
+            }
+            // One box for many characters rather than one for each.
+            if std::mem::take(&mut joined)
+                && let Some(InlineFrag::Text {
+                    text,
+                    width,
+                    level: last_level,
+                    ..
+                }) = run.line.frags.last_mut()
+                && *last_level == level
+            {
+                text.push_str(part);
+                *width += metrics.width;
+                run.line.used += metrics.width;
+                continue;
+            }
+            push_text_frag(&mut run.line, owner, part.to_owned(), level, metrics, style);
+        }
     }
 
     /// Break a word that is wider than a whole line.
@@ -354,29 +610,32 @@ impl Builder<'_> {
         run: &mut InlineRun<'_>,
         owner: NodeId,
         style: &ComputedStyle,
-        word: &str,
-        metrics: &TextMetrics,
+        word: &InlineWord<'_>,
     ) -> Result<(), LayoutError> {
-        let chars: Vec<char> = word.chars().collect();
-        let mut index = 0;
-        while index < chars.len() {
+        let mut start = 0;
+        while start < word.text.len() {
             let limit = (run.available - run.line.used).max(0.0);
-            let mut chunk = String::new();
-            let mut chunk_width = 0.0;
-            while index < chars.len() {
-                let ch = chars[index];
-                let width = self.measure(ch.encode_utf8(&mut [0; 4]), style).width;
-                if !chunk.is_empty() && chunk_width + width > limit + EPSILON {
+            let mut end = start;
+            // Joined letters are narrower than separate ones, so the text fits.
+            let mut width = 0.0;
+            for ch in word.text[start..].chars() {
+                width += self.measure(ch.encode_utf8(&mut [0; 4]), style).width;
+                if end > start && width > limit + EPSILON {
                     break;
                 }
-                chunk.push(ch);
-                chunk_width += width;
-                index += 1;
+                end += ch.len_utf8();
             }
-            let mut chunk_metrics = *metrics;
-            chunk_metrics.width = chunk_width;
-            push_text_frag(&mut run.line, owner, chunk, chunk_metrics, style);
-            if index < chars.len() {
+            let text = &word.text[start..end];
+            let chunk = InlineWord {
+                text,
+                item: word.item,
+                start: word.start + start,
+                joined: false,
+                closing: 0.0,
+            };
+            self.push_text(run, owner, style, &chunk, self.measure(text, style));
+            start = end;
+            if start < word.text.len() {
                 self.finish_inline_line(run)?;
             }
         }
@@ -394,71 +653,31 @@ impl Builder<'_> {
         run.space = None;
         run.collapsed = false;
         for opening in &mut run.opening {
-            opening.space = 0.0;
+            opening.space = None;
         }
 
-        let left_over = (run.available - line.used).max(0.0);
-        let offset = match run.parent_style.text_align {
-            TextAlign::Center | TextAlign::LegacyCenter => left_over / 2.0,
-            TextAlign::Right | TextAlign::End | TextAlign::LegacyRight => left_over,
-            TextAlign::Left | TextAlign::LegacyLeft | TextAlign::Start | TextAlign::Justify => 0.0,
+        let rtl = run.bidi.rtl;
+        let to_right = match run.parent_style.text_align {
+            TextAlign::Center | TextAlign::LegacyCenter => 0.5,
+            TextAlign::Right | TextAlign::LegacyRight => 1.0,
+            TextAlign::Left | TextAlign::LegacyLeft => 0.0,
+            TextAlign::Start | TextAlign::Justify => f32::from(u8::from(rtl)),
+            TextAlign::End => f32::from(u8::from(!rtl)),
+        };
+        // Content that is too wide sticks out at the end of the line.
+        let left_over = run.available - line.used;
+        let offset = if left_over >= 0.0 {
+            left_over * to_right
+        } else if rtl {
+            left_over
+        } else {
+            0.0
         };
         let left = run.content.rect.x + offset;
         let line_id = self.alloc_box(BoxKind::Line, None)?;
         let line_height = line.height.max(run.base_height).max(0.0);
         let baseline = line.y + line.ascent.max(run.base_ascent);
-        let mut parts: Vec<InlinePart> = Vec::new();
-        for frag in line.frags {
-            let child = match frag {
-                InlineFrag::Text {
-                    owner,
-                    text,
-                    rel_x,
-                    width,
-                    height,
-                    ascent,
-                } => {
-                    let rect = Rect::new(
-                        left + rel_x,
-                        baseline - ascent,
-                        finite_nonneg(width),
-                        finite_nonneg(height),
-                    );
-                    self.text_box(owner, text, rect, baseline)?
-                }
-                InlineFrag::Atomic { box_id } => {
-                    self.translate_box(box_id, offset, 0.0)?;
-                    box_id
-                }
-                InlineFrag::Open {
-                    inline,
-                    first,
-                    rel_x,
-                } => {
-                    let box_id = self.alloc_box(BoxKind::Inline, Some(inline.element))?;
-                    let parent = parts.last().map_or(line_id, |part| part.box_id);
-                    self.box_mut(parent)?.children.push(box_id);
-                    parts.push(InlinePart {
-                        box_id,
-                        inline,
-                        first,
-                        rel_x,
-                    });
-                    continue;
-                }
-                InlineFrag::Close { rel_x } => {
-                    if let Some(part) = parts.pop() {
-                        self.place_inline_part(&part, left, rel_x, baseline, true)?;
-                    }
-                    continue;
-                }
-            };
-            let parent = parts.last().map_or(line_id, |part| part.box_id);
-            self.box_mut(parent)?.children.push(child);
-        }
-        for part in &parts {
-            self.place_inline_part(part, left, line.used, baseline, false)?;
-        }
+        self.place_line_content(line_id, line.frags, rtl, left, baseline)?;
 
         let rect = Rect::new(
             run.content.rect.x,
@@ -478,8 +697,115 @@ impl Builder<'_> {
             run.line.frags.push(InlineFrag::Open {
                 inline,
                 first: false,
-                rel_x: 0.0,
             });
+        }
+        Ok(())
+    }
+
+    /// Place the content of a line from left to right, starting at `left`. The
+    /// boxes of a line have the order in which they appear on screen.
+    fn place_line_content(
+        &mut self,
+        line_id: LayoutBoxId,
+        frags: Vec<InlineFrag>,
+        rtl: bool,
+        left: f32,
+        baseline: f32,
+    ) -> Result<(), LayoutError> {
+        let LineContent {
+            mut elements,
+            mut leaves,
+        } = LineContent::new(frags, rtl);
+        let levels: Vec<Level> = leaves.iter().map(|leaf| leaf.level).collect();
+        let order: Vec<usize> = if levels.iter().all(|level| level.number() == 0) {
+            (0..leaves.len()).collect()
+        } else {
+            BidiInfo::reorder_visual(&levels)
+        };
+        for (position, &index) in order.iter().enumerate() {
+            let mut parent = leaves[index].parent;
+            while let Some(element) = parent {
+                let element = &mut elements[element];
+                element.first_position = element.first_position.min(position);
+                element.last_position = position;
+                parent = element.parent;
+            }
+        }
+
+        let mut x = 0.0;
+        let mut parts: Vec<InlinePart> = Vec::new();
+        for (position, &index) in order.iter().enumerate() {
+            let leaf = &mut leaves[index];
+            let content = std::mem::replace(&mut leaf.content, LeafContent::Blank);
+            let width = leaf.width;
+            // Elements around the leaf, outermost first.
+            let mut path = Vec::new();
+            let mut parent = leaf.parent;
+            while let Some(element) = parent {
+                path.push(element);
+                parent = elements[element].parent;
+            }
+            path.reverse();
+            let shared = parts
+                .iter()
+                .zip(&path)
+                .take_while(|(part, element)| part.element == **element)
+                .count();
+            while parts.len() > shared
+                && let Some(part) = parts.pop()
+            {
+                let element = &elements[part.element];
+                self.end_inline_part(&part, element, position, left, &mut x, baseline)?;
+            }
+            for &index in &path[shared..] {
+                let element = &elements[index];
+                let box_id = self.alloc_box(BoxKind::Inline, Some(element.inline.element))?;
+                let parent = parts.last().map_or(line_id, |part| part.box_id);
+                self.box_mut(parent)?.children.push(box_id);
+                let left_edge = element.first_position == position && element.has_left_edge();
+                parts.push(InlinePart {
+                    box_id,
+                    element: index,
+                    rel_x: x,
+                    left_edge,
+                });
+                if left_edge {
+                    x += element.inline.edges.left_outer();
+                }
+            }
+
+            let child = match content {
+                LeafContent::Text {
+                    owner,
+                    text,
+                    height,
+                    ascent,
+                } => {
+                    let rect = Rect::new(
+                        left + x,
+                        baseline - ascent,
+                        finite_nonneg(width),
+                        finite_nonneg(height),
+                    );
+                    let id = self.text_box(owner, text, rect, baseline)?;
+                    self.box_mut(id)?.rtl = levels[index].is_rtl();
+                    Some(id)
+                }
+                LeafContent::Atomic(box_id) => {
+                    self.translate_box(box_id, left + x, 0.0)?;
+                    Some(box_id)
+                }
+                LeafContent::Blank => None,
+            };
+            if let Some(child) = child {
+                let parent = parts.last().map_or(line_id, |part| part.box_id);
+                self.box_mut(parent)?.children.push(child);
+            }
+            x += width;
+        }
+        while let Some(part) = parts.pop() {
+            let element = &elements[part.element];
+            self.end_inline_part(&part, element, order.len(), left, &mut x, baseline)?;
         }
         Ok(())
     }
@@ -506,25 +832,31 @@ impl Builder<'_> {
         Ok(id)
     }
 
-    /// Set the geometry of one part of an inline element that ends at `right`.
-    /// Left edges belong to the first part and right edges to the last one. The
-    /// height follows from the font alone and does not affect the line.
-    fn place_inline_part(
+    /// Set the geometry of one part of an inline element that ends at `x`, in
+    /// front of the leaf at `position`. The height follows from the font alone
+    /// and does not affect the line.
+    fn end_inline_part(
         &mut self,
         part: &InlinePart,
+        element: &LineElement,
+        position: usize,
         left: f32,
-        right: f32,
+        x: &mut f32,
         baseline: f32,
-        last: bool,
     ) -> Result<(), LayoutError> {
-        let style = self.element_style(part.inline.element)?;
+        let style = self.element_style(element.inline.element)?;
         let metrics = self.measure("", &style);
-        let mut edges = part.inline.edges;
+        let mut edges = element.inline.edges;
+        let right_edge = element.last_position < position && element.has_right_edge();
+        if right_edge {
+            *x += edges.right_outer();
+        }
+        let right = *x;
         for sides in [&mut edges.margin, &mut edges.border, &mut edges.padding] {
-            if !part.first {
+            if !part.left_edge {
                 sides.left = 0.0;
             }
-            if !last {
+            if !right_edge {
                 sides.right = 0.0;
             }
         }
@@ -565,6 +897,7 @@ fn push_text_frag(
     line: &mut InlineLine,
     owner: NodeId,
     text: String,
+    level: Level,
     metrics: TextMetrics,
     style: &ComputedStyle,
 ) {
@@ -575,7 +908,7 @@ fn push_text_frag(
     line.frags.push(InlineFrag::Text {
         owner,
         text,
-        rel_x: line.used,
+        level,
         width: metrics.width,
         height,
         ascent: metrics.ascent,

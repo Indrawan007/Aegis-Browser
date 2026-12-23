@@ -331,6 +331,7 @@ impl Painter<'_> {
                 y: layout_box.baseline,
             },
             text: text.to_owned(),
+            rtl: layout_box.rtl,
             font_family: typeface(style).family().css_name().to_owned(),
             font_size: style.font_size.max(0.0),
             font_weight: style.font_weight,

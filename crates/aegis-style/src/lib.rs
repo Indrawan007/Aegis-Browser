@@ -6,6 +6,7 @@
 //! inheritance, CSS custom properties, media queries, and produces typed
 //! [`ComputedStyle`] values for layout and paint.
 
+mod logical;
 mod matching;
 mod parse;
 
@@ -13,10 +14,10 @@ pub mod computed;
 pub mod engine;
 
 pub use computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, ComputedStyle, Display,
-    FlexBasis, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, GridTemplate, JustifyContent,
-    LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Position, Size, TextAlign,
-    TextDecorationLine, TrackSize, VerticalAlign,
+    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, ComputedStyle, Direction,
+    Display, FlexBasis, FlexDirection, FlexWrap, FontStyle, GridAutoFlow, GridTemplate,
+    JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Position, Size,
+    TextAlign, TextDecorationLine, TrackSize, UnicodeBidi, VerticalAlign,
 };
 pub use engine::{StyleEngine, StyledDocument};
 pub use matching::matches_selector;

@@ -135,9 +135,13 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
   `border-top/right/bottom/left`,
   `border-width`, `border-style`, `border-color` (+ longhand per sisi).
 - Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
-  `line-height`, `font` shorthand, `text-align`, `text-decoration`/
+  `line-height`, `font` shorthand, `text-align`, `direction`, `unicode-bidi`,
+  `text-decoration`/
   `text-decoration-line` (`underline`, `line-through`, `none`; nilai lain yang sah
   diterima tanpa efek).
+- Properti logis `margin`, `padding`, `border`, dan `inset` dengan `-inline`/`-block`
+  (+ `-start`/`-end`), dipetakan ke sisi fisik menurut `direction` elemen.
+  `inline-size`, `block-size`, dan `writing-mode` belum didukung.
 - Tabel dan daftar: `vertical-align` (`baseline`/`top`/`middle`/`bottom`),
   `border-collapse`, `border-spacing`, `list-style-type`, dan `list-style`.
 - Overflow: `overflow`, `overflow-x`, `overflow-y`.
@@ -165,6 +169,7 @@ stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya:
 - `bgcolor` pada `body`, tabel, dan bagiannya; `align` dan `valign`.
 - `cellpadding`, `cellspacing`, dan `border` pada `table`.
 - `type` pada `ol`, `ul`, dan `li`.
+- `dir` (`ltr`, `rtl`, `auto`) pada semua elemen. `<bdi>` tanpa `dir` sama dengan `auto`.
 
 `align` pada bagian tabel dan `div`, serta `<center>`, juga menggeser block yang lebih
 sempit dari induknya (`-webkit-left`/`-webkit-right`/`-webkit-center`).

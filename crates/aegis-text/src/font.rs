@@ -97,9 +97,13 @@ impl Typeface {
         self.family
     }
 
+    pub(crate) const fn is_bold(self) -> bool {
+        self.bold
+    }
+
     #[must_use]
     pub fn metrics(self, font_size: f32) -> FontMetrics {
-        let em = self.font().em_metrics;
+        let em = FONTS[self.font()].em_metrics;
         FontMetrics {
             ascent: em.ascent * font_size,
             descent: em.descent * font_size,
@@ -110,31 +114,29 @@ impl Typeface {
         }
     }
 
-    /// Horizontal advance of one character. Control and format characters,
+    /// Horizontal advance of one character by itself. Control and format characters,
     /// including line breaks, take no space.
     #[must_use]
     pub fn advance(self, ch: char, font_size: f32) -> f32 {
         if ch == '\t' {
             return self.advance(' ', font_size) * TAB_SPACES;
         }
-        let font = self.font();
+        let font = &FONTS[self.font()];
         if let Some(units) = font.ascii_advances.get(ch as usize) {
             return units * font.em_scale * font_size;
         }
-        self.glyph(ch).map_or(0.0, |(font, glyph)| {
-            font.advance_units(glyph) * font.em_scale * font_size
+        self.glyph(ch).map_or(0.0, |glyph| {
+            let font = glyph.font();
+            font.advance_units(glyph.id) * font.em_scale * font_size
         })
     }
 
+    /// The glyph that draws `ch` by itself, or `None` for characters that are
+    /// never drawn. Falls back to the sans-serif family, the Arabic font, the
+    /// Chinese and Japanese font, the emoji font, and finally the missing-glyph
+    /// box.
     #[must_use]
-    pub fn text_width(self, text: &str, font_size: f32) -> f32 {
-        text.chars().map(|ch| self.advance(ch, font_size)).sum()
-    }
-
-    /// The font and glyph that draw `ch`, or `None` for characters that are
-    /// never drawn. Falls back to the sans-serif family, the Chinese and
-    /// Japanese font, the emoji font, and finally the missing-glyph box.
-    pub(crate) fn glyph(self, ch: char) -> Option<(&'static LoadedFont, GlyphId)> {
+    pub fn glyph(self, ch: char) -> Option<Glyph> {
         if is_invisible(ch) {
             return None;
         }
@@ -142,25 +144,49 @@ impl Typeface {
             family: FontFamily::SansSerif,
             ..self
         };
-        let fonts = [self.font(), fallback.font(), &FONTS[CJK], &FONTS[EMOJI]];
-        let found = fonts
+        let arabic = ARABIC + usize::from(self.bold);
+        let glyph = [self.font(), fallback.font(), arabic, CJK, EMOJI]
             .into_iter()
-            .find_map(|font| Some((font, font.charmap.map(ch)?)));
-        Some(found.unwrap_or((self.font(), GlyphId::NOTDEF)))
+            .find_map(|font| Some(Glyph::new(font, FONTS[font].charmap.map(ch)?)))
+            .unwrap_or(Glyph::new(self.font(), GlyphId::NOTDEF));
+        Some(Glyph {
+            // The font for Chinese has no bold variant.
+            synthetic_bold: self.bold && glyph.font == CJK,
+            ..glyph
+        })
     }
 
-    /// Whether `font` has no bold variant although this typeface asks for one.
-    pub(crate) fn needs_synthetic_bold(self, font: &LoadedFont) -> bool {
-        self.bold && std::ptr::eq(font, &FONTS[CJK])
-    }
-
-    fn font(self) -> &'static LoadedFont {
+    /// Position in [`FONTS`].
+    fn font(self) -> usize {
         let family = match self.family {
             FontFamily::SansSerif => 0,
             FontFamily::Serif => 4,
             FontFamily::Monospace => 8,
         };
-        &FONTS[family + usize::from(self.bold) + 2 * usize::from(self.italic)]
+        family + usize::from(self.bold) + 2 * usize::from(self.italic)
+    }
+}
+
+/// A glyph of one of the bundled fonts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Glyph {
+    /// Position in [`FONTS`].
+    font: usize,
+    pub(crate) id: GlyphId,
+    pub(crate) synthetic_bold: bool,
+}
+
+impl Glyph {
+    pub(crate) const fn new(font: usize, id: GlyphId) -> Self {
+        Self {
+            font,
+            id,
+            synthetic_bold: false,
+        }
+    }
+
+    pub(crate) fn font(self) -> &'static LoadedFont {
+        &FONTS[self.font]
     }
 }
 
@@ -217,10 +243,21 @@ impl LoadedFont {
 /// Positions in [`FONTS`] of the fonts that only serve as a fallback.
 const CJK: usize = 12;
 const EMOJI: usize = 13;
+/// Regular; the bold font follows.
+pub(crate) const ARABIC: usize = 14;
+
+/// The regular and the bold Arabic font, for shaping.
+pub(crate) const fn arabic_font_data() -> [&'static [u8]; 2] {
+    [
+        include_bytes!("../fonts/NotoSansArabic-Regular.ttf"),
+        include_bytes!("../fonts/NotoSansArabic-Bold.ttf"),
+    ]
+}
 
 /// Ordered by family, then slant, then weight; see [`Typeface::font`]. The
 /// fallback fonts come last.
-static FONTS: LazyLock<[LoadedFont; 14]> = LazyLock::new(|| {
+static FONTS: LazyLock<[LoadedFont; 16]> = LazyLock::new(|| {
+    let [arabic, arabic_bold] = arabic_font_data();
     [
         LoadedFont::load(include_bytes!("../fonts/Arimo-Regular.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Arimo-Bold.ttf")),
@@ -236,6 +273,8 @@ static FONTS: LazyLock<[LoadedFont; 14]> = LazyLock::new(|| {
         LoadedFont::load(include_bytes!("../fonts/Cousine-BoldItalic.ttf")),
         LoadedFont::load(include_bytes!("../fonts/NotoSansSC-Regular.ttf")),
         LoadedFont::load(include_bytes!("../fonts/NotoEmoji-Regular.ttf")),
+        LoadedFont::load(arabic),
+        LoadedFont::load(arabic_bold),
     ]
 });
 

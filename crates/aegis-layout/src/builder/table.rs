@@ -36,7 +36,7 @@ pub(super) struct Table {
     rows: Vec<Row>,
     cells: Vec<Cell>,
     /// The `<col>` or `<colgroup>` of each column.
-    column_elements: Vec<NodeId>,
+    column_elements: Vec<Option<NodeId>>,
     out_of_flow: Vec<NodeId>,
     column_count: usize,
     spacing: BorderSpacing,
@@ -117,6 +117,15 @@ impl Table {
         } else {
             self.spacing.horizontal * (self.column_count + 1) as f32
         }
+    }
+
+    /// Put the first column on the right. Columns count from the left.
+    fn mirror_columns(&mut self) {
+        for cell in &mut self.cells {
+            cell.column = self.column_count - cell.column - cell.column_span;
+        }
+        self.column_elements.resize(self.column_count, None);
+        self.column_elements.reverse();
     }
 }
 
@@ -238,6 +247,9 @@ impl Builder<'_> {
                 .column_count
                 .max(table.column_elements.len().min(MAX_COLUMNS));
         }
+        if style.direction.is_rtl() {
+            table.mirror_columns();
+        }
         if collapse {
             self.collapse_borders(element, &mut table)?;
         }
@@ -272,7 +284,7 @@ impl Builder<'_> {
         &self,
         element: NodeId,
         display: Display,
-        out: &mut Vec<NodeId>,
+        out: &mut Vec<Option<NodeId>>,
     ) -> Result<(), LayoutError> {
         if display == Display::TableColumnGroup {
             let mut has_columns = false;
@@ -292,7 +304,7 @@ impl Builder<'_> {
         }
         let span = self.integer_attribute(element, "span").unwrap_or(1).max(1);
         let span = span.min(MAX_COLUMNS.saturating_sub(out.len()));
-        out.extend(std::iter::repeat_n(element, span));
+        out.extend(std::iter::repeat_n(Some(element), span));
         Ok(())
     }
 
@@ -566,7 +578,10 @@ impl Builder<'_> {
             return Err(LayoutError::LimitExceeded("table depth"));
         }
         let mut columns = vec![Column::default(); table.column_count];
-        for (column, &element) in columns.iter_mut().zip(&table.column_elements) {
+        for (column, element) in columns.iter_mut().zip(&table.column_elements) {
+            let &Some(element) = element else {
+                continue;
+            };
             let style = self.element_style(element)?;
             match style.width {
                 Size::Px(width) => column.fixed = Some(finite_extent(width)),

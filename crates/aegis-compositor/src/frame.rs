@@ -246,6 +246,7 @@ fn encode_item(out: &mut Vec<u8>, item: &DisplayItem) {
             push_f32(out, text.origin.x);
             push_f32(out, text.origin.y);
             push_string(out, &text.text);
+            out.push(u8::from(text.rtl));
             push_string(out, &text.font_family);
             push_f32(out, text.font_size);
             push_u32(out, u32::from(text.font_weight));
@@ -317,19 +318,17 @@ fn decode_item(cursor: &mut Cursor<'_>, out: &mut DisplayList) -> Result<(), Fra
                 y: cursor.f32()?,
             };
             let text = cursor.string()?;
+            let rtl = cursor.flag("invalid text direction flag")?;
             let font_family = cursor.string()?;
             let font_size = cursor.f32()?;
             let font_weight = cursor.u32()?;
             let font_weight = u16::try_from(font_weight).unwrap_or(u16::MAX);
-            let italic = match cursor.u8()? {
-                0 => false,
-                1 => true,
-                _ => return Err(CompositorError::InvalidFrame("invalid text italic flag")),
-            };
+            let italic = cursor.flag("invalid text italic flag")?;
             let color = cursor.color()?;
             out.text(TextPaint {
                 origin,
                 text,
+                rtl,
                 font_family,
                 font_size,
                 font_weight,
@@ -453,6 +452,15 @@ impl<'a> Cursor<'a> {
 
     fn u8(&mut self) -> Result<u8, FrameError> {
         Ok(self.take(1)?[0])
+    }
+
+    /// A boolean; `error` describes any other value.
+    fn flag(&mut self, error: &'static str) -> Result<bool, FrameError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(CompositorError::InvalidFrame(error)),
+        }
     }
 
     fn u32(&mut self) -> Result<u32, FrameError> {

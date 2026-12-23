@@ -9,7 +9,7 @@ use crate::error::LayoutError;
 use crate::tree::{BoxKind, LayoutBoxId};
 
 impl Builder<'_> {
-    /// Add the marker of a list item, to the left of its first line. Returns
+    /// Add the marker of a list item, next to the start of its first line. Returns
     /// the content height, as an empty item is still one line high.
     pub(super) fn add_list_marker(
         &mut self,
@@ -19,9 +19,15 @@ impl Builder<'_> {
         content: Rect,
         content_height: f32,
     ) -> Result<f32, LayoutError> {
-        let Some(text) = self.marker_text(element, style.list_style_type)? else {
+        let Some(mut text) = self.marker_text(element, style.list_style_type)? else {
             return Ok(content_height);
         };
+        let rtl = style.direction.is_rtl();
+        if rtl && text.ends_with('.') {
+            // The period follows on the left.
+            text.pop();
+            text.insert(0, '.');
+        }
         let metrics = self.measure(&text, style);
         let gap = match style.list_style_type {
             ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
@@ -33,8 +39,14 @@ impl Builder<'_> {
             .first_baseline(item)?
             .unwrap_or(content.y + metrics.ascent);
         let marker = self.alloc_box(BoxKind::Text, Some(element))?;
+        let gap = finite_nonneg(gap);
+        let x = if rtl {
+            content.right() + gap
+        } else {
+            content.x - gap - metrics.width
+        };
         let rect = Rect::new(
-            content.x - finite_nonneg(gap) - metrics.width,
+            x,
             baseline - metrics.ascent,
             metrics.width,
             metrics.line_height,

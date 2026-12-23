@@ -7,9 +7,9 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, Display, FlexDirection, FlexWrap,
-    FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow, Position, TextAlign,
-    TextDecorationLine, VerticalAlign,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, Direction, Display, FlexDirection,
+    FlexWrap, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow, Position,
+    TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,6 +53,8 @@ pub enum Longhand {
     FontStyle,
     LineHeight,
     TextAlign,
+    Direction,
+    UnicodeBidi,
     VerticalAlign,
     BorderCollapse,
     BorderSpacing,
@@ -116,6 +118,8 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::FontStyle,
     Longhand::LineHeight,
     Longhand::TextAlign,
+    Longhand::Direction,
+    Longhand::UnicodeBidi,
     Longhand::VerticalAlign,
     Longhand::BorderCollapse,
     Longhand::BorderSpacing,
@@ -182,6 +186,8 @@ impl Longhand {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "direction" => Self::Direction,
+            "unicode-bidi" => Self::UnicodeBidi,
             "vertical-align" => Self::VerticalAlign,
             "border-collapse" => Self::BorderCollapse,
             "border-spacing" => Self::BorderSpacing,
@@ -218,6 +224,7 @@ impl Longhand {
                 | Self::FontStyle
                 | Self::LineHeight
                 | Self::TextAlign
+                | Self::Direction
                 | Self::BorderCollapse
                 | Self::BorderSpacing
                 | Self::ListStyleType
@@ -347,6 +354,8 @@ pub enum SpecifiedValue {
     FontStyle(FontStyle),
     LineHeight(SpecifiedLineHeight),
     TextAlign(TextAlign),
+    Direction(Direction),
+    UnicodeBidi(UnicodeBidi),
     VerticalAlign(VerticalAlign),
     BorderCollapse(BorderCollapse),
     BorderSpacing {
@@ -395,6 +404,26 @@ fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
         "-webkit-left" | "-moz-left" => TextAlign::LegacyLeft,
         "-webkit-right" | "-moz-right" => TextAlign::LegacyRight,
         "-webkit-center" | "-moz-center" => TextAlign::LegacyCenter,
+        _ => return None,
+    })
+}
+
+fn parse_direction(values: &[ComponentValue]) -> Option<Direction> {
+    Some(match parse_ident(values)?.to_ascii_lowercase().as_str() {
+        "ltr" => Direction::Ltr,
+        "rtl" => Direction::Rtl,
+        _ => return None,
+    })
+}
+
+fn parse_unicode_bidi(values: &[ComponentValue]) -> Option<UnicodeBidi> {
+    Some(match parse_ident(values)?.to_ascii_lowercase().as_str() {
+        "normal" => UnicodeBidi::Normal,
+        "embed" => UnicodeBidi::Embed,
+        "isolate" => UnicodeBidi::Isolate,
+        "bidi-override" => UnicodeBidi::BidiOverride,
+        "isolate-override" => UnicodeBidi::IsolateOverride,
+        "plaintext" => UnicodeBidi::Plaintext,
         _ => return None,
     })
 }
@@ -468,7 +497,7 @@ fn parse_list_style_shorthand(
     )])
 }
 
-fn whitespace_parts(values: &[ComponentValue]) -> Vec<&[ComponentValue]> {
+pub(crate) fn whitespace_parts(values: &[ComponentValue]) -> Vec<&[ComponentValue]> {
     let mut parts = Vec::new();
     let mut start = None;
     for (index, value) in values.iter().enumerate() {
@@ -848,6 +877,8 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         }
         Longhand::LineHeight => SpecifiedValue::LineHeight(parse_line_height_spec(values)?),
         Longhand::TextAlign => SpecifiedValue::TextAlign(parse_text_align(values)?),
+        Longhand::Direction => SpecifiedValue::Direction(parse_direction(values)?),
+        Longhand::UnicodeBidi => SpecifiedValue::UnicodeBidi(parse_unicode_bidi(values)?),
         Longhand::VerticalAlign => SpecifiedValue::VerticalAlign(parse_vertical_align(values)?),
         Longhand::BorderCollapse => SpecifiedValue::BorderCollapse(parse_border_collapse(values)?),
         Longhand::BorderSpacing => return parse_border_spacing(values),

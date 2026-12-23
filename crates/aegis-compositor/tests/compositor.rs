@@ -97,6 +97,7 @@ fn frame_roundtrip_preserves_items_and_colors() {
     list.text(TextPaint {
         origin: Point { x: 2.0, y: 12.0 },
         text: "Hi".to_owned(),
+        rtl: false,
         font_family: "serif".to_owned(),
         font_size: 14.0,
         font_weight: 700,
@@ -237,6 +238,7 @@ fn rasterizer_paints_borders_text_and_images() {
     list.text(TextPaint {
         origin: Point { x: 4.0, y: 12.0 },
         text: "A".to_owned(),
+        rtl: false,
         font_family: "serif".to_owned(),
         font_size: 12.0,
         font_weight: 400,
@@ -324,6 +326,7 @@ fn text_paint(text: &str) -> TextPaint {
     TextPaint {
         origin: Point { x: 10.0, y: 30.0 },
         text: text.to_owned(),
+        rtl: false,
         font_family: "sans-serif".to_owned(),
         font_size: 24.0,
         font_weight: 400,
@@ -341,6 +344,21 @@ fn ink_bounds(image: &RasterImage) -> Option<(u32, u32, u32, u32)> {
             let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
             Some((left.min(x), top.min(y), right.max(x), bottom.max(y)))
         })
+}
+
+#[test]
+fn right_to_left_text_starts_on_the_right() {
+    let draw = |text: &str, rtl| {
+        let paint = TextPaint {
+            rtl,
+            ..text_paint(text)
+        };
+        draw_text(paint, None)
+    };
+    // Brackets are mirrored, so the reversed text looks the same.
+    assert_eq!(draw("(a.", true), draw(".a)", false));
+    assert_ne!(draw("(a.", true), draw("(a.", false));
+    assert!(ink_bounds(&draw("بيت", true)).is_some());
 }
 
 #[test]

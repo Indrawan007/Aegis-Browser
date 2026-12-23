@@ -191,6 +191,31 @@ impl TextAlign {
     }
 }
 
+/// Direction in which text starts and boxes are placed next to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Ltr,
+    Rtl,
+}
+
+impl Direction {
+    #[must_use]
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::Rtl)
+    }
+}
+
+/// How the text of an element takes part in the bidirectional algorithm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnicodeBidi {
+    Normal,
+    Embed,
+    Isolate,
+    BidiOverride,
+    IsolateOverride,
+    Plaintext,
+}
+
 /// `vertical-align`, which only affects table cells so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerticalAlign {
@@ -481,6 +506,8 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    pub direction: Direction,
+    pub unicode_bidi: UnicodeBidi,
     pub vertical_align: VerticalAlign,
     pub border_collapse: BorderCollapse,
     pub border_spacing: BorderSpacing,
@@ -558,6 +585,8 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            direction: Direction::Ltr,
+            unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: BorderCollapse::Separate,
             border_spacing: BorderSpacing::default(),
