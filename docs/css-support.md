@@ -84,9 +84,10 @@ Didukung:
   perhitungan specificity memakai overflow-safe arithmetic.
 - Pseudo-class dinamis (`:visited`, `:hover`, `:active`, `:focus`,
   `:target`) tidak match pada computed style statis.
-- Pseudo-element (`::before`, `::after`, dll.) diparse ke AST dan aturan
-  dengan pseudo-element dilewati oleh style engine; belum ada layout/anonymous
-  box pseudo-element.
+- Pseudo-element (`::before`, `::after`, dll., juga dengan satu titik dua untuk nama
+  lama seperti `:after`) diparse ke AST, tetapi isinya tidak ditampilkan. Satu-satunya
+  yang berpengaruh adalah "clearfix": `clear` pada `::after` yang punya `content` dan
+  `display` block atau table membuat elemennya mencakup float di dalamnya.
 
 ## 4. Cascade, inheritance, dan CSS variables
 
@@ -146,6 +147,7 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 - Tabel dan daftar: `vertical-align` (`baseline`/`top`/`middle`/`bottom`),
   `border-collapse`, `border-spacing`, `list-style-type`, dan `list-style`.
 - Overflow: `overflow`, `overflow-x`, `overflow-y`.
+- Float: `float` dan `clear`, termasuk `inline-start` dan `inline-end`.
 - Flexbox: `flex-direction`, `flex-wrap`, `flex-flow`, `flex`,
   `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`,
   `align-self`, `order`.
@@ -171,6 +173,7 @@ stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya:
 - `width`/`height` pada `img`, `svg`, tabel, sel, `col`, dan `tr` (hanya yang berlaku).
 - `nowrap` pada `td` dan `th`.
 - `bgcolor` pada `body`, tabel, dan bagiannya; `align` dan `valign`.
+- `align` (`left`/`right`) pada `img` dan `table` menjadi `float`; `clear` pada `br`.
 - `cellpadding`, `cellspacing`, dan `border` pada `table`.
 - `type` pada `ol`, `ul`, dan `li`.
 - `dir` (`ltr`, `rtl`, `auto`) pada semua elemen. `<bdi>` tanpa `dir` sama dengan `auto`.
@@ -229,7 +232,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   track tanpa named line, `repeat()`, atau `minmax()`.
 - **Selector:** belum ada `:has()`, `:nth-child(An+B of S)`, namespace selector
   (`ns|tag`), atau pseudo-class state dinamis. Pseudo-element tidak pernah
-  match. Specificity `:is()`/`:not()` dihitung dari AST saat parse.
+  match, kecuali untuk clearfix. Specificity `:is()`/`:not()` dihitung dari AST saat parse.
 - **Media query:** hanya fitur yang tercantum; `aspect-ratio`, `resolution`,
   `hover`, `prefers-reduced-motion`, dan range syntax pada fitur selain
   width/height belum didukung. Panjang di media feature di-resolve dengan
@@ -244,7 +247,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
   tetapi `var()` di dalam nama property atau media/selector tidak didukung.
 - **Computed style:** `opacity` didukung; belum ada penanganan `z-index`,
-  `transform`, `float`/`clear`, `cursor`, unit
+  `transform`, `cursor`, unit
   viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
 - **Layout:** M3 sudah memiliki box tree, line breaking, text measurement,
   flex/grid, scroll, dan paint; properti M2 yang belum ada (`z-index`,

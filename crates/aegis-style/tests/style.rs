@@ -2,10 +2,10 @@ use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, ComputedStyle, Direction, Display, FlexBasis,
-    FlexDirection, FlexWrap, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight,
-    ListStyleType, MarginValue, Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize,
-    UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, Clear, ComputedStyle, Direction, Display,
+    FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate,
+    JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Size,
+    StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 fn parse(html: &str) -> Document {
@@ -1041,4 +1041,70 @@ fn math_functions_work_with_custom_properties() {
     };
     assert_eq!(margin.resolve(200.0), 30.0);
     assert_eq!(style.padding_left, PaddingValue::Px(4.0));
+}
+
+#[test]
+fn float_and_clear_apply() {
+    let css = "#a { float: left; clear: both } #b { float: right; position: absolute }
+        #c { float: inline-end } #d { float: middle }";
+    let html = "<div id=around style='float: left'><span id=a></span><span id=b></span>
+        <b id=c></b><b id=d></b></div>";
+    let style = |id| computed(html, css, id);
+    assert_eq!(
+        (style("a").float, style("a").clear),
+        (Float::Left, Clear::Both)
+    );
+    // Floating boxes are blocks, and absolutely positioned ones do not float.
+    assert_eq!(style("a").display, Display::Block);
+    assert_eq!(style("b").float, Float::None);
+    assert!(style("c").float.is_left(true));
+    assert!(!style("c").float.is_left(false));
+    // Neither property is inherited.
+    assert_eq!(style("d").float, Float::None);
+    assert_eq!(style("d").display, Display::Inline);
+
+    let html = "<img id=a align=right><table id=b align=left></table><table id=c align=center>
+        </table><br id=d clear=all><br id=e clear=left>";
+    let style = |id| computed(html, "", id);
+    assert_eq!(style("a").float, Float::Right);
+    assert_eq!(style("b").float, Float::Left);
+    assert_eq!(style("c").float, Float::None);
+    assert_eq!(style("c").margin_left, MarginValue::Auto);
+    assert_eq!(
+        (style("d").clear, style("e").clear),
+        (Clear::Both, Clear::Left)
+    );
+}
+
+#[test]
+fn clearfix_is_recognized() {
+    let clear_after = |css: &str| computed("<div class=row id=x></div>", css, "x").clear_after;
+    for css in [
+        ".row::after { content: ''; display: table; clear: both }",
+        ".row:after { content: '.'; display: block; height: 0; clear: both }",
+        ".row:before, .row:after { content: ' '; display: table } .row:after { clear: both }",
+        "div:after { clear: left } #x::after { content: ''; display: block; clear: both }",
+    ] {
+        assert_eq!(clear_after(css), Clear::Both, "{css}");
+    }
+    for css in [
+        ".row::after { display: table; clear: both }",
+        ".row::after { content: none; display: table; clear: both }",
+        ".row::after { content: ''; clear: both }",
+        ".row::before { content: ''; display: table; clear: both }",
+        ".other::after { content: ''; display: table; clear: both }",
+        ".row { content: ''; clear: both }",
+        ".row::after { content: ''; display: table; clear: both } #x::after { clear: none }",
+        ".row::after { content: ''; display: block; clear: both; position: absolute }",
+    ] {
+        assert_eq!(clear_after(css), Clear::None, "{css}");
+    }
+    // A rule with a pseudo-element does not affect the element, and does not
+    // keep the other selectors of its list from matching.
+    let style = computed(
+        "<div class=row id=x></div>",
+        ".row:after, #x { width: 5px } .row:after { width: 9px }",
+        "x",
+    );
+    assert_eq!(style.width, Size::Px(5.0));
 }

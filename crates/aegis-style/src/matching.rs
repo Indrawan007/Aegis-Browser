@@ -14,6 +14,32 @@ pub fn matches_selector(
     element: NodeId,
     selector: &ComplexSelector,
 ) -> Result<bool, StyleError> {
+    if selector.has_pseudo_element() {
+        return Ok(false);
+    }
+    matches_originating_element(document, element, selector)
+}
+
+/// Whether `selector` stands for the `::after` pseudo-element of `element`.
+pub(crate) fn matches_with_after(
+    document: &Document,
+    element: NodeId,
+    selector: &ComplexSelector,
+) -> Result<bool, StyleError> {
+    let is_after = selector.compounds.last().is_some_and(|compound| {
+        compound
+            .simples
+            .iter()
+            .any(|simple| matches!(simple, SimpleSelector::PseudoElement(name) if name == "after"))
+    });
+    Ok(is_after && matches_originating_element(document, element, selector)?)
+}
+
+fn matches_originating_element(
+    document: &Document,
+    element: NodeId,
+    selector: &ComplexSelector,
+) -> Result<bool, StyleError> {
     if selector.compounds.is_empty() || selector.compounds.len() != selector.combinators.len() + 1 {
         return Ok(false);
     }
@@ -100,7 +126,8 @@ fn matches_simple(
             .is_some_and(|value| value.split_ascii_whitespace().any(|token| token == class))),
         SimpleSelector::Attribute(attribute) => matches_attribute(document, element, attribute),
         SimpleSelector::PseudoClass(pseudo) => matches_pseudo(document, element, pseudo),
-        SimpleSelector::PseudoElement(_) => Ok(false),
+        // The rest of the compound is about the element it belongs to.
+        SimpleSelector::PseudoElement(_) => Ok(true),
     }
 }
 

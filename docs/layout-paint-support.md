@@ -135,6 +135,22 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   terlihat dihitung dari descendant dan dipakai untuk clamp scroll. `visible`
   tidak dapat di-scroll.
 
+### Float
+
+- `float` mengeluarkan box dari flow dan meletakkannya di tepi kiri atau kanan. Baris
+  teks sesudahnya memendek di sampingnya; kata yang tidak muat turun ke bawahnya.
+  Tanpa `width`, lebarnya mengikuti isi. Float yang muncul di tengah baris berada di
+  samping baris itu bila muat, atau di bawahnya.
+- `clear` pada block, float, dan `<br>` turun ke bawah float.
+- Tabel, gambar block, flex, grid, `flow-root`, dan block dengan `overflow` selain
+  `visible` berdiri di samping float, atau di bawahnya bila tidak muat. Box itu, sel
+  tabel, `inline-block`, serta float sendiri juga mencakup float di dalamnya. Block
+  biasa tidak bertambah tinggi karena float, kecuali memakai clearfix (`::after`).
+- Float digambar di atas background block dan di bawah teks.
+- Ruang untuk sebuah baris dihitung dari `line-height` block-nya. Baris yang menjadi
+  lebih tinggi, misalnya karena gambar, tidak diperiksa lagi terhadap float di
+  bawahnya. `shape-outside` belum didukung.
+
 ### Inline formatting (FR-LAYOUT-003)
 
 - Text dipecah menjadi kata; spasi beruntun/leading/trailing di-collapse.
@@ -319,7 +335,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ## 4. Batasan dan deviasi yang diketahui
 
-- Belum ada `object-fit`, `float`/`clear`, `tab-size`, `overflow-wrap`, `text-overflow`,
+- Belum ada `object-fit`, `tab-size`, `overflow-wrap`, `text-overflow`,
   `vertical-align` di luar tabel, `z-index`, `transform` CSS,
   pseudo-element, atau animasi/transition.
 - Static position untuk absolute/fixed dengan inset `auto` belum menghitung

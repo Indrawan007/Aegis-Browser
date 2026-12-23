@@ -7,9 +7,9 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Direction, Display,
-    FlexDirection, FlexWrap, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow,
-    Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, Direction, Display,
+    FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent, ListStyleType,
+    Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +19,8 @@ pub enum Longhand {
     Opacity,
     Display,
     Position,
+    Float,
+    Clear,
     Top,
     Right,
     Bottom,
@@ -88,6 +90,8 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Opacity,
     Longhand::Display,
     Longhand::Position,
+    Longhand::Float,
+    Longhand::Clear,
     Longhand::Top,
     Longhand::Right,
     Longhand::Bottom,
@@ -159,6 +163,8 @@ impl Longhand {
             "background-color" => Self::BackgroundColor,
             "display" => Self::Display,
             "position" => Self::Position,
+            "float" => Self::Float,
+            "clear" => Self::Clear,
             "top" => Self::Top,
             "right" => Self::Right,
             "bottom" => Self::Bottom,
@@ -357,6 +363,8 @@ pub enum SpecifiedValue {
     Opacity(f32),
     Display(Display),
     Position(Position),
+    Float(Float),
+    Clear(Clear),
     Size(SpecifiedSize),
     BoxSizing(BoxSizing),
     Margin(SpecifiedMargin),
@@ -842,6 +850,8 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::Opacity => SpecifiedValue::Opacity(parse_opacity(values)?),
         Longhand::Display => SpecifiedValue::Display(Display::parse(parse_ident(values)?)?),
         Longhand::Position => SpecifiedValue::Position(Position::parse(parse_ident(values)?)?),
+        Longhand::Float => SpecifiedValue::Float(Float::parse(parse_ident(values)?)?),
+        Longhand::Clear => SpecifiedValue::Clear(Clear::parse(parse_ident(values)?)?),
         Longhand::Top | Longhand::Right | Longhand::Bottom | Longhand::Left => {
             SpecifiedValue::Margin(parse_margin_spec(values)?)
         }

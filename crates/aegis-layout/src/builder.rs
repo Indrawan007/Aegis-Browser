@@ -1,5 +1,6 @@
 mod bidi;
 mod breaks;
+mod floats;
 mod inline;
 mod lists;
 mod table;
@@ -11,9 +12,10 @@ use std::collections::HashMap;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, BorderCollapse, BoxSizing, ComputedStyle, Direction, Display, FlexBasis,
-    FlexDirection, FlexWrap, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi, WhiteSpace,
+    AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display,
+    FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
+    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
+    WhiteSpace,
 };
 
 use crate::ImageSizes;
@@ -23,6 +25,7 @@ use crate::limits::LayoutLimits;
 use crate::text::{TextMetrics, TextShaper};
 use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 
+use floats::Floats;
 use white_space::{is_visible, push_text};
 use widths::ContentWidths;
 
@@ -37,6 +40,9 @@ struct ContainingBlock {
     /// Limits of the content height for flex and grid containers.
     min_height: f32,
     max_height: Option<f32>,
+    /// Whether floating boxes outside affect the content of the box, and the
+    /// other way around.
+    shares_floats: bool,
 }
 
 impl ContainingBlock {
@@ -46,6 +52,7 @@ impl ContainingBlock {
             definite_height,
             min_height: 0.0,
             max_height: None,
+            shares_floats: false,
         }
     }
 }
@@ -63,6 +70,12 @@ enum FlowItem {
     Break,
     /// A place where a line can end.
     WordBreak,
+    /// Continue below floating boxes, after a [`Self::Break`].
+    Clear(Clear),
+    /// A box that the lines after it flow around.
+    Float {
+        element: NodeId,
+    },
     Element {
         element: NodeId,
     },
@@ -176,6 +189,7 @@ struct CollapsedMargins {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FlowChild {
     Inline,
+    Float,
     Block(NodeId),
 }
 
@@ -196,6 +210,8 @@ pub(crate) struct Builder<'a> {
     measured_boxes: usize,
     /// Numbers of list items.
     ordinals: HashMap<NodeId, i32>,
+    /// Floating boxes that affect the content being laid out.
+    floats: Floats,
     pending_out_of_flow: Vec<NodeId>,
     relative_offsets: Vec<(LayoutBoxId, (f32, f32))>,
     relative_applied: usize,
@@ -226,6 +242,7 @@ impl<'a> Builder<'a> {
             measured_heights: HashMap::new(),
             measured_boxes: 0,
             ordinals: HashMap::new(),
+            floats: Floats::default(),
             pending_out_of_flow: Vec::new(),
             relative_offsets: Vec::new(),
             relative_applied: 0,
@@ -298,6 +315,7 @@ impl<'a> Builder<'a> {
             text: None,
             rtl: false,
             baseline: 0.0,
+            floating: false,
             scroll_width: 0.0,
             scroll_height: 0.0,
             scrollable_x: false,
@@ -516,8 +534,10 @@ impl<'a> Builder<'a> {
             },
             min_height,
             max_height,
+            shares_floats: false,
         };
 
+        let outer_floats = (!containing.shares_floats).then(|| std::mem::take(&mut self.floats));
         let mut layout_height = match kind {
             BoxKind::Replaced => replaced_size.map_or(0.0, |(_, height)| finite_extent(height)),
             BoxKind::Flex => {
@@ -540,6 +560,10 @@ impl<'a> Builder<'a> {
         if style.display == Display::ListItem && !replaced {
             let content = child_content.rect;
             layout_height = self.add_list_marker(id, element, &style, content, layout_height)?;
+        }
+        if let Some(outer) = outer_floats {
+            let own = std::mem::replace(&mut self.floats, outer);
+            layout_height = layout_height.max(own.height_below(content_y));
         }
         let content_height = specified_height.unwrap_or_else(|| match kind {
             // Its height is limited together with its width.
@@ -586,7 +610,9 @@ impl<'a> Builder<'a> {
         element: NodeId,
         style: &ComputedStyle,
     ) -> Result<Option<&ComputedStyle>, LayoutError> {
-        if matches!(style.position, Position::Absolute | Position::Fixed) {
+        if matches!(style.position, Position::Absolute | Position::Fixed)
+            || style.float != Float::None
+        {
             return Ok(None);
         }
         let parent = self.document.node(element)?.parent();
@@ -615,7 +641,9 @@ impl<'a> Builder<'a> {
     ) -> Result<f32, LayoutError> {
         let items = self.collect_flow_items(parent_element, depth)?;
         let open_edges = self.open_edges(parent_element, style, content.rect.width)?;
-        self.layout_flow(parent, items, open_edges, style, content, depth)
+        let height = self.layout_flow(parent, items, open_edges, style, content, depth)?;
+        let bottom = self.floats.bottom(style.clear_after, style);
+        Ok(height.max(bottom.map_or(0.0, |bottom| finite_nonneg(bottom - content.rect.y))))
     }
 
     /// Lay out blocks and lines inside `parent`. `open_edges` tells whether the
@@ -655,6 +683,9 @@ impl<'a> Builder<'a> {
                 )?;
                 pending_margin = 0.0;
                 at_open_top = false;
+            } else {
+                let y = cursor_y + pending_margin;
+                self.place_floats_of(parent, content, style, y, &inline_run, depth + 1)?;
             }
             inline_run.clear();
 
@@ -664,22 +695,38 @@ impl<'a> Builder<'a> {
             } else {
                 collapse_margins(pending_margin, margins.top)
             };
+            let child_style = self.element_style(element)?;
+            let mut top = cursor_y + gap;
+            if let Some(bottom) = self.floats.bottom(child_style.clear, style) {
+                top = top.max(bottom);
+            }
+            let mut place = ContainingBlock {
+                shares_floats: true,
+                ..content
+            };
+            let mut forced_width = None;
+            if self.encloses_floats(element, &child_style)? {
+                place.shares_floats = false;
+                (top, place.rect, forced_width) =
+                    self.avoid_floats(element, &child_style, content.rect, top, depth + 1)?;
+            }
+            let moved = top > cursor_y + gap;
             // `layout_element` adds the element's own margin.
-            let own_top =
-                resolve_margin_value(&self.element_style(element)?.margin_top, content.rect.width);
+            let own_top = resolve_margin_value(&child_style.margin_top, place.rect.width);
             let child = self.layout_element(
                 element,
-                content,
+                place,
                 Point {
-                    x: content.rect.x,
-                    y: cursor_y + gap - own_top,
+                    x: place.rect.x,
+                    y: top - own_top,
                 },
-                None,
+                forced_width,
                 None,
                 depth + 1,
             )?;
             self.box_mut(parent)?.children.push(child);
-            if margins.through {
+            // An element without content of its own can still enclose floats.
+            if margins.through && !moved && self.box_ref(child)?.rect.height <= 0.0 {
                 pending_margin = gap;
             } else {
                 cursor_y = self.box_ref(child)?.rect.bottom();
@@ -697,8 +744,12 @@ impl<'a> Builder<'a> {
                 &inline_run,
                 depth + 1,
             )?;
-        } else if !bottom_open {
-            cursor_y += pending_margin;
+        } else {
+            let y = cursor_y + pending_margin;
+            self.place_floats_of(parent, content, style, y, &inline_run, depth + 1)?;
+            if !bottom_open {
+                cursor_y = y;
+            }
         }
         Ok(finite_nonneg(cursor_y - content.rect.y))
     }
@@ -746,9 +797,16 @@ impl<'a> Builder<'a> {
                         self.pending_out_of_flow.push(child);
                         continue;
                     }
+                    if style.float != Float::None {
+                        out.push(FlowItem::Float { element: child });
+                        continue;
+                    }
                     match self.tag_name(child)? {
                         "br" => {
                             out.push(FlowItem::Break);
+                            if style.clear != Clear::None {
+                                out.push(FlowItem::Clear(style.clear));
+                            }
                             continue;
                         }
                         "wbr" => {
@@ -821,9 +879,16 @@ impl<'a> Builder<'a> {
                         self.pending_out_of_flow.push(child);
                         continue;
                     }
+                    if style.float != Float::None {
+                        out.push(FlowItem::Float { element: child });
+                        continue;
+                    }
                     match self.tag_name(child)? {
                         "br" => {
                             out.push(FlowItem::Break);
+                            if style.clear != Clear::None {
+                                out.push(FlowItem::Clear(style.clear));
+                            }
                             continue;
                         }
                         "wbr" => {
@@ -2180,6 +2245,7 @@ impl<'a> Builder<'a> {
     ) -> Result<(bool, bool), LayoutError> {
         let in_block_flow = matches!(style.display, Display::Block | Display::ListItem)
             && !matches!(style.position, Position::Absolute | Position::Fixed)
+            && style.float == Float::None
             && style.overflow_x == Overflow::Visible
             && style.overflow_y == Overflow::Visible
             && !self.is_replaced(style, element)?;
@@ -2203,7 +2269,8 @@ impl<'a> Builder<'a> {
             edges.border.top + edges.padding.top == 0.0,
             edges.border.bottom + edges.padding.bottom == 0.0
                 && style.height == Size::Auto
-                && matches!(style.min_height, Size::Auto | Size::Px(0.0)),
+                && matches!(style.min_height, Size::Auto | Size::Px(0.0))
+                && style.clear_after == Clear::None,
         ))
     }
 
@@ -2232,11 +2299,24 @@ impl<'a> Builder<'a> {
             let mut children = Vec::new();
             self.collect_flow_children(element, false, depth + 1, &mut children)?;
             let mut only_empty_children = true;
+            // The margins of an element that is moved below a floating box do not
+            // meet those of its parent.
+            let first_float = children.iter().position(|child| *child == FlowChild::Float);
+            let is_cleared = |builder: &Self, index: usize, child: NodeId| {
+                let style = builder.element_style(child)?;
+                Ok::<_, LayoutError>(
+                    style.clear != Clear::None && first_float.is_some_and(|float| float < index),
+                )
+            };
             if top_open {
-                for child in &children {
-                    let FlowChild::Block(child) = *child else {
-                        only_empty_children = false;
-                        break;
+                for (index, child) in children.iter().enumerate() {
+                    let child = match *child {
+                        FlowChild::Float => continue,
+                        FlowChild::Block(child) if !is_cleared(self, index, child)? => child,
+                        _ => {
+                            only_empty_children = false;
+                            break;
+                        }
                     };
                     let child = self.collapsed_margins(child, width_basis, depth + 1)?;
                     margins.top = collapse_margins(margins.top, child.top);
@@ -2251,13 +2331,16 @@ impl<'a> Builder<'a> {
                 margins.top = collapse_margins(margins.top, margins.bottom);
                 margins.bottom = margins.top;
             } else if bottom_open {
-                for child in children.iter().rev() {
-                    let FlowChild::Block(child) = *child else {
-                        break;
+                for (index, child) in children.iter().enumerate().rev() {
+                    let child = match *child {
+                        FlowChild::Float => continue,
+                        FlowChild::Block(child) => child,
+                        FlowChild::Inline => break,
                     };
+                    let is_cleared = is_cleared(self, index, child)?;
                     let child = self.collapsed_margins(child, width_basis, depth + 1)?;
                     margins.bottom = collapse_margins(margins.bottom, child.bottom);
-                    if !child.through {
+                    if !child.through || is_cleared {
                         break;
                     }
                 }
@@ -2294,7 +2377,9 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let replaced = self.is_replaced(&style, child)?;
-                    if self.tag_name(child)? == "br" {
+                    if style.float != Float::None {
+                        FlowChild::Float
+                    } else if self.tag_name(child)? == "br" {
                         FlowChild::Inline
                     } else if style.display == Display::Contents {
                         self.collect_flow_children(child, inside_inline, depth + 1, out)?;
@@ -2461,7 +2546,7 @@ fn is_blank_run(items: &[FlowItem]) -> bool {
         FlowItem::Text {
             text, white_space, ..
         } => !is_visible(text, *white_space),
-        FlowItem::WordBreak => true,
+        FlowItem::WordBreak | FlowItem::Float { .. } => true,
         FlowItem::InlineStart { has_edges, .. } | FlowItem::InlineEnd { has_edges } => !has_edges,
         _ => false,
     })

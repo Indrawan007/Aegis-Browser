@@ -355,8 +355,17 @@ fn parse_compound(
                 match values.get(*index) {
                     Some(ComponentValue::Token(Token::Ident(name))) => {
                         let lower = name.to_ascii_lowercase();
-                        let pseudo = parse_simple_pseudo(&lower)?;
                         *index += 1;
+                        // The first pseudo-elements were written with one colon.
+                        if matches!(
+                            lower.as_str(),
+                            "before" | "after" | "first-line" | "first-letter"
+                        ) {
+                            simples.push(SimpleSelector::PseudoElement(lower));
+                            specificity.types = specificity.types.saturating_add(1);
+                            break;
+                        }
+                        let pseudo = parse_simple_pseudo(&lower)?;
                         simples.push(SimpleSelector::PseudoClass(pseudo));
                         specificity.classes = specificity.classes.saturating_add(1);
                     }

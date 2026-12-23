@@ -889,3 +889,25 @@ fn mixed_directions_keep_every_character() {
         renderer.rasterize().expect("rasterize");
     }
 }
+
+#[test]
+fn floating_boxes_are_painted_above_blocks_and_below_text() {
+    // The background of the paragraph starts below the floating box.
+    let css = "body, p { margin: 0 } p { background: #00ff00; color: #000; height: 40px }
+        #a { float: left; width: 30px; height: 20px; background: #ff0000 }
+        #b { float: left; width: 30px; height: 20px; background: #0000ff; margin-left: -10px }";
+    let html = "<!doctype html><body><div><div id=a></div><div id=b></div><p></p></div>
+        <div style='float: right; width: 10px; height: 10px; background: #ffff00'>";
+    let renderer = renderer(html, css, 100.0, 80.0);
+    let image = renderer.rasterize().expect("rasterize");
+    let color = |x: u32, y: u32| {
+        let pixel = image.pixel(x, y).expect("pixel");
+        (pixel.r, pixel.g, pixel.b)
+    };
+    assert_eq!(color(5, 5), (255, 0, 0));
+    assert_eq!(color(25, 5), (0, 0, 255));
+    assert_eq!(color(45, 5), (0, 0, 255));
+    assert_eq!(color(60, 5), (0, 255, 0));
+    assert_eq!(color(5, 30), (0, 255, 0));
+    assert_eq!(color(95, 45), (255, 255, 0));
+}
