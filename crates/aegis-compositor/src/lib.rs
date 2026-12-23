@@ -12,6 +12,7 @@
 mod color;
 mod display_list;
 mod frame;
+mod image;
 mod raster;
 
 pub use color::Rgba;
@@ -22,6 +23,7 @@ pub use frame::{
     CompositorFrame, DamageRect, FrameError, Layer, LayerId, MAX_FRAME_LAYERS, decode_frame,
     encode_frame,
 };
+pub use image::{ImageBitmap, ImageStore};
 pub use raster::{MAX_RASTER_DIMENSION, RasterImage, SoftwareRasterizer};
 
 /// Errors shared by frame validation, encoding, and rasterization.

@@ -153,8 +153,9 @@ pub enum DisplayItem {
     },
     Border(PaintBorder),
     Text(TextPaint),
-    /// A placeholder for a decoded image. The M3 compositor does not decode
-    /// images; the renderer may still reserve geometry and paint a tinted box.
+    /// An image stretched to `rect`. The pixels are looked up by `image_id` in
+    /// the [`crate::ImageStore`] passed to the rasterizer. An image that is not
+    /// there, because it is loading or broken, shows as a box filled with `color`.
     Image {
         rect: Rect,
         image_id: u64,

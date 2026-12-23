@@ -8,7 +8,7 @@ use aegis_css::{
 
 use crate::computed::{
     AlignItems, AlignSelf, BorderStyle, Display, FlexDirection, FlexWrap, FontStyle, GridAutoFlow,
-    JustifyContent, Overflow, Position, TextAlign,
+    JustifyContent, Overflow, Position, TextAlign, TextDecorationLine,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +23,7 @@ pub enum Longhand {
     Left,
     Width,
     Height,
+    MaxWidth,
     MarginTop,
     MarginRight,
     MarginBottom,
@@ -49,6 +50,7 @@ pub enum Longhand {
     FontStyle,
     LineHeight,
     TextAlign,
+    TextDecorationLine,
     OverflowX,
     OverflowY,
     FlexDirection,
@@ -78,6 +80,7 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Left,
     Longhand::Width,
     Longhand::Height,
+    Longhand::MaxWidth,
     Longhand::MarginTop,
     Longhand::MarginRight,
     Longhand::MarginBottom,
@@ -104,6 +107,7 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::FontStyle,
     Longhand::LineHeight,
     Longhand::TextAlign,
+    Longhand::TextDecorationLine,
     Longhand::OverflowX,
     Longhand::OverflowY,
     Longhand::FlexDirection,
@@ -136,6 +140,7 @@ impl Longhand {
             "left" => Self::Left,
             "width" => Self::Width,
             "height" => Self::Height,
+            "max-width" => Self::MaxWidth,
             "margin-top" => Self::MarginTop,
             "margin-right" => Self::MarginRight,
             "margin-bottom" => Self::MarginBottom,
@@ -162,6 +167,7 @@ impl Longhand {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "text-decoration-line" => Self::TextDecorationLine,
             "overflow-x" => Self::OverflowX,
             "overflow-y" => Self::OverflowY,
             "flex-direction" => Self::FlexDirection,
@@ -317,6 +323,7 @@ pub enum SpecifiedValue {
     FontStyle(FontStyle),
     LineHeight(SpecifiedLineHeight),
     TextAlign(TextAlign),
+    TextDecorationLine(TextDecorationLine),
     Overflow(Overflow),
     FlexDirection(FlexDirection),
     FlexWrap(FlexWrap),
@@ -389,6 +396,62 @@ fn parse_size_spec(values: &[ComponentValue]) -> Option<SpecifiedSize> {
         return Some(SpecifiedSize::Auto);
     }
     parse_non_negative_length_percentage(values).map(SpecifiedSize::Length)
+}
+
+/// `max-width`: `none` is represented as `Auto`.
+fn parse_max_size_spec(values: &[ComponentValue]) -> Option<SpecifiedSize> {
+    if parse_ident(values).is_some_and(|name| name.eq_ignore_ascii_case("none")) {
+        return Some(SpecifiedSize::Auto);
+    }
+    parse_non_negative_length_percentage(values).map(SpecifiedSize::Length)
+}
+
+fn parse_text_decoration_line(values: &[ComponentValue]) -> Option<TextDecorationLine> {
+    let parts = whitespace_parts(values);
+    let mut line = TextDecorationLine::default();
+    for part in &parts {
+        match parse_ident(part)?.to_ascii_lowercase().as_str() {
+            "none" if parts.len() == 1 => {}
+            "underline" => line.underline = true,
+            "line-through" => line.line_through = true,
+            // Valid, but not painted.
+            "overline" | "blink" => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then_some(line)
+}
+
+/// `text-decoration`. Only the line is kept: style, color, and thickness are
+/// accepted but the line is always painted solid in the text color.
+fn parse_text_decoration_shorthand(
+    values: &[ComponentValue],
+) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let parts = whitespace_parts(values);
+    if parts.is_empty() {
+        return None;
+    }
+    let mut line = TextDecorationLine::default();
+    for part in parts {
+        if let Some(parsed) = parse_text_decoration_line(part) {
+            line.underline |= parsed.underline;
+            line.line_through |= parsed.line_through;
+            continue;
+        }
+        let keyword = parse_ident(part).map(str::to_ascii_lowercase);
+        let ignored = matches!(
+            keyword.as_deref(),
+            Some("solid" | "double" | "dotted" | "dashed" | "wavy" | "auto" | "from-font")
+        ) || parse_color_spec(part).is_some()
+            || LengthPercentage::parse(part).is_some();
+        if !ignored {
+            return None;
+        }
+    }
+    Some(vec![(
+        Longhand::TextDecorationLine,
+        SpecifiedValue::TextDecorationLine(line),
+    )])
 }
 
 fn parse_margin_spec(values: &[ComponentValue]) -> Option<SpecifiedMargin> {
@@ -622,6 +685,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
             SpecifiedValue::Margin(parse_margin_spec(values)?)
         }
         Longhand::Width | Longhand::Height => SpecifiedValue::Size(parse_size_spec(values)?),
+        Longhand::MaxWidth => SpecifiedValue::Size(parse_max_size_spec(values)?),
         Longhand::MarginTop
         | Longhand::MarginRight
         | Longhand::MarginBottom
@@ -665,6 +729,9 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         }
         Longhand::LineHeight => SpecifiedValue::LineHeight(parse_line_height_spec(values)?),
         Longhand::TextAlign => SpecifiedValue::TextAlign(parse_text_align(values)?),
+        Longhand::TextDecorationLine => {
+            SpecifiedValue::TextDecorationLine(parse_text_decoration_line(values)?)
+        }
         Longhand::OverflowX | Longhand::OverflowY => {
             SpecifiedValue::Overflow(Overflow::parse(parse_ident(values)?)?)
         }
@@ -702,6 +769,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
     })
 }
 
+const TEXT_DECORATION_LONGHANDS: &[Longhand] = &[Longhand::TextDecorationLine];
 const MARGIN_LONGHANDS: &[Longhand] = &[
     Longhand::MarginTop,
     Longhand::MarginRight,
@@ -801,6 +869,7 @@ fn shorthand_longhands(name: &str) -> Option<&'static [Longhand]> {
         "flex-flow" => FLEX_FLOW_LONGHANDS,
         "font" => FONT_LONGHANDS,
         "gap" | "grid-gap" => GAP_LONGHANDS,
+        "text-decoration" => TEXT_DECORATION_LONGHANDS,
         _ => return None,
     })
 }
@@ -1327,6 +1396,7 @@ pub fn parse_declaration_value(
         "background" => parse_background_shorthand(values),
         "font" => parse_font_shorthand(values),
         "gap" | "grid-gap" => parse_gap_shorthand(values),
+        "text-decoration" => parse_text_decoration_shorthand(values),
         _ => None,
     }
 }

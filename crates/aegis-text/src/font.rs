@@ -64,6 +64,12 @@ pub struct FontMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub line_gap: f32,
+    /// Distance from the baseline down to the top of an underline.
+    pub underline_offset: f32,
+    /// Distance from the baseline up to the top of a strikeout line.
+    pub strikeout_offset: f32,
+    /// Thickness of underlines and strikeout lines.
+    pub decoration_thickness: f32,
 }
 
 /// One bundled font: a family with a weight and slant.
@@ -98,6 +104,9 @@ impl Typeface {
             ascent: em.ascent * font_size,
             descent: em.descent * font_size,
             line_gap: em.line_gap * font_size,
+            underline_offset: em.underline_offset * font_size,
+            strikeout_offset: em.strikeout_offset * font_size,
+            decoration_thickness: em.decoration_thickness * font_size,
         }
     }
 
@@ -168,6 +177,11 @@ impl LoadedFont {
         let font = FontRef::new(data).expect("bundled fonts are valid");
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let em_scale = 1.0 / f32::from(metrics.units_per_em);
+        let (underline_offset, decoration_thickness) =
+            metrics.underline.map_or((0.1, 0.05), |line| {
+                (-line.offset * em_scale, line.thickness * em_scale)
+            });
+        let strikeout_offset = metrics.strikeout.map_or(0.3, |line| line.offset * em_scale);
         let mut font = Self {
             charmap: font.charmap(),
             glyph_metrics: font.glyph_metrics(Size::unscaled(), LocationRef::default()),
@@ -176,6 +190,9 @@ impl LoadedFont {
                 ascent: metrics.ascent * em_scale,
                 descent: -metrics.descent * em_scale,
                 line_gap: metrics.leading * em_scale,
+                underline_offset,
+                strikeout_offset,
+                decoration_thickness,
             },
             em_scale,
             ascii_advances: [0.0; 128],

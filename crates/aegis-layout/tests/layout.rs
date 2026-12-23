@@ -1,7 +1,10 @@
-use aegis_core::Rect;
+use aegis_core::{Rect, Size};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
-use aegis_layout::{BoxKind, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Viewport};
+use aegis_layout::{
+    BoxKind, ImageSizes, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, SimpleTextShaper,
+    Viewport,
+};
 use aegis_style::{StyleEngine, StyledDocument};
 
 fn styled(html: &str, css: &str) -> (Document, StyledDocument) {
@@ -538,4 +541,102 @@ fn formatted_whitespace_does_not_inflate_flex_or_grid_intrinsic_height() {
     // Grid auto rows stretch to fill the 56px content height: rows are 27px
     // each with a 2px gap, so row two starts at 2 + 27 + 2 = 31.
     assert_close(c.y, 31.0);
+}
+
+#[test]
+fn vertical_margins_collapse_through_parents_and_empty_blocks() {
+    let html = "<!doctype html><body>\n<div id=outer>\n<p id=a></p>\n<div id=empty></div>\n\
+                <p id=b></p>\n</div>\n</body>";
+    let css = "p { margin: 16px 0; height: 10px; } #empty { margin: 20px 0; }";
+
+    let (document, _styles, tree) = layout(html, css);
+    // The 8px body margin and the first paragraph's margin become one.
+    assert_rect(
+        rect_for(&document, &tree, "outer"),
+        Rect::new(8.0, 16.0, 784.0, 40.0),
+    );
+    assert_close(rect_for(&document, &tree, "a").y, 16.0);
+    assert_close(rect_for(&document, &tree, "b").y, 46.0);
+    assert_close(tree.document_height(), 72.0);
+
+    // Padding keeps margins inside.
+    let (document, _styles, tree) = layout(html, &format!("{css} #outer {{ padding: 1px; }}"));
+    assert_close(rect_for(&document, &tree, "outer").y, 8.0);
+    assert_close(rect_for(&document, &tree, "a").y, 25.0);
+    assert_close(rect_for(&document, &tree, "outer").height, 74.0);
+
+    // So does a flex item, whose estimated height must agree.
+    let (document, _styles, tree) = layout(html, &format!("{css} body {{ display: flex; }}"));
+    assert_close(rect_for(&document, &tree, "a").y, 24.0);
+    assert_close(rect_for(&document, &tree, "outer").height, 72.0);
+}
+
+#[test]
+fn max_width_limits_and_centers_blocks() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><div id=box></div><div id=wide></div></body>",
+        "#box { max-width: 200px; margin: 0 auto; } #wide { max-width: 5000px; }",
+    );
+    let rect = rect_for(&document, &tree, "box");
+    assert_close(rect.x, 300.0);
+    assert_close(rect.width, 200.0);
+    assert_close(rect_for(&document, &tree, "wide").width, 800.0);
+}
+
+#[test]
+fn images_keep_their_natural_size_and_aspect_ratio() {
+    let (document, styles) = styled(
+        "<!doctype html><body style='margin:0'>\
+         <img id=natural><img id=width style='width:200px'><img id=height height=50>\
+         <div style='width:600px'><img id=limited style='max-width:50%'></div>\
+         <img id=attributes width=400 height=100 style='max-width:100px;height:auto'>\
+         <img id=stretched width=10 height=80>\
+         <img id=missing><img id=pending width=40 height=20 style='width:80px;height:auto'>\
+         <div id=row style='display:flex;width:200px'><img id=shrunk></div>\
+         <div style='display:flex;flex-direction:column;width:80px'><img id=column></div>\
+         <div style='display:grid;width:300px'><img id=cell style='max-width:100%'></div></body>",
+        "",
+    );
+    let mut images = ImageSizes::new();
+    for id in [
+        "natural",
+        "width",
+        "height",
+        "limited",
+        "attributes",
+        "stretched",
+        "shrunk",
+        "column",
+        "cell",
+    ] {
+        let size = Size {
+            width: 400.0,
+            height: 100.0,
+        };
+        images.insert(by_id(&document, id), size);
+    }
+    let tree = LayoutEngine::new(Viewport::new(800.0, 600.0))
+        .layout_with_images(&document, &styles, &SimpleTextShaper, &images)
+        .expect("layout should succeed");
+
+    for (id, width, height) in [
+        ("natural", 400.0, 100.0),
+        ("width", 200.0, 50.0),
+        ("height", 200.0, 50.0),
+        ("limited", 300.0, 75.0),
+        ("attributes", 100.0, 25.0),
+        ("stretched", 10.0, 80.0),
+        ("missing", 300.0, 150.0),
+        ("pending", 80.0, 40.0),
+        ("shrunk", 200.0, 50.0),
+        ("row", 200.0, 50.0),
+        ("column", 80.0, 20.0),
+        ("cell", 300.0, 75.0),
+    ] {
+        let rect = rect_for(&document, &tree, id);
+        assert!(
+            (rect.width - width).abs() < 0.05 && (rect.height - height).abs() < 0.05,
+            "{id}: {rect:?}"
+        );
+    }
 }

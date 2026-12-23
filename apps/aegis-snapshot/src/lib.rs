@@ -9,11 +9,12 @@
 //! Everything runs in one process **without an OS sandbox**. Callers must gate
 //! untrusted content accordingly; see `src/main.rs`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
-use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
+use aegis_compositor::{ImageBitmap, MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, RequestMethod, ResourceType, Site, Url};
 use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
@@ -21,12 +22,19 @@ use aegis_html::{HtmlError, parse_document};
 use aegis_layout::Viewport;
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
-use aegis_renderer::{RenderError, Renderer};
+use aegis_renderer::{RenderError, Renderer, decode_image};
 use aegis_storage::{StorageConfig, StorageError, StorageService};
 use aegis_webapi::{ScriptLoader, WebContext, WebError};
 
 /// Maximum number of scripts and stylesheets fetched for one page.
 const MAX_SUBRESOURCES: usize = 64;
+/// Maximum number of different images fetched for one page.
+const MAX_IMAGES: usize = 128;
+/// Pixels of all decoded images of a page together. Each one takes about 5.3
+/// bytes of memory.
+const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+/// Longest part of a page-supplied URL quoted in a warning.
+const MAX_QUOTED_URL_CHARS: usize = 200;
 /// Scripts may insert further scripts; bound how often the document is rescanned.
 const MAX_SCRIPT_ROUNDS: usize = 8;
 /// Virtual time granted to timers before the page is painted.
@@ -148,10 +156,15 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
         &mut warnings,
     )?;
 
+    let images = load_images(&document, &page_url, &mut loader, &mut warnings)?;
+
     let mut renderer = Renderer::new(viewport);
     // Scripts ran, so fallback content must not be shown.
     renderer.add_author_css("noscript { display: none; }");
     renderer.load_document(document);
+    for (node, image) in images {
+        renderer.set_image(node, image);
+    }
     renderer.render()?;
     if options.full_page {
         let content = renderer
@@ -198,6 +211,7 @@ struct PageLoader {
     browser: BrowserNetwork,
     deadline: Instant,
     subresources_left: usize,
+    images_left: usize,
     top_level_site: Site,
     origin: Origin,
 }
@@ -221,6 +235,7 @@ impl PageLoader {
             browser,
             deadline: Instant::now() + options.network_budget,
             subresources_left: MAX_SUBRESOURCES,
+            images_left: MAX_IMAGES,
             top_level_site: site_of(url)?,
             origin: Origin::from_url(url),
         })
@@ -243,11 +258,28 @@ impl PageLoader {
         Ok(response)
     }
 
+    /// Load a script or stylesheet.
     fn subresource(&mut self, url: Url, resource_type: ResourceType) -> Result<String, String> {
         if self.subresources_left == 0 {
             return Err(format!("page exceeds {MAX_SUBRESOURCES} subresources"));
         }
         self.subresources_left -= 1;
+        Ok(self.fetch_subresource(url, resource_type)?.body_text())
+    }
+
+    fn image(&mut self, url: Url) -> Result<Vec<u8>, String> {
+        if self.images_left == 0 {
+            return Err(format!("page exceeds {MAX_IMAGES} images"));
+        }
+        self.images_left -= 1;
+        Ok(self.fetch_subresource(url, ResourceType::Image)?.body)
+    }
+
+    fn fetch_subresource(
+        &self,
+        url: Url,
+        resource_type: ResourceType,
+    ) -> Result<NetworkResponse, String> {
         let response = self
             .fetch(BrowserRequest {
                 top_level_site: self.top_level_site.clone(),
@@ -264,7 +296,7 @@ impl PageLoader {
         if !(200..300).contains(&response.status) {
             return Err(format!("HTTP {}", response.status));
         }
-        Ok(response.body_text())
+        Ok(response)
     }
 }
 
@@ -379,6 +411,59 @@ fn inline_stylesheets(
         document.remove_child(parent, link)?;
     }
     Ok(())
+}
+
+/// Fetch and decode the images of `<img src>` elements. Each address is loaded
+/// once; a failed one leaves a warning and a placeholder.
+fn load_images(
+    document: &Document,
+    page_url: &Url,
+    loader: &mut PageLoader,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(NodeId, Arc<ImageBitmap>)>, DomError> {
+    let mut pixels_left = MAX_IMAGE_PIXELS;
+    let mut loaded: HashMap<String, Option<Arc<ImageBitmap>>> = HashMap::new();
+    let mut images = Vec::new();
+    for node in document.descendants(document.root())? {
+        let Some(src) = image_source(document, node) else {
+            continue;
+        };
+        if !loaded.contains_key(src) {
+            let image = page_url
+                .join(src)
+                .map_err(|error| error.to_string())
+                .and_then(|url| loader.image(url))
+                .and_then(|bytes| {
+                    decode_image(&bytes, pixels_left).map_err(|error| error.to_string())
+                });
+            let image = match image {
+                Ok(image) => {
+                    pixels_left -= u64::from(image.width()) * u64::from(image.height());
+                    Some(Arc::new(image))
+                }
+                Err(error) => {
+                    let quoted: String = src.chars().take(MAX_QUOTED_URL_CHARS).collect();
+                    warnings.push(format!("failed to load image {quoted}: {error}"));
+                    None
+                }
+            };
+            loaded.insert(src.to_owned(), image);
+        }
+        if let Some(Some(image)) = loaded.get(src) {
+            images.push((node, Arc::clone(image)));
+        }
+    }
+    Ok(images)
+}
+
+fn image_source(document: &Document, node: NodeId) -> Option<&str> {
+    let NodeKind::Element(element) = document.node(node).ok()?.kind() else {
+        return None;
+    };
+    element
+        .attribute("src")
+        .map(str::trim)
+        .filter(|src| element.name() == "img" && !src.is_empty())
 }
 
 fn stylesheet_href(document: &Document, node: NodeId, media: &MediaContext) -> Option<String> {

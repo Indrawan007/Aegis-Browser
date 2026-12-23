@@ -21,6 +21,14 @@ struct Server {
 impl Server {
     /// Serve `(path, content type, body)` routes; anything else is a 404.
     fn start(routes: Vec<(&'static str, &'static str, String)>) -> Self {
+        let routes = routes
+            .into_iter()
+            .map(|(path, mime, body)| (path, mime, body.into_bytes()))
+            .collect();
+        Self::start_binary(routes)
+    }
+
+    fn start_binary(routes: Vec<(&'static str, &'static str, Vec<u8>)>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -34,16 +42,17 @@ impl Server {
                 let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
                 let route = routes.iter().find(|(candidate, _, _)| *candidate == path);
                 let (status, mime, body) = match route {
-                    Some((_, mime, body)) => ("200 OK", *mime, body.as_str()),
-                    None => ("404 Not Found", "text/html", "missing"),
+                    Some((_, mime, body)) => ("200 OK", *mime, body.as_slice()),
+                    None => ("404 Not Found", "text/html", &b"missing"[..]),
                 };
                 log.lock().unwrap().push(path);
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n{body}",
+                     Connection: close\r\n\r\n",
                     body.len()
                 );
+                let _ = stream.write_all(body);
             }
         });
         Self { port, requests }
@@ -262,4 +271,44 @@ fn command_refuses_to_run_unsandboxed_unless_a_debug_build_opts_in() {
     let opted_in = run(&["--no-sandbox"]);
     assert_eq!(opted_in, cfg!(debug_assertions));
     assert_eq!(output.exists(), cfg!(debug_assertions));
+}
+
+#[test]
+fn images_load_once_and_obey_the_tracker_policy() {
+    let mut red_pixel = Vec::new();
+    let mut encoder = png::Encoder::new(&mut red_pixel, 1, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().expect("header");
+    writer.write_image_data(&[255, 0, 0]).expect("pixels");
+    writer.finish().expect("finish");
+
+    let tracker = Server::start_binary(vec![("/pixel.png", "image/png", red_pixel.clone())]);
+    let html = format!(
+        "<html><body style='margin:0'><img src=/red.png width=100 height=50>\
+         <img src=/red.png width=50 height=50><img src=/missing.png width=1 height=1>\
+         <img src='http://localhost:{}/pixel.png' width=1 height=1><img></body></html>",
+        tracker.port
+    );
+    let server = Server::start_binary(vec![
+        ("/", "text/html", html.into_bytes()),
+        // Servers get types wrong; the data decides.
+        ("/red.png", "text/plain", red_pixel),
+    ]);
+
+    let page = snapshot(
+        &server.url(),
+        &SnapshotOptions {
+            blocked_domains: vec!["localhost".to_owned()],
+            ..options()
+        },
+    )
+    .expect("snapshot");
+
+    assert_eq!(page.image.pixel(99, 49), Some(RED));
+    assert_eq!(page.image.pixel(120, 10), Some(RED));
+    assert_eq!(server.requests(), ["/", "/red.png", "/missing.png"]);
+    assert!(tracker.requests().is_empty());
+    assert_eq!(page.warnings.len(), 2, "{:?}", page.warnings);
+    assert!(page.warnings[0].contains("HTTP 404"));
+    assert!(page.warnings[1].contains("Tracker"));
 }

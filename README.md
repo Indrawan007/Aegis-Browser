@@ -72,7 +72,7 @@ python3 scripts/check_deps.py
 ```
 
 Harness fuzz ada di `fuzz/` (di-exclude dari workspace) dan membutuhkan
-`cargo-fuzz`; target M3 `layout_paint` ditambahkan di samping target HTML/CSS/
+`cargo-fuzz`; target M3 `layout_paint` dan `image_decode` ditambahkan di samping target HTML/CSS/
 style. Lihat `docs/html-support.md`, `docs/css-support.md`, dan
 `docs/layout-paint-support.md`.
 # Aegis-Browser

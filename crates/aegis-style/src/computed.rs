@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use aegis_css::Color;
+use aegis_dom::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -155,6 +156,13 @@ pub enum LineHeight {
     Normal,
     Number(f32),
     Px(f32),
+}
+
+/// Lines requested by `text-decoration` on the element itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextDecorationLine {
+    pub underline: bool,
+    pub line_through: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,6 +380,8 @@ pub struct ComputedStyle {
     pub background_color: Color,
     pub width: Size,
     pub height: Size,
+    /// `Size::Auto` stands for `none`.
+    pub max_width: Size,
     pub margin_top: MarginValue,
     pub margin_right: MarginValue,
     pub margin_bottom: MarginValue,
@@ -398,6 +408,12 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    pub text_decoration_line: TextDecorationLine,
+    /// The element whose underline applies to this element's text: itself or
+    /// the closest underlined ancestor that decorates it.
+    pub underline: Option<NodeId>,
+    /// Like `underline`, for `line-through`.
+    pub line_through: Option<NodeId>,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
     pub flex_direction: FlexDirection,
@@ -436,6 +452,7 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             width: Size::Auto,
             height: Size::Auto,
+            max_width: Size::Auto,
             margin_top: MarginValue::Px(0.0),
             margin_right: MarginValue::Px(0.0),
             margin_bottom: MarginValue::Px(0.0),
@@ -462,6 +479,9 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            text_decoration_line: TextDecorationLine::default(),
+            underline: None,
+            line_through: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             flex_direction: FlexDirection::Row,
