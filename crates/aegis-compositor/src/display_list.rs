@@ -176,7 +176,8 @@ pub enum DisplayItem {
     Text(TextPaint),
     /// An image stretched to `rect`. The pixels are looked up by `image_id` in
     /// the [`crate::ImageStore`] passed to the rasterizer. An image that is not
-    /// there, because it is loading or broken, shows as a box filled with `color`.
+    /// there, because it is loading or broken, shows as a box filled with `color`,
+    /// or as nothing if that is transparent.
     Image {
         rect: Rect,
         image_id: u64,

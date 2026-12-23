@@ -162,6 +162,9 @@ fn paint_items(
                     draw_bitmap(image, state.clips.last().copied(), rect, bitmap);
                     continue;
                 }
+                if color.is_transparent() {
+                    continue;
+                }
                 fill_rect(image, state.clips.last().copied(), rect, *color);
                 let outline = Rect::new(rect.x, rect.y, rect.width, 1.0);
                 fill_rect(image, state.clips.last().copied(), outline, Rgba::BLACK);
@@ -273,8 +276,9 @@ fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Opti
     let mut clips = Vec::new();
     for item in items {
         let rect = match item {
-            DisplayItem::FillRect { rect, .. }
-            | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
+            DisplayItem::FillRect { rect, .. } | DisplayItem::Border(PaintBorder { rect, .. }) => {
+                *rect
+            }
             // The edges are snapped to whole pixels.
             DisplayItem::Image { rect, .. } => outset(*rect, 1.0),
             DisplayItem::Text(text) => outset(text.bounds(), text.font_size),

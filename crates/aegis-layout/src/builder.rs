@@ -43,14 +43,26 @@ impl ContainingBlock {
 
 #[derive(Clone, Debug)]
 enum FlowItem {
-    Text { owner: NodeId, text: String },
-    Atomic { element: NodeId },
+    Text {
+        owner: NodeId,
+        text: String,
+    },
+    Atomic {
+        element: NodeId,
+    },
     Break,
-    Element { element: NodeId },
+    Element {
+        element: NodeId,
+    },
     /// Start of an inline element that has a box of its own. `has_edges` tells
     /// whether it takes up space without any content.
-    InlineStart { element: NodeId, has_edges: bool },
-    InlineEnd { has_edges: bool },
+    InlineStart {
+        element: NodeId,
+        has_edges: bool,
+    },
+    InlineEnd {
+        has_edges: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2343,6 +2355,7 @@ impl<'a> Builder<'a> {
             .map(|size| (size.width, size.height));
         // Without the image, its attributes still tell the shape.
         let ratio = natural
+            .or_else(|| self.view_box_size(element))
             .or_else(|| {
                 Some((
                     self.number_attribute(element, "width")?,
@@ -2357,14 +2370,46 @@ impl<'a> Builder<'a> {
         let height = height.or_else(|| resolve_size_height(style.height, None));
         let used_width = width.unwrap_or(match (height, ratio) {
             (Some(height), Some(ratio)) => height * ratio,
+            // A drawing with a shape but no size fills its container.
+            (None, Some(_))
+                if container_width > 0.0 && self.view_box_size(element).is_some() =>
+            {
+                container_width
+            }
             _ => natural_width,
         });
         let used_width = limit_width(used_width, style, container_width);
         let used_height = height.unwrap_or_else(|| match ratio {
-            Some(ratio) if natural.is_some() || width.is_some() => used_width / ratio,
+            Some(ratio)
+                if natural.is_some()
+                    || width.is_some()
+                    || self.view_box_size(element).is_some() =>
+            {
+                used_width / ratio
+            }
             _ => natural_height,
         });
         (finite_nonneg(used_width), finite_nonneg(used_height))
+    }
+
+    /// Size of the coordinate system of an `<svg>` element, which gives it its
+    /// shape.
+    fn view_box_size(&self, element: NodeId) -> Option<(f32, f32)> {
+        if self.tag_name(element).ok()? != "svg" {
+            return None;
+        }
+        let value = self.document.attribute(element, "viewbox").ok()??;
+        let numbers: Vec<f32> = value
+            .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+            .filter(|part| !part.is_empty())
+            .map_while(|part| part.parse().ok())
+            .collect();
+        match numbers[..] {
+            [_, _, width, height] if width > 0.0 && height > 0.0 && (width / height).is_finite() => {
+                Some((width, height))
+            }
+            _ => None,
+        }
     }
 
     fn number_attribute(&self, element: NodeId, name: &str) -> Option<f32> {

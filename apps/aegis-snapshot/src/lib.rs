@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
-use aegis_compositor::{ImageBitmap, MAX_RASTER_DIMENSION, RasterImage};
+use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, RequestMethod, ResourceType, Site, Url};
 use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
@@ -22,7 +22,7 @@ use aegis_html::{HtmlError, parse_document};
 use aegis_layout::Viewport;
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
-use aegis_renderer::{RenderError, Renderer, decode_image};
+use aegis_renderer::{LoadedImage, RenderError, Renderer, load_image};
 use aegis_storage::{StorageConfig, StorageError, StorageService};
 use aegis_webapi::{ScriptLoader, WebContext, WebError};
 
@@ -420,9 +420,9 @@ fn load_images(
     page_url: &Url,
     loader: &mut PageLoader,
     warnings: &mut Vec<String>,
-) -> Result<Vec<(NodeId, Arc<ImageBitmap>)>, DomError> {
+) -> Result<Vec<(NodeId, LoadedImage)>, DomError> {
     let mut pixels_left = MAX_IMAGE_PIXELS;
-    let mut loaded: HashMap<String, Option<Arc<ImageBitmap>>> = HashMap::new();
+    let mut loaded: HashMap<String, Option<LoadedImage>> = HashMap::new();
     let mut images = Vec::new();
     for node in document.descendants(document.root())? {
         let Some(src) = image_source(document, node) else {
@@ -434,12 +434,14 @@ fn load_images(
                 .map_err(|error| error.to_string())
                 .and_then(|url| loader.image(url))
                 .and_then(|bytes| {
-                    decode_image(&bytes, pixels_left).map_err(|error| error.to_string())
+                    load_image(&bytes, pixels_left).map_err(|error| error.to_string())
                 });
             let image = match image {
                 Ok(image) => {
-                    pixels_left -= u64::from(image.width()) * u64::from(image.height());
-                    Some(Arc::new(image))
+                    if let LoadedImage::Bitmap(bitmap) = &image {
+                        pixels_left -= u64::from(bitmap.width()) * u64::from(bitmap.height());
+                    }
+                    Some(image)
                 }
                 Err(error) => {
                     let quoted: String = src.chars().take(MAX_QUOTED_URL_CHARS).collect();
@@ -450,7 +452,7 @@ fn load_images(
             loaded.insert(src.to_owned(), image);
         }
         if let Some(Some(image)) = loaded.get(src) {
-            images.push((node, Arc::clone(image)));
+            images.push((node, image.clone()));
         }
     }
     Ok(images)

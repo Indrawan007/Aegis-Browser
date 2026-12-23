@@ -156,6 +156,74 @@ fn is_heading(name: &str) -> bool {
     matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
+/// HTML elements that end SVG or MathML content when they start inside it.
+const FOREIGN_BREAKOUT_ELEMENTS: &[&str] = &[
+    "b",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "listing",
+    "menu",
+    "meta",
+    "nobr",
+    "ol",
+    "p",
+    "pre",
+    "ruby",
+    "s",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tt",
+    "u",
+    "ul",
+    "var",
+];
+
+fn is_foreign_root(name: &str) -> bool {
+    matches!(name, "svg" | "math")
+}
+
+/// Elements of SVG and MathML that hold HTML or plain text.
+fn is_integration_point(name: &str) -> bool {
+    matches!(
+        name,
+        "foreignobject"
+            | "desc"
+            | "title"
+            | "annotation-xml"
+            | "mi"
+            | "mo"
+            | "mn"
+            | "ms"
+            | "mtext"
+    )
+}
+
 fn is_scope_boundary(scope: Scope, name: &str) -> bool {
     match scope {
         Scope::Default => matches!(
@@ -231,6 +299,8 @@ pub(crate) struct TreeBuilder {
     saw_doctype: bool,
     ignore_next_lf: bool,
     finished: bool,
+    /// Whether the document has any SVG or MathML.
+    has_foreign: bool,
 }
 
 impl TreeBuilder {
@@ -245,6 +315,7 @@ impl TreeBuilder {
             saw_doctype: false,
             ignore_next_lf: false,
             finished: false,
+            has_foreign: false,
         }
     }
 
@@ -303,6 +374,13 @@ impl TreeBuilder {
                         token = Token::Characters(rest);
                     }
                     _ => {}
+                }
+            }
+            if self.mode != InsertionMode::Text && self.in_foreign_content() {
+                match self.process_foreign(&token)? {
+                    Some(Flow::Done) => return Ok(()),
+                    Some(Flow::Reprocess) => continue,
+                    None => {}
                 }
             }
             let flow = match self.mode {
@@ -496,6 +574,87 @@ impl TreeBuilder {
             self.open.push(id);
         }
         Ok(id)
+    }
+
+    /// Whether the current element is part of SVG or MathML.
+    fn in_foreign_content(&self) -> bool {
+        self.has_foreign
+            && self
+                .open
+                .iter()
+                .rev()
+                .filter_map(|&id| self.doc.tag_name(id).ok())
+                .find(|name| is_foreign_root(name) || is_integration_point(name))
+                .is_some_and(is_foreign_root)
+    }
+
+    /// Handle a token inside SVG or MathML, where any element can close itself
+    /// and none has special content. Returns `None` for tokens that the
+    /// insertion mode has to handle.
+    fn process_foreign(&mut self, token: &Token) -> Result<Option<Flow>, HtmlError> {
+        match token {
+            Token::Characters(text) => self.insert_text(text)?,
+            Token::Comment(text) => self.insert_comment(self.current_or_root(), text)?,
+            Token::Doctype { .. } => {}
+            Token::StartTag {
+                name,
+                attributes,
+                self_closing,
+            } => {
+                let breaks_out = FOREIGN_BREAKOUT_ELEMENTS.contains(&name.as_str())
+                    || (name == "font"
+                        && attributes
+                            .iter()
+                            .any(|attr| matches!(attr.name.as_str(), "color" | "face" | "size")));
+                if breaks_out {
+                    return Ok(Some(self.leave_foreign_content()));
+                }
+                self.insert_foreign_element(name, attributes, *self_closing)?;
+            }
+            Token::EndTag { name } if matches!(name.as_str(), "br" | "p") => {
+                return Ok(Some(self.leave_foreign_content()));
+            }
+            Token::EndTag { name } => {
+                for index in (0..self.open.len()).rev() {
+                    let Ok(open) = self.doc.tag_name(self.open[index]) else {
+                        break;
+                    };
+                    if open == name {
+                        self.open.truncate(index);
+                        return Ok(Some(Flow::Done));
+                    }
+                    if is_foreign_root(open) {
+                        break;
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        Ok(Some(Flow::Done))
+    }
+
+    fn leave_foreign_content(&mut self) -> Flow {
+        while self.in_foreign_content() {
+            self.open.pop();
+        }
+        Flow::Reprocess
+    }
+
+    fn insert_foreign_element(
+        &mut self,
+        name: &str,
+        attrs: &[TokenAttribute],
+        self_closing: bool,
+    ) -> Result<(), HtmlError> {
+        self.has_foreign = true;
+        let parent = self.current_or_root();
+        self.ensure_depth(self.open.len() as u32 + 1)?;
+        let id = self.create_element_node(name, attrs)?;
+        self.doc.append_child(parent, id)?;
+        if !self_closing {
+            self.open.push(id);
+        }
+        Ok(())
     }
 
     fn insert_root_html(&mut self, attrs: &[TokenAttribute]) -> Result<NodeId, HtmlError> {
@@ -974,6 +1133,16 @@ impl TreeBuilder {
             }
             "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th"
             | "thead" | "tr" => {}
+            "svg" | "math" => {
+                let self_closing = matches!(
+                    token,
+                    Token::StartTag {
+                        self_closing: true,
+                        ..
+                    }
+                );
+                self.insert_foreign_element(name, attrs, self_closing)?;
+            }
             _ => {
                 self.insert_element(name, attrs)?;
             }

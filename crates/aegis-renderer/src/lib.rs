@@ -6,7 +6,7 @@
 //! generation and compositing (`aegis-compositor`), and software
 //! rasterization. It performs no network or filesystem access: the caller
 //! fetches images and external stylesheets, and hands images over through
-//! [`decode_image`] and [`Renderer::set_image`].
+//! [`load_image`] and [`Renderer::set_image`].
 //!
 //! DOM mutations mark dirty bits on the document. [`Renderer::render`]
 //! consumes those bits and only restyles, relayouts, or repaints the stages
@@ -16,13 +16,16 @@
 mod decode;
 mod error;
 pub mod paint;
+mod svg;
 mod text;
 
-pub use decode::{ImageError, decode_image};
+pub use decode::{ImageError, LoadedImage, decode_image, load_image};
 pub use error::RenderError;
 pub use paint::{build_display_list, build_frame};
+pub use svg::SvgImage;
 pub use text::FontShaper;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use aegis_compositor::{
@@ -32,8 +35,11 @@ use aegis_core::{Point, Size};
 use aegis_css::MediaContext;
 use aegis_dom::{DirtyFlags, Document, NodeId, NodeKind};
 use aegis_html::parse_document;
-use aegis_layout::{ImageSizes, LayoutEngine, LayoutTree, Viewport};
+use aegis_layout::{BoxKind, ImageSizes, LayoutEngine, LayoutTree, Viewport};
 use aegis_style::{StyleEngine, StyledDocument};
+
+/// Pixels of all rasterized drawings of a page together.
+const MAX_SVG_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Which pipeline stages ran during a call to [`Renderer::render`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,6 +70,10 @@ pub struct Renderer {
     frame: Option<CompositorFrame>,
     images: ImageStore,
     image_sizes: ImageSizes,
+    /// SVG files shown in `<img>` elements.
+    drawings: HashMap<NodeId, Arc<SvgImage>>,
+    /// What the drawings in `images` were rasterized from.
+    rasterized: HashMap<NodeId, Drawing>,
     pending_dirty: DirtyFlags,
 }
 
@@ -80,6 +90,8 @@ impl Renderer {
             frame: None,
             images: ImageStore::new(),
             image_sizes: ImageSizes::new(),
+            drawings: HashMap::new(),
+            rasterized: HashMap::new(),
             pending_dirty: DirtyFlags::CLEAN,
         }
     }
@@ -152,6 +164,8 @@ impl Renderer {
         self.frame = None;
         self.images.clear();
         self.image_sizes.clear();
+        self.drawings.clear();
+        self.rasterized.clear();
         self.pending_dirty = DirtyFlags::ALL;
     }
 
@@ -168,15 +182,26 @@ impl Renderer {
 
     /// Show `image` in an `<img>` element of the loaded document. Images are
     /// dropped when another document is loaded.
-    pub fn set_image(&mut self, node: NodeId, image: Arc<ImageBitmap>) {
-        self.image_sizes.insert(
-            node,
-            Size {
-                width: image.width() as f32,
-                height: image.height() as f32,
-            },
-        );
-        self.images.insert(paint::image_id(node), image);
+    pub fn set_image(&mut self, node: NodeId, image: impl Into<LoadedImage>) {
+        self.images.remove(&paint::image_id(node));
+        self.drawings.remove(&node);
+        self.rasterized.remove(&node);
+        let size = match image.into() {
+            LoadedImage::Bitmap(image) => {
+                let size = Size {
+                    width: image.width() as f32,
+                    height: image.height() as f32,
+                };
+                self.images.insert(paint::image_id(node), image);
+                size
+            }
+            LoadedImage::Svg(image) => {
+                let size = image.size();
+                self.drawings.insert(node, image);
+                size
+            }
+        };
+        self.image_sizes.insert(node, size);
         self.pending_dirty = self.pending_dirty.union(DirtyFlags::LAYOUT);
     }
 
@@ -259,10 +284,81 @@ impl Renderer {
                 paint::build_frame(document, styles, layout, self.background)?
             };
             self.frame = Some(frame);
+            self.rasterize_drawings();
             update.repainted = true;
         }
 
         Ok(update)
+    }
+
+    /// Turn SVG images and `<svg>` elements into bitmaps of the size they are
+    /// shown at. Unchanged ones are kept.
+    fn rasterize_drawings(&mut self) {
+        let (Some(document), Some(styles), Some(layout)) =
+            (&self.document, &self.styles, &self.layout)
+        else {
+            return;
+        };
+        let mut previous = std::mem::take(&mut self.rasterized);
+        let mut shared: HashMap<(*const SvgImage, u32, u32), Arc<ImageBitmap>> = HashMap::new();
+        let mut pixels_left = MAX_SVG_PIXELS;
+        for layout_box in layout.boxes() {
+            let Some(node) = layout_box
+                .node
+                .filter(|_| layout_box.kind == BoxKind::Replaced)
+            else {
+                continue;
+            };
+            let rect = layout_box.content_rect;
+            // Like the compositor, which snaps the edges to whole pixels.
+            let width = (rect.right().round() - rect.x.round()) as u32;
+            let height = (rect.bottom().round() - rect.y.round()) as u32;
+            let pixels = u64::from(width) * u64::from(height);
+            if pixels == 0 || pixels > pixels_left {
+                continue;
+            }
+            let source = match self.drawings.get(&node) {
+                Some(image) => DrawingSource::File(Arc::clone(image)),
+                None if document.tag_name(node) == Ok("svg") => {
+                    match svg::element_source(document, styles, node, width, height) {
+                        Some(source) => DrawingSource::Element(source),
+                        None => continue,
+                    }
+                }
+                None => continue,
+            };
+            pixels_left -= pixels;
+            let drawing = Drawing {
+                source,
+                width,
+                height,
+            };
+            let id = paint::image_id(node);
+            if previous.remove(&node).as_ref() != Some(&drawing) {
+                let bitmap = match &drawing.source {
+                    DrawingSource::File(image) => {
+                        let key = (Arc::as_ptr(image), width, height);
+                        shared.get(&key).cloned().or_else(|| {
+                            let bitmap = Arc::new(image.rasterize(width, height)?);
+                            shared.insert(key, Arc::clone(&bitmap));
+                            Some(bitmap)
+                        })
+                    }
+                    DrawingSource::Element(source) => SvgImage::parse(source.as_bytes())
+                        .ok()
+                        .and_then(|image| image.rasterize(width, height))
+                        .map(Arc::new),
+                };
+                match bitmap {
+                    Some(bitmap) => self.images.insert(id, bitmap),
+                    None => self.images.remove(&id),
+                };
+            }
+            self.rasterized.insert(node, drawing);
+        }
+        for node in previous.into_keys() {
+            self.images.remove(&paint::image_id(node));
+        }
     }
 
     /// Rasterize the current compositor frame with the deterministic software
@@ -345,6 +441,29 @@ impl Renderer {
             engine.add_author_css(&css);
         }
         Ok(engine.compute_styles(document)?)
+    }
+}
+
+/// Everything that determines the pixels of a drawing.
+#[derive(PartialEq)]
+struct Drawing {
+    source: DrawingSource,
+    width: u32,
+    height: u32,
+}
+
+enum DrawingSource {
+    File(Arc<SvgImage>),
+    Element(String),
+}
+
+impl PartialEq for DrawingSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => Arc::ptr_eq(a, b),
+            (Self::Element(a), Self::Element(b)) => a == b,
+            _ => false,
+        }
     }
 }
 

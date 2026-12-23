@@ -77,6 +77,13 @@ fn insert(
     Ok(())
 }
 
+fn is_inside_svg(document: &Document, element: NodeId) -> bool {
+    std::iter::successors(Some(element), |&node| document.node(node).ok()?.parent())
+        .filter_map(|node| document.tag_name(node).ok())
+        .find(|name| matches!(*name, "svg" | "foreignobject"))
+        .is_some_and(|name| name == "svg")
+}
+
 /// Parse HTML as the content of `context`. Returns nodes without a parent.
 fn parse_fragment(
     state: &mut WebState,
@@ -96,6 +103,7 @@ fn parse_fragment(
         "thead" | "tbody" | "tfoot" => &["table", "tbody"],
         "tr" => &["table", "tbody", "tr"],
         "select" => &["select"],
+        _ if is_inside_svg(&state.document, context) => &["svg"],
         _ => &[],
     };
     let mut source = String::from("<!doctype html><body>");

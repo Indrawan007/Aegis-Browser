@@ -275,12 +275,14 @@ impl Painter<'_> {
             list.border(border);
         }
 
-        if layout_box.kind == BoxKind::Replaced && is_image(self.document, node) {
-            list.image(
-                layout_box.content_rect,
-                image_id(node),
-                Rgba::new(224, 224, 224, 255),
-            );
+        if layout_box.kind == BoxKind::Replaced {
+            // Nothing shows in place of an invalid drawing.
+            let placeholder = if self.document.tag_name(node) == Ok("img") {
+                Rgba::new(224, 224, 224, 255)
+            } else {
+                Rgba::TRANSPARENT
+            };
+            list.image(layout_box.content_rect, image_id(node), placeholder);
         }
     }
 
@@ -439,7 +441,7 @@ enum TextDecoration {
     LineThrough,
 }
 
-/// Identifies an `<img>` element in display lists.
+/// Identifies an `<img>` or `<svg>` element in display lists.
 pub(crate) fn image_id(node: NodeId) -> u64 {
     (u64::from(node.index()) << 32) | u64::from(node.generation())
 }
@@ -468,8 +470,4 @@ fn to_border_style(style: StyleBorderStyle) -> PaintBorderStyle {
         StyleBorderStyle::Inset => PaintBorderStyle::Inset,
         StyleBorderStyle::Outset => PaintBorderStyle::Outset,
     }
-}
-
-fn is_image(document: &Document, node: NodeId) -> bool {
-    document.tag_name(node).is_ok_and(|name| name == "img")
 }

@@ -539,7 +539,11 @@ fn presentational_hints(
         _ => &[],
     };
     for &name in sizes {
-        if let Some(value) = attribute(name)?.and_then(parse_dimension_attribute) {
+        let value = attribute(name)?.and_then(|value| match tag {
+            "svg" => Some(parse_svg_length(value)),
+            _ => parse_dimension_attribute(value),
+        });
+        if let Some(value) = value {
             hint(name, &value);
         }
     }
@@ -629,6 +633,16 @@ fn presentational_hints(
         }
     }
     Ok(hints)
+}
+
+/// A size in SVG is a CSS length that can lack its unit.
+fn parse_svg_length(value: &str) -> String {
+    let value = value.trim();
+    if value.parse::<f32>().is_ok() {
+        format!("{value}px")
+    } else {
+        value.to_owned()
+    }
 }
 
 /// The `border` attribute of a table. Without a valid number it means 1.

@@ -42,7 +42,7 @@ jobs:
       - name: shot1
         if: always()
         run: |
-          (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 440 http://127.0.0.1:8099/ shot1.png) > o.txt 2>&1 || true
+          (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 620 http://127.0.0.1:8099/ shot1.png) > o.txt 2>&1 || true
           ls -l shot1.png >> o.txt || true; python3 .github/emit.py shot1log o.txt; python3 .github/q.py; base64 -w0 shot1.png > shot1.b || true
       - name: shot1png
         if: always()
@@ -90,6 +90,10 @@ jobs:
       - name: shot3dpng
         if: always()
         run: python3 .github/emit.py shot3dpng shot3.b 3
+      - name: site
+        if: always()
+        run: |
+          curl -s https://example.com > a.txt; curl -s https://example.com/s.js >> a.txt; python3 .github/emit.py site a.txt
       - name: deny
         if: always()
         run: |
