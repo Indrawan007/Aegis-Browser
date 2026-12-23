@@ -8,8 +8,8 @@ use aegis_core::{
     RequestId, Site, StoragePartitionKey, UnixMillis, Url,
 };
 use aegis_network::{
-    DohConfig, HttpVersion, InterceptAction, InterceptResponse, InterceptedRequest, NetworkClient,
-    NetworkConfig, NetworkError, NetworkRequest, RequestInterceptor, TlsTrust,
+    CookieStore, DohConfig, HttpVersion, InterceptAction, InterceptResponse, InterceptedRequest,
+    NetworkClient, NetworkConfig, NetworkError, NetworkRequest, RequestInterceptor, TlsTrust,
 };
 use bytes::Bytes;
 use http_body_util::Full;
@@ -456,6 +456,94 @@ impl RequestInterceptor for LocalResponseInterceptor {
             body: b"local".to_vec(),
         })
     }
+}
+
+#[derive(Default)]
+struct TestCookieStore {
+    cookie: std::sync::Mutex<Option<String>>,
+    stored: std::sync::Mutex<Vec<String>>,
+}
+
+impl CookieStore for TestCookieStore {
+    fn cookie_header(
+        &self,
+        _partition: &aegis_core::StoragePartitionKey,
+        _url: &Url,
+        _is_top_level_navigation: bool,
+        _is_safe_method: bool,
+        _include_http_only: bool,
+        _now: UnixMillis,
+    ) -> Option<String> {
+        self.cookie.lock().unwrap().clone()
+    }
+
+    fn store_response_cookies(
+        &self,
+        _partition: &aegis_core::StoragePartitionKey,
+        _url: &Url,
+        set_cookie_headers: &[String],
+        _now: UnixMillis,
+    ) {
+        self.stored
+            .lock()
+            .unwrap()
+            .extend(set_cookie_headers.iter().cloned());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cookie_store_is_used_for_attach_and_set_cookie_capture() {
+    let seen_cookie = Arc::new(std::sync::Mutex::new(None::<String>));
+    let seen_cookie_clone = seen_cookie.clone();
+    let (addr, shutdown) = spawn_https_server(false, move |req| {
+        let seen_cookie_clone = seen_cookie_clone.clone();
+        async move {
+            *seen_cookie_clone.lock().unwrap() = req
+                .headers()
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let mut response = Response::new(Full::new(Bytes::from_static(b"ok")));
+            response.headers_mut().insert(
+                "set-cookie",
+                "sid=abc; Path=/; Secure; HttpOnly".parse().unwrap(),
+            );
+            response
+        }
+    })
+    .await;
+    let store = Arc::new(TestCookieStore::default());
+    *store.cookie.lock().unwrap() = Some("sid=old".to_owned());
+    let client = NetworkClient::with_hooks(
+        NetworkConfig {
+            tls_trust: TlsTrust::Custom(vec![CA_DER.to_vec()]),
+            ..NetworkConfig::default()
+        },
+        None,
+        Some(store.clone()),
+    )
+    .expect("client");
+    let url = Url::parse(&format!("https://localhost:{}/", addr.port())).expect("url");
+    let response = client
+        .execute(NetworkRequest::get(
+            url,
+            auth_for(
+                99,
+                "https://localhost",
+                "https://localhost",
+                ReferrerPolicy::NoReferrer,
+                CredentialMode::SameOrigin,
+            ),
+        ))
+        .await
+        .expect("response");
+    assert_eq!(response.status, 200);
+    assert_eq!(seen_cookie.lock().unwrap().as_deref(), Some("sid=old"));
+    assert_eq!(
+        store.stored.lock().unwrap().as_slice(),
+        ["sid=abc; Path=/; Secure; HttpOnly"]
+    );
+    let _ = shutdown.send(());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

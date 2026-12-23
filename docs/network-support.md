@@ -56,8 +56,10 @@ authorization before sending bytes.
 
 ## Limitations / TODO
 
-- No cookie jar in `aegis-network`; cookie attachment is a browser/storage
-  responsibility and should flow through policy-controlled headers.
+- No cookie jar in `aegis-network`; cookie attachment/storage is browser-owned.
+  A `CookieStore` hook exists so a browser adapter (e.g. backed by
+  `aegis-storage`) can provide `Cookie` headers and receive `Set-Cookie`
+  responses without giving the network crate direct DB/profile access.
 - No HTTP/3/QUIC.
 - No automatic redirect following, no HSTS persistence, no proxy support.
 - DoH implementation is intentionally minimal (A/AAAA, no DNSSEC validation,

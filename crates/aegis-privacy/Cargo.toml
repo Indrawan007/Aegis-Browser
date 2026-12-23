@@ -1,0 +1,15 @@
+[package]
+name = "aegis-privacy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Privacy policy decision engine for Aegis (tracker blocking, referrer/cookie/mixed-content rules)"
+
+[dependencies]
+aegis-core.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

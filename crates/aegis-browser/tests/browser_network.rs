@@ -1,0 +1,485 @@
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
+use aegis_core::{Origin, RequestMethod, ResourceType, Site, UnixMillis};
+use aegis_network::{NetworkConfig, TlsTrust};
+use aegis_privacy::PrivacyConfig;
+use aegis_storage::{StorageConfig, StorageService};
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::service::service_fn;
+use hyper::{Response, StatusCode};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use url::Url;
+
+const CERT_DER: &[u8] = include_bytes!("../../aegis-network/tests/fixtures/cert.der");
+const KEY_DER: &[u8] = include_bytes!("../../aegis-network/tests/fixtures/key.der");
+const CA_DER: &[u8] = include_bytes!("../../aegis-network/tests/fixtures/ca.der");
+
+fn tls_server_config() -> Arc<rustls::ServerConfig> {
+    let certs = vec![
+        CertificateDer::from(CERT_DER.to_vec()),
+        CertificateDer::from(CA_DER.to_vec()),
+    ];
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY_DER.to_vec()));
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("protocols")
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("cert");
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(config)
+}
+
+async fn spawn_https_server<F, Fut>(handler: F) -> (SocketAddr, oneshot::Sender<()>)
+where
+    F: Fn(hyper::Request<hyper::body::Incoming>) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Response<Full<Bytes>>> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls_server_config());
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let handler = Arc::new(handler);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break; };
+                    let acceptor = acceptor.clone();
+                    let handler = handler.clone();
+                    tokio::spawn(async move {
+                        let Ok(stream) = acceptor.accept(stream).await else { return; };
+                        let io = TokioIo::new(stream);
+                        let service = service_fn(move |req| {
+                            let handler = handler.clone();
+                            async move { Ok::<_, Infallible>(handler(req).await) }
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(io, service)
+                            .await;
+                    });
+                }
+            }
+        }
+    });
+    (addr, shutdown_tx)
+}
+async fn spawn_http_server<F, Fut>(handler: F) -> (SocketAddr, oneshot::Sender<()>)
+where
+    F: Fn(hyper::Request<hyper::body::Incoming>) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Response<Full<Bytes>>> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let handler = Arc::new(handler);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break; };
+                    let handler = handler.clone();
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let service = service_fn(move |req| {
+                            let handler = handler.clone();
+                            async move { Ok::<_, Infallible>(handler(req).await) }
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new().serve_connection(io, service).await;
+                    });
+                }
+            }
+        }
+    });
+    (addr, shutdown_tx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_network_applies_privacy_and_cookie_store() {
+    let seen_cookie = Arc::new(Mutex::new(None::<String>));
+    let seen_cookie_clone = seen_cookie.clone();
+    let (addr, shutdown) = spawn_http_server(move |req| {
+        let seen_cookie_clone = seen_cookie_clone.clone();
+        async move {
+            *seen_cookie_clone.lock().unwrap() = req
+                .headers()
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let mut response = Response::new(Full::new(Bytes::from_static(b"hello")));
+            response.headers_mut().insert(
+                "set-cookie",
+                "sid=abc; Path=/; HttpOnly; SameSite=Lax".parse().unwrap(),
+            );
+            response
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+
+    let origin = Origin::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+    let top = Site::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+    let url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
+
+    // Seed a cookie that should be attached on same-site navigation.
+    {
+        let store = storage.lock().unwrap();
+        let partition = aegis_core::StoragePartitionKey::new(top.clone(), origin.clone());
+        store
+            .set_cookie(
+                &partition,
+                &url,
+                &aegis_storage::CookieInput::parse_set_cookie(
+                    "sid=seed; Path=/; SameSite=Lax",
+                    UnixMillis(1_000),
+                )
+                .unwrap(),
+                UnixMillis(1_000),
+            )
+            .unwrap();
+    }
+
+    let browser = BrowserNetwork::new(
+        PrivacyConfig::default(),
+        NetworkConfig::default(),
+        storage.clone(),
+    )
+    .expect("browser");
+
+    let req = BrowserRequest {
+        top_level_site: top.clone(),
+        initiator: origin.clone(),
+        url: url.clone(),
+        method: RequestMethod::Get,
+        resource_type: ResourceType::Document,
+        is_user_initiated: true,
+        is_top_level_navigation: true,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let resp = browser.fetch(req).await.expect("fetch");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body_text(), "hello");
+    assert_eq!(seen_cookie.lock().unwrap().as_deref(), Some("sid=seed"));
+
+    // Response set-cookie should now be stored.
+    let partition = aegis_core::StoragePartitionKey::new(top, origin);
+    let header = storage
+        .lock()
+        .unwrap()
+        .cookie_header_for_url(
+            &partition,
+            &url,
+            true,
+            UnixMillis::now(),
+            aegis_storage::CookieRequestContext::same_site(),
+        )
+        .unwrap();
+    assert!(header.unwrap_or_default().contains("sid=abc"));
+
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_network_blocks_tracker_domain() {
+    let (addr, shutdown) = spawn_http_server(|_req| async move {
+        Response::builder()
+            .status(StatusCode::OK)
+            .body(Full::new(Bytes::from_static(b"ok")))
+            .unwrap()
+    })
+    .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let mut privacy = PrivacyConfig::default().with_tracker_domains(["localhost"]);
+    privacy.block_mixed_content = false; // isolate tracker-block assertion (localhost request is http)
+    let browser = BrowserNetwork::new(privacy, NetworkConfig::default(), storage).expect("browser");
+    let url = Url::parse(&format!("http://localhost:{}/track.js", addr.port())).unwrap();
+    let req = BrowserRequest {
+        top_level_site: Site::parse("https://app.example").unwrap(),
+        initiator: Origin::parse("https://app.example").unwrap(),
+        url,
+        method: RequestMethod::Get,
+        resource_type: ResourceType::Script,
+        is_user_initiated: false,
+        is_top_level_navigation: false,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let err = browser.fetch(req).await.expect_err("blocked");
+    assert!(matches!(
+        err,
+        BrowserError::Blocked(aegis_core::BlockReason::Tracker)
+    ));
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn third_party_subresource_does_not_send_lax_cookie() {
+    let seen_cookie = Arc::new(Mutex::new(None::<String>));
+    let seen_cookie_clone = seen_cookie.clone();
+    let (addr, shutdown) = spawn_http_server(move |req| {
+        let seen_cookie_clone = seen_cookie_clone.clone();
+        async move {
+            *seen_cookie_clone.lock().unwrap() = req
+                .headers()
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            Response::new(Full::new(Bytes::from_static(b"ok")))
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    // Seed third-party Lax cookie in partition (top=app.example, origin=localhost tracker host)
+    {
+        let store = storage.lock().unwrap();
+        let top = Site::parse("https://app.example").unwrap();
+        let third_origin = Origin::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+        let partition = aegis_core::StoragePartitionKey::new(top, third_origin);
+        let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
+        store
+            .set_cookie(
+                &partition,
+                &url,
+                &aegis_storage::CookieInput::parse_set_cookie(
+                    "sid=third; Path=/; SameSite=Lax",
+                    UnixMillis(1_000),
+                )
+                .unwrap(),
+                UnixMillis(1_000),
+            )
+            .unwrap();
+    }
+
+    let browser = BrowserNetwork::new(
+        PrivacyConfig::default(),
+        NetworkConfig::default(),
+        storage.clone(),
+    )
+    .expect("browser");
+    let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
+    let req = BrowserRequest {
+        top_level_site: Site::parse("https://app.example").unwrap(),
+        initiator: Origin::parse("https://app.example").unwrap(),
+        url,
+        method: RequestMethod::Get,
+        resource_type: ResourceType::Image,
+        is_user_initiated: false,
+        is_top_level_navigation: false,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let resp = browser.fetch(req).await.expect("fetch");
+    assert_eq!(resp.status, 200);
+    // Lax cookie must not be attached to cross-site subresource.
+    assert_eq!(seen_cookie.lock().unwrap().as_deref(), None);
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_network_follows_safe_redirect_and_rechecks_policy() {
+    let (addr, shutdown) = spawn_http_server(|req| async move {
+        match req.uri().path() {
+            "/start" => Response::builder()
+                .status(StatusCode::FOUND)
+                .header("location", "/final")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+            "/final" => {
+                let mut response = Response::new(Full::new(Bytes::from_static(b"done")));
+                response
+                    .headers_mut()
+                    .insert("set-cookie", "nav=1; Path=/; SameSite=Lax".parse().unwrap());
+                response
+            }
+            _ => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(
+        PrivacyConfig::default(),
+        NetworkConfig::default(),
+        storage.clone(),
+    )
+    .expect("browser");
+    let top = Site::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+    let url = Url::parse(&format!("http://localhost:{}/start", addr.port())).unwrap();
+    let req = BrowserRequest::document_get(top.clone(), url.clone());
+    let resp = browser.fetch(req).await.expect("fetch");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body_text(), "done");
+
+    let partition = aegis_core::StoragePartitionKey::new(
+        top,
+        Origin::parse(&format!("http://localhost:{}", addr.port())).unwrap(),
+    );
+    let cookie = storage
+        .lock()
+        .unwrap()
+        .cookie_header_for_url(
+            &partition,
+            &Url::parse(&format!("http://localhost:{}/final", addr.port())).unwrap(),
+            true,
+            UnixMillis::now(),
+            aegis_storage::CookieRequestContext::same_site(),
+        )
+        .unwrap();
+    assert!(cookie.unwrap_or_default().contains("nav=1"));
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_network_returns_redirect_response_for_post() {
+    let (addr, shutdown) = spawn_http_server(|_req| async move {
+        Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", "/final")
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    })
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+        .expect("browser");
+    let top = Site::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+    let url = Url::parse(&format!("http://localhost:{}/start", addr.port())).unwrap();
+    let mut req = BrowserRequest::document_get(top, url);
+    req.method = RequestMethod::Post;
+    req.is_top_level_navigation = false;
+    req.resource_type = ResourceType::Fetch;
+    let resp = browser.fetch(req).await.expect("response");
+    assert_eq!(resp.status, 302);
+    assert!(resp.redirect.is_some());
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn third_party_samesite_none_cookie_not_attached_under_default_policy() {
+    // Default privacy policy omits credentials for third-party requests, so
+    // cookie attachment is also omitted (conservative M5 default).
+    let seen_cookie = Arc::new(Mutex::new(None::<String>));
+    let seen_cookie_clone = seen_cookie.clone();
+    let (addr, shutdown) = spawn_http_server(move |req| {
+        let seen_cookie_clone = seen_cookie_clone.clone();
+        async move {
+            *seen_cookie_clone.lock().unwrap() = req
+                .headers()
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            Response::new(Full::new(Bytes::from_static(b"ok")))
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    {
+        let store = storage.lock().unwrap();
+        let top = Site::parse("https://app.example").unwrap();
+        let third_origin = Origin::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+        let partition = aegis_core::StoragePartitionKey::new(top, third_origin);
+        let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
+        store
+            .set_cookie(
+                &partition,
+                &url,
+                &aegis_storage::CookieInput::parse_set_cookie(
+                    "sid=third; Path=/; Secure; SameSite=None",
+                    UnixMillis(1_000),
+                )
+                .unwrap(),
+                UnixMillis(1_000),
+            )
+            .unwrap();
+    }
+
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+        .expect("browser");
+    let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
+    let req = BrowserRequest {
+        top_level_site: Site::parse("https://app.example").unwrap(),
+        initiator: Origin::parse("https://app.example").unwrap(),
+        url,
+        method: RequestMethod::Get,
+        resource_type: ResourceType::Image,
+        is_user_initiated: false,
+        is_top_level_navigation: false,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let resp = browser.fetch(req).await.expect("fetch");
+    assert_eq!(resp.status, 200);
+    assert_eq!(seen_cookie.lock().unwrap().as_deref(), None);
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_network_blocks_https_to_http_downgrade_redirect() {
+    let (addr, shutdown) = spawn_https_server(|_req| async move {
+        Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", "http://example.com/insecure")
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    })
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(
+        PrivacyConfig::default(),
+        NetworkConfig {
+            tls_trust: TlsTrust::Custom(vec![CA_DER.to_vec()]),
+            ..NetworkConfig::default()
+        },
+        storage,
+    )
+    .expect("browser");
+
+    let top = Site::parse("https://localhost").unwrap();
+    let url = Url::parse(&format!("https://localhost:{}/start", addr.port())).unwrap();
+    let err = browser
+        .fetch(BrowserRequest::document_get(top, url))
+        .await
+        .expect_err("downgrade blocked");
+    assert!(matches!(err, BrowserError::HttpsDowngrade(_)));
+    let _ = shutdown.send(());
+}

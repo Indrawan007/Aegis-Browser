@@ -7,14 +7,17 @@ Dokumen utama:
 - `PRD.md` — kebutuhan produk.
 - `docs/architecture.md` — arsitektur target dan rencana bertahap.
 
-Status saat ini: **Phase 4 (M4, in progress) — JavaScript runtime/DOM bindings
-dan network client** di atas fondasi M0-M3. `aegis-js`, `aegis-webapi`, dan
-`aegis-network` sudah berupa library dengan test. Belum ada binary browser,
-proses sandboxed end-to-end, GPU/wgpu backend, atau storage persisten.
+Status saat ini: **Phase 4 library selesai; Phase 5 (M5) storage foundation
+dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
+dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
+(cookie/localStorage/permission/privacy event) sebagai library; belum ada
+service proses/browser broker end-to-end, binary browser, sandboxed process,
+GPU/wgpu backend, atau policy engine penuh.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
 `docs/css-support.md`; layout/paint/renderer di
 `docs/layout-paint-support.md`; JS/Web API subset di
-`docs/js-webapi-support.md`; network subset di `docs/network-support.md`.
+`docs/js-webapi-support.md`; network subset di `docs/network-support.md`;
+storage subset di `docs/storage-support.md`.
 
 Crate workspace:
 
@@ -35,6 +38,9 @@ Crate workspace:
 - `crates/aegis-js` — runtime ECMAScript (Boa) dengan binding host eksplisit dan limit eksekusi.
 - `crates/aegis-webapi` — binding DOM/event/timer/console dan loader script klasik.
 - `crates/aegis-network` — client HTTP/HTTPS ber-policy dengan validasi TLS, redirect aman, cache terpartisi, dan opsi DoH.
+- `crates/aegis-storage` — storage SQLite terpartisi (cookie/localStorage/permission/privacy event) dengan isolasi partition dan pemulihan DB korup.
+- `crates/aegis-privacy` — policy decision point untuk tracker/mixed-content/referrer/credential/partition.
+- `crates/aegis-browser` — glue library awal (privacy + network + storage cookie adapter), belum proses browser penuh.
 
 ## Verifikasi
 

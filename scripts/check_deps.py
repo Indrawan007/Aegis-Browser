@@ -15,9 +15,11 @@ import sys
 from collections import defaultdict
 
 ALLOWED_AEGIS_DEPENDENCIES = {
+    "aegis-browser": {"aegis-core", "aegis-network", "aegis-privacy", "aegis-storage"},
     "aegis-core": set(),
     "aegis-ipc": {"aegis-core"},
     "aegis-security": {"aegis-core"},
+    "aegis-storage": {"aegis-core"},
     "aegis-dom": {"aegis-core"},
     "aegis-html": {"aegis-core", "aegis-dom"},
     "aegis-css": set(),
@@ -36,6 +38,7 @@ ALLOWED_AEGIS_DEPENDENCIES = {
     "aegis-js": set(),
     "aegis-webapi": {"aegis-core", "aegis-dom", "aegis-ipc", "aegis-js"},
     "aegis-network": {"aegis-core", "aegis-ipc"},
+    "aegis-privacy": {"aegis-core"},
 }
 
 # Test-only dependencies (cargo metadata kind == "dev"). They still must be

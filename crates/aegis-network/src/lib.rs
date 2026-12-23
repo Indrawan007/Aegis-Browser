@@ -61,12 +61,29 @@ impl HttpVersion {
     }
 }
 
+/// Cookie attachment context for a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CookieRequestMode {
+    pub is_top_level_navigation: bool,
+    pub is_safe_method: bool,
+    pub include_http_only: bool,
+}
+
+impl Default for CookieRequestMode {
+    fn default() -> Self {
+        Self {
+            is_top_level_navigation: false,
+            is_safe_method: true,
+            include_http_only: true,
+        }
+    }
+}
+
 /// A request handed to [`NetworkClient::execute`].
 ///
 /// The authorization binds the request id, cache partition, and header policy.
-/// `headers` should contain the request's semantic headers (including any
-/// cookie/referrer/authorization headers supplied by the browser); the client
-/// strips or rewrites them according to policy before sending.
+/// `headers` should contain the request's semantic headers; the client strips or
+/// rewrites them according to policy before sending.
 #[derive(Clone, Debug)]
 pub struct NetworkRequest {
     pub url: Url,
@@ -74,6 +91,7 @@ pub struct NetworkRequest {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub authorization: RequestAuthorization,
+    pub cookie_mode: CookieRequestMode,
 }
 
 impl NetworkRequest {
@@ -86,6 +104,7 @@ impl NetworkRequest {
             headers: Vec::new(),
             body: Vec::new(),
             authorization,
+            cookie_mode: CookieRequestMode::default(),
         }
     }
 }
@@ -169,6 +188,30 @@ pub trait RequestInterceptor: Send + Sync {
     fn intercept(&self, request: &mut InterceptedRequest) -> InterceptAction;
 }
 
+/// Browser-owned cookie store hook.
+///
+/// The network process must not own persistent cookie storage directly; the
+/// browser can provide this adapter backed by `aegis-storage`.
+pub trait CookieStore: Send + Sync {
+    fn cookie_header(
+        &self,
+        partition: &aegis_core::StoragePartitionKey,
+        url: &Url,
+        is_top_level_navigation: bool,
+        is_safe_method: bool,
+        include_http_only: bool,
+        now: UnixMillis,
+    ) -> Option<String>;
+
+    fn store_response_cookies(
+        &self,
+        partition: &aegis_core::StoragePartitionKey,
+        url: &Url,
+        set_cookie_headers: &[String],
+        now: UnixMillis,
+    );
+}
+
 type NetworkHttpClient = Client<HttpsConnector<HttpConnector<NetworkResolver>>, Full<Bytes>>;
 
 /// Policy-enforcing HTTP/HTTPS client.
@@ -177,18 +220,28 @@ pub struct NetworkClient {
     http: NetworkHttpClient,
     cache: Mutex<ResponseCache>,
     interceptor: Option<Arc<dyn RequestInterceptor>>,
+    cookie_store: Option<Arc<dyn CookieStore>>,
 }
 
 impl NetworkClient {
     /// Build a client from configuration. Performs no network activity.
     pub fn new(config: NetworkConfig) -> Result<Self, NetworkError> {
-        Self::with_interceptor(config, None)
+        Self::with_hooks(config, None, None)
     }
 
     /// Build a client with an optional request interceptor.
     pub fn with_interceptor(
         config: NetworkConfig,
         interceptor: Option<Arc<dyn RequestInterceptor>>,
+    ) -> Result<Self, NetworkError> {
+        Self::with_hooks(config, interceptor, None)
+    }
+
+    /// Build a client with interceptor and cookie store hooks.
+    pub fn with_hooks(
+        config: NetworkConfig,
+        interceptor: Option<Arc<dyn RequestInterceptor>>,
+        cookie_store: Option<Arc<dyn CookieStore>>,
     ) -> Result<Self, NetworkError> {
         config.validate()?;
         let tls = build_tls_config(&config.tls_trust)?;
@@ -214,6 +267,7 @@ impl NetworkClient {
             http,
             cache: Mutex::new(cache),
             interceptor,
+            cookie_store,
         })
     }
 
@@ -250,6 +304,31 @@ impl NetworkClient {
             &url,
             self.config.user_agent.as_deref(),
         )?;
+        if let Some(cookie_store) = &self.cookie_store {
+            let cookie_removed = request
+                .authorization
+                .header_policy
+                .remove_headers
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case("cookie"));
+            let should_attach = !cookie_removed
+                && !matches!(request.authorization.credentials, CredentialMode::Omit);
+            if should_attach {
+                if let Some(cookie) = cookie_store.cookie_header(
+                    &request.authorization.partition,
+                    &url,
+                    request.cookie_mode.is_top_level_navigation,
+                    request.cookie_mode.is_safe_method,
+                    request.cookie_mode.include_http_only,
+                    UnixMillis::now(),
+                ) {
+                    if !cookie.is_empty() {
+                        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
+                        headers.push(("cookie".to_owned(), cookie));
+                    }
+                }
+            }
+        }
 
         if let Some(interceptor) = &self.interceptor {
             let mut intercepted = InterceptedRequest {
@@ -378,6 +457,31 @@ impl NetworkClient {
             intercepted: false,
             redirect,
         };
+
+        if let Some(cookie_store) = &self.cookie_store {
+            let cookie_removed =
+                authorization.header_policy.remove_headers.iter().any(|h| {
+                    h.eq_ignore_ascii_case("cookie") || h.eq_ignore_ascii_case("set-cookie")
+                });
+            let should_store =
+                !cookie_removed && !matches!(authorization.credentials, CredentialMode::Omit);
+            if should_store {
+                let set_cookie_headers: Vec<String> = response
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                    .map(|(_, value)| value.clone())
+                    .collect();
+                if !set_cookie_headers.is_empty() {
+                    cookie_store.store_response_cookies(
+                        &authorization.partition,
+                        &response.url,
+                        &set_cookie_headers,
+                        UnixMillis::now(),
+                    );
+                }
+            }
+        }
 
         if method_is_get
             && self.config.cache_enabled
@@ -714,6 +818,9 @@ fn target_origin(target: &Url) -> Option<String> {
 fn url_origin_from_partition_origin(origin: &aegis_core::Origin) -> Option<String> {
     // `Origin` does not expose its URL directly; compare via its Display form.
     let text = origin.to_string();
+    if text == "null" {
+        return None;
+    }
     let url = Url::parse(&text).ok()?;
     target_origin(&url)
 }

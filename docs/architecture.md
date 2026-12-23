@@ -70,12 +70,13 @@ Batas MVP yang direkomendasikan (lebih sempit dari seluruh FR):
 
 ## 2. Current State
 
-Fakta yang terverifikasi (update Phase 3/M3):
+Fakta yang terverifikasi (update Phase 4/M4 + Phase 5/M5 storage foundation):
 
 - Workspace Rust edition 2024 berisi crate library `aegis-core`, `aegis-ipc`,
   `aegis-security`, `aegis-dom`, `aegis-html`, `aegis-css`, `aegis-style`,
-  `aegis-layout`, `aegis-compositor`, dan `aegis-renderer`; belum ada binary
-  browser, GPU/wgpu backend, JavaScript, networking, atau storage.
+  `aegis-layout`, `aegis-compositor`, `aegis-renderer`, `aegis-js`,
+  `aegis-webapi`, `aegis-network`, dan `aegis-storage`; belum ada binary
+  browser, proses sandboxed end-to-end, GPU/wgpu backend, atau UI desktop.
 - `aegis-dom` mengimplementasikan arena DOM generasional, constraint
   hierarki, dirty flags, lifecycle, dan event target dasar.
 - `aegis-html` mengimplementasikan tokenizer dan tree builder HTML
@@ -97,14 +98,24 @@ Fakta yang terverifikasi (update Phase 3/M3):
   dengan dirty flag, ekstraksi `<style>`, scroll tanpa relayout, dan golden
   layout/pixel test. GPU/wgpu belum diimplementasikan; software rasterizer
   menjadi jalur paint yang terverifikasi.
+- `aegis-js` membungkus Boa untuk eksekusi JS terbatas dengan host binding
+  eksplisit dan limit runtime. `aegis-webapi` menyediakan binding DOM/event/
+  timer/console dan loader script klasik; `aegis-network` menyediakan client
+  HTTP/1.1+HTTP/2+HTTPS ber-policy (TLS, redirect handling, cache terpartisi,
+  interceptor, opsi DoH minimal) sebagai library.
+- `aegis-storage` menyediakan SQLite storage per-profile terpartisi
+  (localStorage, cookie jar, permission, privacy event) dengan quarantine saat
+  DB korup. `aegis-privacy` menyediakan PDP minimal (tracker/mixed-content/
+  referrer/credential/partition). `aegis-browser` menambah glue library awal
+  (`BrowserNetwork` + adapter cookie storage) tetapi belum ada proses/browser
+  broker end-to-end.
 - `scripts/check_deps.py` memeriksa allowlist dependency antar-crate Aegis
-  (termasuk `aegis-layout`, `aegis-compositor`, `aegis-renderer` dan
-  dev-dependency `aegis-html`) dan acyclicity; CI menjalankan fmt, clippy
-  `-D warnings`, test, cek dependency, dan `cargo-deny`.
-- Cakupan dan deviasi parser M1 didokumentasikan di `docs/html-support.md`;
-  cakupan CSS/style M2 didokumentasikan di `docs/css-support.md`; cakupan
-  layout/paint M3 didokumentasikan di `docs/layout-paint-support.md` (bukan
-  klaim konformansi WHATWG/WPT penuh).
+  dan acyclicity; CI menjalankan fmt, clippy `-D warnings`, test, cek
+  dependency, dan `cargo-deny`.
+- Cakupan didokumentasikan di `docs/html-support.md`, `docs/css-support.md`,
+  `docs/layout-paint-support.md`, `docs/js-webapi-support.md`,
+  `docs/network-support.md`, `docs/storage-support.md`, dan
+  `docs/privacy-support.md` (bukan klaim konformansi penuh).
 - Semua target performa, keamanan, dan privasi di PRD belum tervalidasi oleh
   implementasi atau benchmark.
 
