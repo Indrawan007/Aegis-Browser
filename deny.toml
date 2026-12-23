@@ -21,10 +21,17 @@ allow = [
     "CC0-1.0",
     "Unlicense",
 ]
+# Mozilla CA root data; the license covers data rather than code.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" }]
+
+# Workspace crates are `publish = false` and have no license chosen yet.
+[licenses.private]
+ignore = true
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

@@ -11,7 +11,7 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -481,5 +481,142 @@ async fn browser_network_blocks_https_to_http_downgrade_redirect() {
         .await
         .expect_err("downgrade blocked");
     assert!(matches!(err, BrowserError::HttpsDowngrade(_)));
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocked_request_event_does_not_persist_url_secrets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("profile.db");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(db_path)).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(
+        PrivacyConfig::default().with_tracker_domains(["tracker.example"]),
+        NetworkConfig::default(),
+        storage.clone(),
+    )
+    .expect("browser");
+    let req = BrowserRequest {
+        top_level_site: Site::parse("https://app.example").unwrap(),
+        initiator: Origin::parse("https://app.example").unwrap(),
+        url: Url::parse(
+            "https://SECRETUSER:SECRETPASS@tracker.example/SECRETPATH?t=SECRETQUERY#SECRETFRAG",
+        )
+        .unwrap(),
+        method: RequestMethod::Get,
+        resource_type: ResourceType::Script,
+        is_user_initiated: false,
+        is_top_level_navigation: false,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let err = browser.fetch(req).await.expect_err("blocked");
+    assert!(matches!(
+        err,
+        BrowserError::Blocked(aegis_core::BlockReason::Tracker)
+    ));
+    assert_eq!(storage.lock().unwrap().privacy_event_count().unwrap(), 1);
+
+    // Inspect the raw profile files (database and WAL), closed so that every
+    // platform allows reading them.
+    drop(browser);
+    drop(storage);
+    let mut on_disk = String::new();
+    for entry in std::fs::read_dir(dir.path()).expect("profile dir") {
+        let bytes = std::fs::read(entry.expect("entry").path()).expect("profile file");
+        on_disk.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    assert!(on_disk.contains("Tracker https://tracker.example"));
+    // The URL parser keeps the case of every component except the host.
+    assert!(!on_disk.contains("SECRET"));
+}
+
+/// Serves `/start` as a redirect to `location` and records the credential
+/// headers received on every path.
+async fn spawn_credential_recorder(
+    location: String,
+) -> (
+    SocketAddr,
+    oneshot::Sender<()>,
+    Arc<Mutex<Vec<(String, bool, bool)>>>,
+) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorder = seen.clone();
+    let (addr, shutdown) = spawn_http_server(move |req| {
+        let recorder = recorder.clone();
+        let location = location.clone();
+        async move {
+            let path = req.uri().path().to_owned();
+            recorder.lock().unwrap().push((
+                path.clone(),
+                req.headers().contains_key("authorization"),
+                req.headers().contains_key("cookie"),
+            ));
+            if path == "/start" {
+                Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header("location", location)
+                    .body(Full::new(Bytes::new()))
+                    .unwrap()
+            } else {
+                Response::new(Full::new(Bytes::from_static(b"done")))
+            }
+        }
+    })
+    .await;
+    (addr, shutdown, seen)
+}
+
+async fn navigate_with_credentials(addr: SocketAddr) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+        .expect("browser");
+    let url = Url::parse(&format!("http://localhost:{}/start", addr.port())).unwrap();
+    let mut req = BrowserRequest::document_get(Site::from_url(&url).unwrap(), url);
+    req.headers = vec![
+        ("Authorization".to_owned(), "Bearer secret".to_owned()),
+        ("Cookie".to_owned(), "manual=secret".to_owned()),
+    ];
+    let resp = browser.fetch(req).await.expect("fetch");
+    assert_eq!(resp.body_text(), "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_origin_redirect_drops_caller_credentials() {
+    let (target, target_shutdown, target_seen) = spawn_credential_recorder(String::new()).await;
+    let (start, start_shutdown, start_seen) =
+        spawn_credential_recorder(format!("http://127.0.0.1:{}/final", target.port())).await;
+
+    navigate_with_credentials(start).await;
+
+    assert_eq!(
+        *start_seen.lock().unwrap(),
+        [("/start".to_owned(), true, true)]
+    );
+    assert_eq!(
+        *target_seen.lock().unwrap(),
+        [("/final".to_owned(), false, false)]
+    );
+    let _ = start_shutdown.send(());
+    let _ = target_shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_origin_redirect_keeps_caller_credentials() {
+    let (addr, shutdown, seen) = spawn_credential_recorder("/final".to_owned()).await;
+
+    navigate_with_credentials(addr).await;
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("/start".to_owned(), true, true),
+            ("/final".to_owned(), true, true)
+        ]
+    );
     let _ = shutdown.send(());
 }

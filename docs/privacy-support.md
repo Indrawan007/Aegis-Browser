@@ -27,6 +27,11 @@ owns no storage.
 - **FR-PRIVACY-012 partition boundary in authorization:** allowed requests carry
   `StoragePartitionKey` and `CachePartitionKey`.
 - Invalid schemes are blocked (`file:`, etc.).
+- **FR-PRIVACY-007 privacy event logging (blocked requests only):**
+  `aegis-browser` records each blocked request locally with the block reason and
+  the target origin. Userinfo, path, query, and fragment are never stored.
+- `aegis-browser` drops caller-supplied `Authorization`, `Cookie`, and
+  `Proxy-Authorization` headers when it follows a cross-origin redirect.
 
 ## Not implemented yet
 
@@ -36,7 +41,7 @@ owns no storage.
 - Request interception wiring in browser/network process lifecycle.
 - Fingerprinting resistance (FR-PRIVACY-013..019).
 - Permission prompt workflow (FR-PRIVACY-020..026) beyond storage primitives.
-- Privacy event emission/logging integration (`about:privacy`).
+- Privacy event UI (`about:privacy`).
 
 ## Verification
 

@@ -8,7 +8,7 @@ description = "Partitioned persistent storage service for Aegis (cookies, localS
 
 [dependencies]
 aegis-core.workspace = true
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 thiserror.workspace = true
 url.workspace = true
 
