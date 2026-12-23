@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, BorderCollapse, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
-    GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow, PaddingValue, Position,
-    Size, TextAlign, TrackSize,
+    AlignItems, AlignSelf, BorderCollapse, ComputedStyle, Display, FlexBasis, FlexDirection,
+    FlexWrap, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow, PaddingValue,
+    Position, Size, TextAlign, TrackSize,
 };
 
 use crate::ImageSizes;
@@ -19,7 +19,6 @@ use crate::limits::LayoutLimits;
 use crate::text::{TextMetrics, TextShaper};
 use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 
-use table::Table;
 use widths::ContentWidths;
 
 const EPSILON: f32 = 0.01;
@@ -366,9 +365,7 @@ impl<'a> Builder<'a> {
                     .or_else(|| resolve_size_height(style.height, containing.definite_height)),
             )
         });
-        let table = if !replaced
-            && matches!(style.display, Display::Table | Display::InlineTable)
-        {
+        let table = if !replaced && matches!(style.display, Display::Table | Display::InlineTable) {
             Some(self.build_table(element, &style)?)
         } else {
             None
@@ -2973,8 +2970,7 @@ fn resolve_size_width(size: Size, basis: f32) -> Option<f32> {
 
 /// Apply `max-width` and `min-width`; the latter wins.
 fn limit_width(width: f32, style: &ComputedStyle, basis: f32) -> f32 {
-    let width =
-        resolve_size_width(style.max_width, basis).map_or(width, |limit| width.min(limit));
+    let width = resolve_size_width(style.max_width, basis).map_or(width, |limit| width.min(limit));
     resolve_size_width(style.min_width, basis).map_or(width, |limit| width.max(limit))
 }
 

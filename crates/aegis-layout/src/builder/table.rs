@@ -97,7 +97,10 @@ struct PlacedCell {
     id: LayoutBoxId,
     edges: ResolvedEdges,
     width: f32,
+    /// Height of the content with padding and border.
     height: f32,
+    /// Height that the cell asks for, at least.
+    min_height: f32,
     baseline: f32,
     align: VerticalAlign,
 }
@@ -558,11 +561,7 @@ impl Builder<'_> {
         })
     }
 
-    fn measure_columns(
-        &mut self,
-        table: &Table,
-        depth: usize,
-    ) -> Result<Vec<Column>, LayoutError> {
+    fn measure_columns(&mut self, table: &Table, depth: usize) -> Result<Vec<Column>, LayoutError> {
         if depth > self.limits.max_depth {
             return Err(LayoutError::LimitExceeded("table depth"));
         }
@@ -812,10 +811,7 @@ impl Builder<'_> {
         let mut children = Vec::with_capacity(captions.len() + 1);
         let mut y = table_rect.y;
         for &caption in captions {
-            let origin = Point {
-                x: table_rect.x,
-                y,
-            };
+            let origin = Point { x: table_rect.x, y };
             let id = self.layout_element(caption, containing, origin, None, None, depth)?;
             y += self.box_ref(id)?.outer_height();
             children.push(id);
@@ -873,31 +869,32 @@ impl Builder<'_> {
             ),
             None,
         );
-        let (id, mut height, align) = match &cell.content {
+        let (id, height, min_height, align) = match &cell.content {
             CellContent::Element(node) => {
                 let style = self.element_style(*node)?;
                 let id = self.alloc_box(BoxKind::TableCell, Some(*node))?;
                 self.node_boxes.entry(*node).or_insert(id);
-                let height =
-                    self.layout_block_children(id, *node, &style, content, depth + 1)?;
+                let height = self.layout_block_children(id, *node, &style, content, depth + 1)?;
                 let specified = resolve_size_height(style.height, None).unwrap_or(0.0);
-                (id, height.max(specified), style.vertical_align)
+                (id, height, specified, style.vertical_align)
             }
             CellContent::Anonymous { parent, children } => {
                 let id = self.alloc_box(BoxKind::TableCell, None)?;
                 let items = self.collect_flow_items_of(*parent, children, depth + 1)?;
                 let height =
                     self.layout_flow(id, items, (false, false), table_style, content, depth + 1)?;
-                (id, height, VerticalAlign::Baseline)
+                (id, height, 0.0, VerticalAlign::Baseline)
             }
         };
-        height = finite_extent(height);
+        let height = finite_extent(height);
+        let extra = edges.border.vertical() + edges.padding.vertical();
         let baseline = self.first_baseline(id)?.unwrap_or(top + height);
         Ok(PlacedCell {
             id,
             edges,
             width,
-            height: height + edges.border.vertical() + edges.padding.vertical(),
+            height: height + extra,
+            min_height: finite_extent(min_height) + extra,
             baseline,
             align,
         })
@@ -926,11 +923,12 @@ impl Builder<'_> {
             }
         }
         let needed = |cell: &Cell, placed: &PlacedCell| {
-            if placed.align == VerticalAlign::Baseline {
-                placed.height + baselines[cell.row] - placed.baseline
+            let shift = if placed.align == VerticalAlign::Baseline {
+                baselines[cell.row] - placed.baseline
             } else {
-                placed.height
-            }
+                0.0
+            };
+            (placed.height + shift).max(placed.min_height)
         };
         let mut spanning = Vec::new();
         for (cell, placed) in cells() {
@@ -996,11 +994,15 @@ fn widen(columns: &mut [Column], extra: f32, field: impl Fn(&mut Column) -> &mut
     }
     let is_auto = |column: &Column| column.percent.is_none() && column.fixed.is_none();
     let is_not_percent = |column: &Column| column.percent.is_none();
-    let eligible: Vec<usize> = [&is_auto as &dyn Fn(&Column) -> bool, &is_not_percent, &|_| true]
-        .into_iter()
-        .map(|test| (0..columns.len()).filter(|&i| test(&columns[i])).collect())
-        .find(|indices: &Vec<usize>| !indices.is_empty())
-        .unwrap_or_default();
+    let eligible: Vec<usize> = [
+        &is_auto as &dyn Fn(&Column) -> bool,
+        &is_not_percent,
+        &|_| true,
+    ]
+    .into_iter()
+    .map(|test| (0..columns.len()).filter(|&i| test(&columns[i])).collect())
+    .find(|indices: &Vec<usize>| !indices.is_empty())
+    .unwrap_or_default();
     let weights: Vec<f32> = eligible.iter().map(|&index| columns[index].max).collect();
     for (&index, share) in eligible.iter().zip(shares(&weights, extra)) {
         *field(&mut columns[index]) += share;

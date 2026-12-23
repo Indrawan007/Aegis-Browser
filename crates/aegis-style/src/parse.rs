@@ -426,10 +426,7 @@ fn parse_list_style_shorthand(
     let mut list_type = None;
     let mut none = false;
     for part in whitespace_parts(values) {
-        if let [
-            ComponentValue::Token(Token::Url(_)) | ComponentValue::Function { .. },
-        ] = part
-        {
+        if let [ComponentValue::Token(Token::Url(_)) | ComponentValue::Function { .. }] = part {
             continue;
         }
         let ident = parse_ident(part)?;
@@ -833,9 +830,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::LineHeight => SpecifiedValue::LineHeight(parse_line_height_spec(values)?),
         Longhand::TextAlign => SpecifiedValue::TextAlign(parse_text_align(values)?),
         Longhand::VerticalAlign => SpecifiedValue::VerticalAlign(parse_vertical_align(values)?),
-        Longhand::BorderCollapse => {
-            SpecifiedValue::BorderCollapse(parse_border_collapse(values)?)
-        }
+        Longhand::BorderCollapse => SpecifiedValue::BorderCollapse(parse_border_collapse(values)?),
         Longhand::BorderSpacing => return parse_border_spacing(values),
         Longhand::ListStyleType => {
             SpecifiedValue::ListStyleType(ListStyleType::parse(parse_ident(values)?))

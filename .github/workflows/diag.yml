@@ -33,6 +33,9 @@ jobs:
         run: |
           cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
           grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt | awk '{p+=$4;f+=$6} END{print "passed",p,"failed",f}' >> k.txt; python3 .github/emit.py test k.txt
+      - name: pillow
+        if: always()
+        run: pip install --break-system-packages pillow
       - name: serve
         if: always()
         run: (cd .github/diag && nohup python3 -m http.server 8099 >/dev/null 2>&1 &) ; sleep 1
@@ -40,7 +43,7 @@ jobs:
         if: always()
         run: |
           (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 440 http://127.0.0.1:8099/ shot1.png) > o.txt 2>&1 || true
-          ls -l shot1.png >> o.txt || true; python3 .github/emit.py shot1log o.txt; base64 -w0 shot1.png > shot1.b || true
+          ls -l shot1.png >> o.txt || true; python3 .github/emit.py shot1log o.txt; python3 .github/q.py; base64 -w0 shot1.png > shot1.b || true
       - name: shot1png
         if: always()
         run: python3 .github/emit.py shot1png shot1.b 0
@@ -57,7 +60,7 @@ jobs:
         if: always()
         run: |
           (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 860 --height 420 https://news.ycombinator.com shot2.png) > o.txt 2>&1 || true
-          ls -l shot2.png >> o.txt || true; python3 .github/emit.py shot2log o.txt; base64 -w0 shot2.png > shot2.b || true
+          ls -l shot2.png >> o.txt || true; python3 .github/emit.py shot2log o.txt; python3 .github/q.py; base64 -w0 shot2.png > shot2.b || true
       - name: shot2png
         if: always()
         run: python3 .github/emit.py shot2png shot2.b 0
@@ -74,7 +77,7 @@ jobs:
         if: always()
         run: |
           (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 640 https://example.com shot3.png) > o.txt 2>&1 || true
-          ls -l shot3.png >> o.txt || true; python3 .github/emit.py shot3log o.txt; base64 -w0 shot3.png > shot3.b || true
+          ls -l shot3.png >> o.txt || true; python3 .github/emit.py shot3log o.txt; python3 .github/q.py; base64 -w0 shot3.png > shot3.b || true
       - name: shot3png
         if: always()
         run: python3 .github/emit.py shot3png shot3.b 0

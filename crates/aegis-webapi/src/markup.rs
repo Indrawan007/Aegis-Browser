@@ -18,7 +18,10 @@ fn error(error: impl std::fmt::Display) -> JsError {
 
 /// Elements whose text is not markup.
 fn holds_raw_text(tag: &str) -> bool {
-    matches!(tag, "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes")
+    matches!(
+        tag,
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes"
+    )
 }
 
 pub(crate) fn set_inner_html(
@@ -170,7 +173,11 @@ pub(crate) fn to_html(document: &Document, node: NodeId, outer: bool) -> Result<
     }
     let children = |node: NodeId| -> Result<Vec<Step<'_>>, JsError> {
         let children = document.node(node).map_err(error)?.children();
-        Ok(children.iter().rev().map(|&child| Step::Node(child)).collect())
+        Ok(children
+            .iter()
+            .rev()
+            .map(|&child| Step::Node(child))
+            .collect())
     };
     let mut html = String::new();
     let mut steps = if outer {
@@ -205,9 +212,9 @@ pub(crate) fn to_html(document: &Document, node: NodeId, outer: bool) -> Result<
                 }
             }
             NodeKind::Text(text) => {
-                let is_raw = current.parent().is_some_and(|parent| {
-                    document.tag_name(parent).is_ok_and(holds_raw_text)
-                });
+                let is_raw = current
+                    .parent()
+                    .is_some_and(|parent| document.tag_name(parent).is_ok_and(holds_raw_text));
                 if is_raw {
                     html.push_str(text);
                 } else {

@@ -595,9 +595,11 @@ fn presentational_hints(
         }
     }
     if is_cell {
-        let table = document
-            .ancestors(element)?
-            .find(|&ancestor| document.tag_name(ancestor).is_ok_and(|name| name == "table"));
+        let table = document.ancestors(element)?.find(|&ancestor| {
+            document
+                .tag_name(ancestor)
+                .is_ok_and(|name| name == "table")
+        });
         if let Some(table) = table {
             if let Some(padding) = document
                 .attribute(table, "cellpadding")?
@@ -631,9 +633,9 @@ fn presentational_hints(
 
 /// The `border` attribute of a table. Without a valid number it means 1.
 fn table_border(document: &Document, table: NodeId) -> Result<f32, StyleError> {
-    Ok(document.attribute(table, "border")?.map_or(0.0, |value| {
-        parse_pixels_attribute(value).unwrap_or(1.0)
-    }))
+    Ok(document
+        .attribute(table, "border")?
+        .map_or(0.0, |value| parse_pixels_attribute(value).unwrap_or(1.0)))
 }
 
 fn parse_pixels_attribute(value: &str) -> Option<f32> {

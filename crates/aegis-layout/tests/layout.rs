@@ -2,8 +2,8 @@ use aegis_core::{Rect, Size};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_layout::{
-    BoxKind, ImageSizes, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Side, SimpleTextShaper,
-    Viewport,
+    BoxKind, ImageSizes, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Side,
+    SimpleTextShaper, Viewport,
 };
 use aegis_style::{StyleEngine, StyledDocument};
 

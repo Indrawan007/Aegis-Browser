@@ -573,10 +573,7 @@ fn node_spec(state: &Rc<RefCell<WebState>>) -> HostObjectType {
 }
 
 /// Lookups available on both the document and its nodes.
-fn add_query_methods(
-    mut spec: HostObjectType,
-    state: &Rc<RefCell<WebState>>,
-) -> HostObjectType {
+fn add_query_methods(mut spec: HostObjectType, state: &Rc<RefCell<WebState>>) -> HostObjectType {
     type Lookup = fn(&WebState, NodeId, &str) -> Result<Vec<NodeId>, JsError>;
     let lookups: [(&str, Lookup); 3] = [
         ("querySelectorAll", query::select),
@@ -594,17 +591,13 @@ fn add_query_methods(
         }));
     }
     let state = Rc::clone(state);
-    spec.method(method(
-        "querySelector",
-        1,
-        move |reference, _call, args| {
-            let selector = arg_string(args, 0, "selector")?;
-            let mut state_ref = state.borrow_mut();
-            let root = resolve_node_ref(&state_ref, reference)?;
-            let found = query::select_first(&state_ref, root, &selector)?;
-            Ok(expose_optional(&mut state_ref, found))
-        },
-    ))
+    spec.method(method("querySelector", 1, move |reference, _call, args| {
+        let selector = arg_string(args, 0, "selector")?;
+        let mut state_ref = state.borrow_mut();
+        let root = resolve_node_ref(&state_ref, reference)?;
+        let found = query::select_first(&state_ref, root, &selector)?;
+        Ok(expose_optional(&mut state_ref, found))
+    }))
 }
 
 /// Relations between elements, HTML text, and insertion of several nodes.
@@ -1170,8 +1163,7 @@ pub(crate) fn register_bindings(
 
     runtime.register_global_object("document", HostObjectRef::new("Document", "document"))?;
     runtime.register_global_object("console", HostObjectRef::new("Console", "console"))?;
-    runtime
-        .register_global_object("navigator", HostObjectRef::new("Navigator", "navigator"))?;
+    runtime.register_global_object("navigator", HostObjectRef::new("Navigator", "navigator"))?;
     runtime.register_global_alias("window")?;
     runtime.register_global_alias("self")?;
     runtime.register_global_alias("globalThis")?;

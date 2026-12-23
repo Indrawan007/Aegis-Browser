@@ -113,8 +113,13 @@ impl Builder<'_> {
             value.trim().parse::<i32>().ok()
         };
         let is_ordered = self.document.tag_name(list).is_ok_and(|name| name == "ol");
-        let reversed =
-            is_ordered && self.document.attribute(list, "reversed").ok().flatten().is_some();
+        let reversed = is_ordered
+            && self
+                .document
+                .attribute(list, "reversed")
+                .ok()
+                .flatten()
+                .is_some();
         let step = if reversed { -1 } else { 1 };
         let default = if reversed {
             i32::try_from(items.len()).unwrap_or(i32::MAX)
@@ -185,7 +190,12 @@ mod tests {
         for (number, letters) in [(1, "a"), (26, "z"), (27, "aa"), (52, "az"), (703, "aaa")] {
             assert_eq!(alphabetic(number).as_deref(), Some(letters));
         }
-        for (number, digits) in [(4, "iv"), (14, "xiv"), (1994, "mcmxciv"), (3999, "mmmcmxcix")] {
+        for (number, digits) in [
+            (4, "iv"),
+            (14, "xiv"),
+            (1994, "mcmxciv"),
+            (3999, "mmmcmxcix"),
+        ] {
             assert_eq!(roman(number).as_deref(), Some(digits));
         }
         for number in [0, -1, i32::MIN] {

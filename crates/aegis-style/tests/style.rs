@@ -3,8 +3,8 @@ use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
     AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
-    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
-    PaddingValue, Size, StyleEngine, TextAlign, TrackSize, VerticalAlign,
+    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
+    Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize, VerticalAlign,
 };
 
 fn parse(html: &str) -> Document {
@@ -856,7 +856,10 @@ fn table_attributes_and_list_styles_map_to_css() {
     assert_eq!(table.border_spacing.horizontal, 4.0);
     assert_eq!(table.border_top_width, 1.0);
     assert_eq!(table.text_align, TextAlign::Start);
-    assert_eq!(computed(html, "", "center").text_align, TextAlign::LegacyCenter);
+    assert_eq!(
+        computed(html, "", "center").text_align,
+        TextAlign::LegacyCenter
+    );
 
     let cell = computed(html, "", "c");
     assert_eq!(cell.padding_left, PaddingValue::Px(7.0));
@@ -868,7 +871,10 @@ fn table_attributes_and_list_styles_map_to_css() {
     assert_eq!(cell.padding_left, PaddingValue::Px(1.0));
     assert_eq!(cell.text_align, TextAlign::Left);
 
-    assert_eq!(computed(html, "", "o").list_style_type, ListStyleType::LowerRoman);
+    assert_eq!(
+        computed(html, "", "o").list_style_type,
+        ListStyleType::LowerRoman
+    );
     let list = computed(html, "ol { list-style: square inside }", "o");
     assert_eq!(list.list_style_type, ListStyleType::Square);
     let light = computed(html, "ol { color: light-dark(#eee, #222) }", "o");

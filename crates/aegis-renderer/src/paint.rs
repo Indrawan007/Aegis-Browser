@@ -169,10 +169,7 @@ impl Painter<'_> {
         node: NodeId,
         style: &ComputedStyle,
     ) {
-        if matches!(
-            layout_box.kind,
-            BoxKind::TableRowGroup | BoxKind::TableRow
-        ) {
+        if matches!(layout_box.kind, BoxKind::TableRowGroup | BoxKind::TableRow) {
             self.paint_row_background(list, layout_box, style);
             return;
         }

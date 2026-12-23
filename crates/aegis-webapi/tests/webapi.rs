@@ -410,7 +410,7 @@ fn window_alias_and_missing_elements_behave_safely() {
     let mut ctx = WebContext::new(html).expect("context");
     let result = ctx
         .eval(
-            "window === globalThis && self === window && document.getElementById('nope') === null && document.body.children === undefined",
+            "window === globalThis && self === window && document.getElementById('nope') === null && document.body.missing === undefined",
         )
         .expect("eval");
     assert_eq!(result.value, HostValue::Bool(true));
@@ -452,7 +452,10 @@ fn html_text_becomes_nodes_and_back() {
         .run_document_scripts(None, &mut MemoryScriptLoader::new())
         .expect("scripts");
     assert!(reports.is_empty(), "inserted scripts must not run");
-    assert!(ctx.eval("document.body.insertAdjacentHTML('x', '')").is_err());
+    assert!(
+        ctx.eval("document.body.insertAdjacentHTML('x', '')")
+            .is_err()
+    );
     ctx.document().check_invariants().expect("DOM invariants");
 }
 
