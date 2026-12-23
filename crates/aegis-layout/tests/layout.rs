@@ -1532,6 +1532,6 @@ fn many_floating_boxes_are_fast() {
     let (document, _, tree) = layout(&html, FLOAT_CSS);
     // 19 boxes fit into each row.
     assert_close(rect_for(&document, &tree, "x").y, 0.0);
-    let last = tree.boxes().iter().filter(|it| it.floating).next_back();
+    let last = tree.boxes().iter().rfind(|it| it.floating);
     assert_close(last.expect("floating box").rect.y, 20.0 * 1052.0);
 }
