@@ -212,6 +212,8 @@ struct InlineWord<'a> {
     joined: bool,
     /// Whether its lines wrap.
     wraps: bool,
+    /// Width of white space behind it where the line cannot end.
+    trailing: f32,
 }
 
 /// The content of a line being finished, as a tree.
@@ -433,8 +435,12 @@ impl Builder<'_> {
                     let pieces = pieces(bidi.text(index, text), *white_space);
                     let mut joined = false;
                     for (position, &(start, piece)) in pieces.iter().enumerate() {
-                        let is_last = position + 1 == pieces.len();
-                        let next = if is_last { next } else { &[] };
+                        // Content behind a place where the line can end does not count.
+                        let (trailing, next) = match pieces[position + 1..] {
+                            [] => (0.0, next),
+                            [(_, Piece::Space)] if !wraps => (space_width, next),
+                            _ => (0.0, &[][..]),
+                        };
                         let (text, is_space) = match piece {
                             Piece::Space => {
                                 let space = Space {
@@ -454,6 +460,7 @@ impl Builder<'_> {
                             start,
                             joined,
                             wraps,
+                            trailing,
                         };
                         joined = true;
                         if is_space {
@@ -535,7 +542,7 @@ impl Builder<'_> {
                 .is_none_or(|style| style.white_space.wraps()),
             None => true,
         };
-        let needed = self.needed_width(run, outer_width, (OBJECT, OBJECT), wraps, next)?;
+        let needed = self.needed_width(run, outer_width, (OBJECT, OBJECT), wraps, 0.0, next)?;
         self.make_room(run, needed)?;
         run.breaks.add_text(OBJECT, wraps);
         let line = &mut run.line;
@@ -553,17 +560,19 @@ impl Builder<'_> {
     }
 
     /// The width that has to be left on the line for an item, or `None` if the
-    /// line cannot end in front of it. `ends` are its first and last character.
+    /// line cannot end in front of it. `ends` are its first and last character,
+    /// `trailing` is the width of the white space that stays with it.
     fn needed_width(
         &self,
         run: &InlineRun<'_>,
         width: f32,
         ends: (char, char),
         wraps: bool,
+        trailing: f32,
         next: &[FlowItem],
     ) -> Result<Option<f32>, LayoutError> {
         if run.breaks.allows(ends.0, wraps) {
-            let attached = self.attached_width(run, ends.1, wraps, next)?;
+            let attached = self.attached_width(run, ends.1, wraps, trailing, next)?;
             return Ok(Some(width + attached));
         }
         // What belongs together is only divided if a whole line is too short.
@@ -577,11 +586,15 @@ impl Builder<'_> {
         run: &InlineRun<'_>,
         last: char,
         wraps: bool,
+        trailing: f32,
         next: &[FlowItem],
     ) -> Result<f32, LayoutError> {
         let mut breaks = BreakState::default();
         breaks.add_text(last, wraps);
-        let mut width = 0.0;
+        if trailing > 0.0 {
+            breaks.add_space(false);
+        }
+        let mut width = trailing;
         let mut ended = 0;
         let mut started: Vec<f32> = Vec::new();
         for item in next {
@@ -676,7 +689,7 @@ impl Builder<'_> {
     ) -> Result<(), LayoutError> {
         let metrics = self.measure(word.text, style);
         let ends = ends(word.text);
-        let needed = self.needed_width(run, metrics.width, ends, word.wraps, next)?;
+        let needed = self.needed_width(run, metrics.width, ends, word.wraps, word.trailing, next)?;
         self.make_room(run, needed)?;
         if word.wraps && metrics.width > run.available + EPSILON {
             self.push_split_word(run, owner, style, word)?;
@@ -754,6 +767,7 @@ impl Builder<'_> {
                 start: word.start + start,
                 joined: false,
                 wraps: true,
+                trailing: 0.0,
             };
             self.push_text(run, owner, style, &chunk, self.measure(text, style));
             start = end;

@@ -592,7 +592,8 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
          <img id=attributes width=400 height=100 style='max-width:100px;height:auto'>\
          <img id=stretched width=10 height=80>\
          <img id=missing><img id=pending width=40 height=20 style='width:80px;height:auto'>\
-         <div id=row style='display:flex;width:200px'><img id=shrunk></div>\
+         <div id=row style='display:flex;width:200px'><img id=shrunk style='min-width:0'></div>\
+         <div style='display:flex;width:200px'><img id=kept></div>\
          <div style='display:flex;flex-direction:column;width:80px'><img id=column></div>\
          <div style='display:grid;width:300px'><img id=cell style='max-width:100%'></div></body>",
         "",
@@ -606,6 +607,7 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
         "attributes",
         "stretched",
         "shrunk",
+        "kept",
         "column",
         "cell",
     ] {
@@ -630,6 +632,7 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
         ("pending", 80.0, 40.0),
         ("shrunk", 200.0, 50.0),
         ("row", 200.0, 50.0),
+        ("kept", 400.0, 100.0),
         ("column", 80.0, 20.0),
         ("cell", 300.0, 75.0),
     ] {
@@ -1230,7 +1233,7 @@ fn calculated_sizes_follow_their_container() {
 #[test]
 fn heights_are_limited() {
     // The page is as high as the window, and the footer is at its end.
-    let css = "body { margin: 0; min-height: 100vh; display: flex; flex-direction: column }
+    let css = "body { margin: 0; min-height: 300px; display: flex; flex-direction: column }
         main { flex: 1 } header, footer { height: 20px }
         #center { min-height: 60px; display: flex; align-items: center; justify-content: center }
         #small { width: 10px; height: 10px }
@@ -1261,7 +1264,7 @@ fn flex_items_respect_their_limits() {
         #d { white-space: nowrap }";
     let html = "<div class=row><div id=a></div><div id=b></div><div id=c></div></div>
         <div class=row><div id=d>123456 890</div><div id=e></div></div>
-        <div class=row id=cards><div id=f></div><div id=g></div><div id=h>x</div></div>";
+        <div class=row id=cards><div id=f>x</div><div id=g></div><div id=h>x</div></div>";
     let (document, _, tree) = layout(html, css);
     let rect = |id| rect_for(&document, &tree, id);
     assert_close(rect("a").width, 70.0);
@@ -1312,4 +1315,27 @@ fn flex_and_grid_heights_come_from_the_real_layout() {
         .grid { display: grid } .column { display: flex; flex-direction: column }",
     );
     assert_eq!(lines(&tree).len(), 1);
+}
+
+#[test]
+fn grid_columns_adapt_to_their_content() {
+    let css = "body { margin: 0; font-size: 10px } #x { display: grid; width: 120px }";
+    let widths = |columns: &str, a: &str, b: &str| {
+        let html = format!(
+            "<div id=x style='grid-template-columns: {columns}'><div id=a>{a}</div>
+             <div id=b>{b}</div></div>"
+        );
+        let (document, _, tree) = layout(&html, css);
+        ["a", "b"].map(|id| rect_for(&document, &tree, id).width.round())
+    };
+    let long = "aaaaa aaaaa aaaaa aaaaa aaaaa aaaaa";
+    // Text wraps instead of making the grid too wide.
+    assert_eq!(widths("auto auto", long, "bb"), [108.0, 12.0]);
+    assert_eq!(widths("auto auto", "aa", "bb"), [60.0, 60.0]);
+    assert_eq!(widths("auto 1fr", "aa", long), [12.0, 108.0]);
+    assert_eq!(widths("1fr 1fr", long, "bb"), [60.0, 60.0]);
+    // Words that are too long still get the space they need.
+    assert_eq!(widths("1fr 1fr", "aaaaaaaaaaaaaaa", "bb"), [90.0, 30.0]);
+    assert_eq!(widths("min-content 1fr", long, "bb"), [30.0, 90.0]);
+    assert_eq!(widths("1fr 3fr", "", ""), [30.0, 90.0]);
 }

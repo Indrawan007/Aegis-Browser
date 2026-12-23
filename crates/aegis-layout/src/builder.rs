@@ -1429,7 +1429,7 @@ impl<'a> Builder<'a> {
             return Err(LayoutError::LimitExceeded("grid layout depth"));
         }
         let children: Vec<NodeId> = self.document.node(parent_element)?.children().to_vec();
-        let mut elements: Vec<(ItemSource, ComputedStyle, f32)> = Vec::new();
+        let mut elements: Vec<(ItemSource, ComputedStyle, ContentWidths)> = Vec::new();
         for child in children {
             let node = self.document.node(child)?;
             if let NodeKind::Text(text) = node.kind() {
@@ -1442,7 +1442,7 @@ impl<'a> Builder<'a> {
                 };
                 let widths =
                     self.flow_widths(parent_element, std::slice::from_ref(&child), depth + 1)?;
-                elements.push((source, style.clone(), widths.max));
+                elements.push((source, style.clone(), widths));
                 continue;
             }
             if !node.kind().is_element() {
@@ -1457,11 +1457,17 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let edges = resolve_edges(&child_style, content.rect.width);
-            let width = self.intrinsic_width(child, content.rect.width, depth + 1)?;
+            let max = self.intrinsic_width(child, content.rect.width, depth + 1)?
+                + edges.horizontal_outer();
+            let min = if child_style.overflow_x == Overflow::Visible {
+                self.outer_widths(child, depth + 1)?.min.min(max)
+            } else {
+                0.0
+            };
             elements.push((
                 ItemSource::Element(child),
                 child_style,
-                width + edges.horizontal_outer(),
+                ContentWidths { min, max },
             ));
         }
         if elements.is_empty() {
@@ -1493,15 +1499,16 @@ impl<'a> Builder<'a> {
         };
 
         let mut items = Vec::with_capacity(count);
-        let mut intrinsic_columns = vec![0.0_f32; column_count];
-        for (index, (source, child_style, width)) in elements.into_iter().enumerate() {
+        let mut intrinsic_columns = vec![ContentWidths::default(); column_count];
+        for (index, (source, child_style, widths)) in elements.into_iter().enumerate() {
             let (row, column) = if column_flow {
                 (index % row_count, index / row_count)
             } else {
                 (index / column_count, index % column_count)
             };
-            if let Some(column_width) = intrinsic_columns.get_mut(column) {
-                *column_width = column_width.max(finite_nonneg(width));
+            if let Some(column) = intrinsic_columns.get_mut(column) {
+                column.min = column.min.max(finite_nonneg(widths.min));
+                column.max = column.max.max(finite_nonneg(widths.max));
             }
             items.push(GridItem {
                 source,
@@ -2671,57 +2678,67 @@ fn justify_offsets(justify: JustifyContent, leftover: f32, count: usize) -> (f32
     }
 }
 
+/// Widths of the columns of a grid, from the widths of their content.
 fn resolve_grid_tracks(
     template: &[TrackSize],
     count: usize,
-    intrinsic: &[f32],
+    intrinsic: &[ContentWidths],
     available: f32,
     gap: f32,
 ) -> Vec<f32> {
-    let mut sizes = vec![0.0_f32; count];
-    let mut fr_total = 0.0_f32;
-    let mut fixed_total = 0.0_f32;
-    let mut auto_indices = Vec::new();
-    for (index, size) in sizes.iter_mut().enumerate().take(count) {
-        let track = template.get(index).unwrap_or(&TrackSize::Auto);
-        match track {
-            TrackSize::Px(value) => {
-                *size = finite_extent(*value);
-                fixed_total += *size;
+    let mut free = available - gap * count.saturating_sub(1) as f32;
+    // How much each `auto` column still grows, and the share of each `fr` column.
+    let mut growing = Vec::new();
+    let mut flexible = Vec::new();
+    let mut sizes = Vec::with_capacity(count);
+    for index in 0..count {
+        let content = intrinsic.get(index).copied().unwrap_or_default();
+        let size = match template.get(index).unwrap_or(&TrackSize::Auto) {
+            TrackSize::Px(value) => *value,
+            TrackSize::Percent(percent) => available * percent / 100.0,
+            TrackSize::Calc(calc) => calc.resolve(available),
+            TrackSize::MinContent => content.min,
+            TrackSize::MaxContent => content.max,
+            TrackSize::Auto => {
+                growing.push((content.max - content.min, index));
+                content.min
             }
-            TrackSize::Percent(percent) => {
-                *size = finite_extent(available * percent / 100.0);
-                fixed_total += *size;
+            TrackSize::Fr(value) if *value > 0.0 => {
+                flexible.push((content.min / value, *value, index));
+                0.0
             }
-            TrackSize::Calc(calc) => {
-                *size = finite_extent(calc.resolve(available));
-                fixed_total += *size;
-            }
-            TrackSize::Fr(value) => {
-                if *value > 0.0 {
-                    fr_total += value;
-                }
-            }
-            TrackSize::Auto | TrackSize::MinContent | TrackSize::MaxContent => {
-                *size = finite_nonneg(intrinsic.get(index).copied().unwrap_or(0.0));
-                fixed_total += *size;
-                auto_indices.push(index);
-            }
-        }
+            TrackSize::Fr(_) => content.min,
+        };
+        let size = finite_extent(size);
+        free -= size;
+        sizes.push(size);
     }
-    let gaps = gap * count.saturating_sub(1) as f32;
-    let remaining = (available - gaps - fixed_total).max(0.0);
-    if fr_total > 0.0 {
-        for (index, size) in sizes.iter_mut().enumerate().take(count) {
-            if let Some(TrackSize::Fr(value)) = template.get(index) {
-                *size = finite_extent(remaining * value.max(0.0) / fr_total);
-            }
+    let mut free = free.max(0.0);
+
+    // Columns that need little leave the rest to the others.
+    growing.sort_by(|left, right| left.0.total_cmp(&right.0));
+    for (position, (growth, index)) in growing.iter().enumerate() {
+        let share = free / (growing.len() - position) as f32;
+        let growth = growth.min(share).max(0.0);
+        sizes[*index] += growth;
+        free -= growth;
+    }
+    if flexible.is_empty() {
+        let share = free / growing.len().max(1) as f32;
+        for (_, index) in growing {
+            sizes[index] = finite_extent(sizes[index] + share);
         }
-    } else if !auto_indices.is_empty() && remaining > 0.0 {
-        let share = remaining / auto_indices.len() as f32;
-        for index in auto_indices {
-            sizes[index] += share;
-        }
+        return sizes;
+    }
+
+    // A column is no narrower than its content, even if that exceeds its share.
+    flexible.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let mut factors: f32 = flexible.iter().map(|(_, factor, _)| factor).sum();
+    for (smallest, factor, index) in flexible {
+        let unit = (free / factors.max(factor).max(1.0)).max(smallest);
+        sizes[index] = finite_extent(unit * factor);
+        free = (free - sizes[index]).max(0.0);
+        factors -= factor;
     }
     sizes
 }
