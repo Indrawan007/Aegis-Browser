@@ -25,6 +25,7 @@ const MAX_SIDE: u32 = 8192;
 /// A parsed SVG file. It is turned into pixels at the size it is shown at.
 pub struct SvgImage {
     tree: Tree,
+    has_natural_size: bool,
 }
 
 impl std::fmt::Debug for SvgImage {
@@ -45,13 +46,12 @@ impl SvgImage {
         let source = std::str::from_utf8(source)
             .map_err(|_| ImageError::InvalidSvg("the source is not UTF-8".to_owned()))?;
         let result = limits::with_large_stack(|| Self::parse_tree(source));
-        let tree = result
+        result
             .unwrap_or_else(|| Err("it could not be processed".to_owned()))
-            .map_err(ImageError::InvalidSvg)?;
-        Ok(Self { tree })
+            .map_err(ImageError::InvalidSvg)
     }
 
-    fn parse_tree(source: &str) -> Result<Tree, String> {
+    fn parse_tree(source: &str) -> Result<Self, String> {
         let options = roxmltree::ParsingOptions {
             allow_dtd: true,
             nodes_limit: MAX_NODES,
@@ -73,8 +73,22 @@ impl SvgImage {
                 resolve_string: Box::new(|_, _, _| None),
             },
         };
-        Tree::from_xmltree(&document, &options, &resolvers)
-            .map_err(|error: usvg::Error| error.to_string())
+        let root = document.root_element();
+        let has_natural_size = ["width", "height"].into_iter().any(|side| {
+            root.attribute(side)
+                .is_some_and(|value| !value.trim_end().ends_with('%'))
+        });
+        let tree = Tree::from_xmltree(&document, &options, &resolvers)
+            .map_err(|error: usvg::Error| error.to_string())?;
+        Ok(Self {
+            tree,
+            has_natural_size,
+        })
+    }
+
+    /// Whether the file tells its size, not only its proportions.
+    pub(crate) const fn has_natural_size(&self) -> bool {
+        self.has_natural_size
     }
 
     /// Natural size in CSS pixels.

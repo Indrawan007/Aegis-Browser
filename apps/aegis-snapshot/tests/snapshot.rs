@@ -340,3 +340,47 @@ fn svg_files_and_elements_are_drawn_without_loading_anything() {
     assert_eq!(server.requests(), ["/", "/red.svg"]);
     assert!(page.warnings.is_empty(), "{:?}", page.warnings);
 }
+
+#[test]
+fn style_images_are_loaded_relative_to_their_stylesheet() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+        <rect width='10' height='10' fill='red'/></svg>";
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<link rel=stylesheet href=/css/site.css><style>#b { background: url(own.svg) }</style>
+             <div id=a></div><div id=b></div><div id=c></div><div id=d></div>
+             <img src=own.svg style='display: none'>"
+                .to_owned(),
+        ),
+        (
+            "/css/site.css",
+            "text/css",
+            "body { margin: 0 } div { width: 100px; height: 20px }
+             #a { background: url('../img/a.svg') } #c { mask: url(gone.svg); background: red }
+             #d { background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' \
+                  width='10' height='10'%3E%3Crect width='10' height='10' fill='red'/%3E%3C/svg%3E\") }
+             .unused { background: url(unused.svg) }"
+                .to_owned(),
+        ),
+        ("/img/a.svg", "image/svg+xml", svg.to_owned()),
+        ("/own.svg", "image/svg+xml", svg.to_owned()),
+    ]);
+
+    let page = render(&server);
+
+    assert_eq!(page.image.pixel(50, 10), Some(RED));
+    assert_eq!(page.image.pixel(50, 30), Some(RED));
+    assert_eq!(page.image.pixel(50, 50), Some(Rgba::WHITE));
+    assert_eq!(page.image.pixel(50, 70), Some(RED));
+    let expected = [
+        "/",
+        "/css/site.css",
+        "/own.svg",
+        "/img/a.svg",
+        "/css/gone.svg",
+    ];
+    assert_eq!(server.requests(), expected);
+    assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
+}

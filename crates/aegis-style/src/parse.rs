@@ -11,12 +11,23 @@ use crate::computed::{
     FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent, ListStyleType,
     Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
+use crate::layers::{
+    LayerField, LayerKind, SpecifiedLayers, parse_layer_positions, parse_layer_shorthand,
+    parse_layers, position_entries,
+};
+use crate::transform::{SpecifiedTranslations, parse_transform, parse_translate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Longhand {
     Color,
     BackgroundColor,
+    Background(LayerField),
+    Mask(LayerField),
     Opacity,
+    Visibility,
+    ZIndex,
+    Transform,
+    Translate,
     Display,
     Position,
     Float,
@@ -87,7 +98,25 @@ pub enum Longhand {
 pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Color,
     Longhand::BackgroundColor,
+    Longhand::Background(LayerField::Image),
+    Longhand::Background(LayerField::PositionX),
+    Longhand::Background(LayerField::PositionY),
+    Longhand::Background(LayerField::Size),
+    Longhand::Background(LayerField::Repeat),
+    Longhand::Background(LayerField::Origin),
+    Longhand::Background(LayerField::Clip),
+    Longhand::Mask(LayerField::Image),
+    Longhand::Mask(LayerField::PositionX),
+    Longhand::Mask(LayerField::PositionY),
+    Longhand::Mask(LayerField::Size),
+    Longhand::Mask(LayerField::Repeat),
+    Longhand::Mask(LayerField::Origin),
+    Longhand::Mask(LayerField::Clip),
     Longhand::Opacity,
+    Longhand::Visibility,
+    Longhand::ZIndex,
+    Longhand::Transform,
+    Longhand::Translate,
     Longhand::Display,
     Longhand::Position,
     Longhand::Float,
@@ -227,7 +256,18 @@ impl Longhand {
             "grid-auto-flow" => Self::GridAutoFlow,
             "row-gap" => Self::RowGap,
             "column-gap" => Self::ColumnGap,
-            _ => return None,
+            "visibility" => Self::Visibility,
+            "z-index" => Self::ZIndex,
+            "transform" | "-webkit-transform" => Self::Transform,
+            "translate" => Self::Translate,
+            _ => {
+                let name = name.strip_prefix("-webkit-").unwrap_or(name);
+                return if let Some(field) = name.strip_prefix("background-") {
+                    LayerField::from_name(field).map(Self::Background)
+                } else {
+                    LayerField::from_name(name.strip_prefix("mask-")?).map(Self::Mask)
+                };
+            }
         })
     }
 
@@ -236,6 +276,7 @@ impl Longhand {
         matches!(
             self,
             Self::Color
+                | Self::Visibility
                 | Self::FontFamily
                 | Self::FontSize
                 | Self::FontWeight
@@ -359,8 +400,14 @@ pub enum SpecifiedGridTemplate {
 pub enum SpecifiedValue {
     CssWide(CssWideKeyword),
     Color(SpecifiedColor),
+    Layers(SpecifiedLayers),
     /// From 0 to 1.
     Opacity(f32),
+    /// Whether the element shows.
+    Visibility(bool),
+    /// `None` stands for `auto`.
+    ZIndex(Option<i32>),
+    Transform(Option<SpecifiedTranslations>),
     Display(Display),
     Position(Position),
     Float(Float),
@@ -542,7 +589,9 @@ fn parse_non_negative_length(values: &[ComponentValue]) -> Option<LengthPercenta
 }
 
 /// Calculated values are limited when they are used.
-fn parse_non_negative_length_percentage(values: &[ComponentValue]) -> Option<LengthPercentage> {
+pub(crate) fn parse_non_negative_length_percentage(
+    values: &[ComponentValue],
+) -> Option<LengthPercentage> {
     let value = LengthPercentage::parse(values)?;
     match value {
         LengthPercentage::Length(length) if length.value < 0.0 => None,
@@ -551,7 +600,7 @@ fn parse_non_negative_length_percentage(values: &[ComponentValue]) -> Option<Len
     }
 }
 
-fn parse_color_spec(values: &[ComponentValue]) -> Option<SpecifiedColor> {
+pub(crate) fn parse_color_spec(values: &[ComponentValue]) -> Option<SpecifiedColor> {
     let trimmed = trim(values);
     if trimmed.len() == 1 {
         if let Some(ComponentValue::Token(Token::Ident(name))) = trimmed.first() {
@@ -847,7 +896,30 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::Color | Longhand::BackgroundColor => {
             return parse_color_spec(values).map(SpecifiedValue::Color);
         }
+        Longhand::Background(field) => {
+            SpecifiedValue::Layers(parse_layers(field, values, LayerKind::Background)?)
+        }
+        Longhand::Mask(field) => {
+            SpecifiedValue::Layers(parse_layers(field, values, LayerKind::Mask)?)
+        }
         Longhand::Opacity => SpecifiedValue::Opacity(parse_opacity(values)?),
+        Longhand::Visibility => {
+            SpecifiedValue::Visibility(match parse_ident(values)?.to_ascii_lowercase().as_str() {
+                "visible" => true,
+                "hidden" | "collapse" => false,
+                _ => return None,
+            })
+        }
+        Longhand::ZIndex => {
+            let is_auto = parse_ident(values).is_some_and(|it| it.eq_ignore_ascii_case("auto"));
+            SpecifiedValue::ZIndex(if is_auto {
+                None
+            } else {
+                Some(parse_integer(values)?)
+            })
+        }
+        Longhand::Transform => SpecifiedValue::Transform(parse_transform(values)?),
+        Longhand::Translate => SpecifiedValue::Transform(parse_translate(values)?),
         Longhand::Display => SpecifiedValue::Display(Display::parse(parse_ident(values)?)?),
         Longhand::Position => SpecifiedValue::Position(Position::parse(parse_ident(values)?)?),
         Longhand::Float => SpecifiedValue::Float(Float::parse(parse_ident(values)?)?),
@@ -1022,7 +1094,33 @@ const BORDER_LEFT_LONGHANDS: &[Longhand] = &[
     Longhand::BorderLeftStyle,
     Longhand::BorderLeftColor,
 ];
-const BACKGROUND_LONGHANDS: &[Longhand] = &[Longhand::BackgroundColor];
+const BACKGROUND_LONGHANDS: &[Longhand] = &[
+    Longhand::BackgroundColor,
+    Longhand::Background(LayerField::Image),
+    Longhand::Background(LayerField::PositionX),
+    Longhand::Background(LayerField::PositionY),
+    Longhand::Background(LayerField::Size),
+    Longhand::Background(LayerField::Repeat),
+    Longhand::Background(LayerField::Origin),
+    Longhand::Background(LayerField::Clip),
+];
+const BACKGROUND_POSITION_LONGHANDS: &[Longhand] = &[
+    Longhand::Background(LayerField::PositionX),
+    Longhand::Background(LayerField::PositionY),
+];
+const MASK_LONGHANDS: &[Longhand] = &[
+    Longhand::Mask(LayerField::Image),
+    Longhand::Mask(LayerField::PositionX),
+    Longhand::Mask(LayerField::PositionY),
+    Longhand::Mask(LayerField::Size),
+    Longhand::Mask(LayerField::Repeat),
+    Longhand::Mask(LayerField::Origin),
+    Longhand::Mask(LayerField::Clip),
+];
+const MASK_POSITION_LONGHANDS: &[Longhand] = &[
+    Longhand::Mask(LayerField::PositionX),
+    Longhand::Mask(LayerField::PositionY),
+];
 const OVERFLOW_LONGHANDS: &[Longhand] = &[Longhand::OverflowX, Longhand::OverflowY];
 const FLEX_LONGHANDS: &[Longhand] = &[
     Longhand::FlexGrow,
@@ -1052,6 +1150,9 @@ fn shorthand_longhands(name: &str) -> Option<&'static [Longhand]> {
         "border-style" => BORDER_STYLE_LONGHANDS,
         "border-color" => BORDER_COLOR_LONGHANDS,
         "background" => BACKGROUND_LONGHANDS,
+        "background-position" => BACKGROUND_POSITION_LONGHANDS,
+        "mask" | "-webkit-mask" => MASK_LONGHANDS,
+        "mask-position" | "-webkit-mask-position" => MASK_POSITION_LONGHANDS,
         "overflow" => OVERFLOW_LONGHANDS,
         "flex" => FLEX_LONGHANDS,
         "flex-flow" => FLEX_FLOW_LONGHANDS,
@@ -1381,81 +1482,15 @@ fn flex_entries(
         .collect()
 }
 
-fn is_background_keyword(part: &[ComponentValue]) -> bool {
-    if part.len() == 1 && matches!(part[0].as_token(), Some(Token::Delim('/'))) {
-        return true;
-    }
-    if part.len() == 1 {
-        match &part[0] {
-            ComponentValue::Token(Token::Url(_) | Token::String(_)) => return true,
-            ComponentValue::Function { name, .. }
-                if name.eq_ignore_ascii_case("url")
-                    || name.eq_ignore_ascii_case("image-set")
-                    || name.eq_ignore_ascii_case("linear-gradient")
-                    || name.eq_ignore_ascii_case("radial-gradient")
-                    || name.eq_ignore_ascii_case("conic-gradient")
-                    || name.eq_ignore_ascii_case("repeating-linear-gradient")
-                    || name.eq_ignore_ascii_case("repeating-radial-gradient") =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    let Some(ident) = parse_ident(part) else {
-        return false;
-    };
-    matches!(
-        ident.to_ascii_lowercase().as_str(),
-        "none"
-            | "repeat"
-            | "repeat-x"
-            | "repeat-y"
-            | "no-repeat"
-            | "space"
-            | "round"
-            | "scroll"
-            | "fixed"
-            | "local"
-            | "center"
-            | "top"
-            | "bottom"
-            | "left"
-            | "right"
-            | "cover"
-            | "contain"
-            | "border-box"
-            | "padding-box"
-            | "content-box"
-            | "text"
-    )
-}
-
 fn parse_background_shorthand(
     values: &[ComponentValue],
 ) -> Option<Vec<(Longhand, SpecifiedValue)>> {
-    let parts = whitespace_parts(trim(values));
-    if parts.is_empty() {
-        return None;
-    }
-    let mut color = None;
-    for part in parts {
-        if color.is_none() {
-            if let Some(parsed) = parse_color_spec(part) {
-                color = Some(parsed);
-                continue;
-            }
-        }
-        if is_background_keyword(part) || LengthPercentage::parse(part).is_some() {
-            continue;
-        }
-        return None;
-    }
+    let mut shorthand = parse_layer_shorthand(values, LayerKind::Background)?;
+    let color = shorthand.color.take();
     let color = color.unwrap_or(SpecifiedColor::Color(Color::TRANSPARENT));
-    Some(vec![(
-        Longhand::BackgroundColor,
-        SpecifiedValue::Color(color),
-    )])
+    let mut entries = shorthand.into_entries(Longhand::Background);
+    entries.push((Longhand::BackgroundColor, SpecifiedValue::Color(color)));
+    Some(entries)
 }
 
 fn parse_font_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
@@ -1583,6 +1618,18 @@ pub fn parse_declaration_value(
         "flex" => parse_flex_shorthand(values),
         "flex-flow" => parse_flex_flow_shorthand(values),
         "background" => parse_background_shorthand(values),
+        "background-position" => {
+            let positions = parse_layer_positions(values)?;
+            Some(position_entries(Longhand::Background, positions))
+        }
+        "mask" | "-webkit-mask" => {
+            let shorthand = parse_layer_shorthand(values, LayerKind::Mask)?;
+            Some(shorthand.into_entries(Longhand::Mask))
+        }
+        "mask-position" | "-webkit-mask-position" => {
+            let positions = parse_layer_positions(values)?;
+            Some(position_entries(Longhand::Mask, positions))
+        }
         "font" => parse_font_shorthand(values),
         "gap" | "grid-gap" => parse_gap_shorthand(values),
         "text-decoration" => parse_text_decoration_shorthand(values),

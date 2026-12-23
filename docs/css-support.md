@@ -129,8 +129,14 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 
 ## 5. Properti dan shorthand yang didukung
 
-- Color: `color`, `background-color`, `background` (color + keyword/URL
-  gambar yang dikenali); hanya warna yang masuk ke computed style.
+- Color: `color`, `background-color`.
+- Gambar latar: `background`, `background-image` (`url()`), `-position` (juga `-x`/`-y`),
+  `-size`, `-repeat`, `-origin`, dan `-clip`, dengan maksimum 64 lapis. Mask memakai
+  properti yang sama dengan awalan `mask-` atau `-webkit-mask-`. Alamat relatif mengacu
+  ke stylesheet-nya (`StyleEngine::add_author_css_from`).
+- Tumpukan: `z-index`, `visibility` (`collapse` sama dengan `hidden`), `opacity`,
+  `translate`, dan dari `transform` hanya fungsi geser (`translate*()` dan `matrix()`).
+  Fungsi lain sah tetapi tidak berpengaruh, dan geseran sesudahnya diabaikan.
 - Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `width`,
   `height`, `min-width`, `max-width`, `min-height`, `max-height`, `box-sizing`,
   `margin` (+ longhand), `padding` (+ longhand), `border`,
@@ -172,7 +178,7 @@ stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya:
 
 - `width`/`height` pada `img`, `svg`, tabel, sel, `col`, dan `tr` (hanya yang berlaku).
 - `nowrap` pada `td` dan `th`.
-- `bgcolor` pada `body`, tabel, dan bagiannya; `align` dan `valign`.
+- `bgcolor` dan `background` pada `body`, tabel, dan bagiannya; `align` dan `valign`.
 - `align` (`left`/`right`) pada `img` dan `table` menjadi `float`; `clear` pada `br`.
 - `cellpadding`, `cellspacing`, dan `border` pada `table`.
 - `type` pada `ol`, `ul`, dan `li`.
@@ -223,10 +229,11 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   tidak diimplementasikan; at-rule tak dikenal diabaikan.
 - **Nilai:** `env()`, fungsi matematika lain (`round()`, `abs()`, dll.), warna modern
   (`oklch`, `lab`, `color-mix`), dan fungsi gambar tidak menghasilkan computed
-  value (sebagian diterima sebagai token untuk shorthand background tanpa
-  disimpan). `currentColor` didukung terbatas pada properti warna.
-- **Shorthand:** `background` hanya menyimpan warna; layer/gambar/posisi/ukuran
-  tidak disimpan. `font` mensyaratkan ukuran dan family; variasi `font`
+  value. Gradien dan `image-set()` tidak digambar: bila tidak ada `url()` atau warna di
+  sampingnya, declaration dianggap invalid sehingga cadangan sebelumnya berlaku. Mask
+  yang memuat salah satunya selalu diabaikan. `currentColor` didukung terbatas pada properti warna.
+- **Shorthand:** `background-attachment`, `mask-mode`, dan `mask-composite` tidak
+  berpengaruh. `font` mensyaratkan ukuran dan family; variasi `font`
   lanjutan (stretch, variant, oblique angle) tidak didukung. `grid` shorthand
   dan `grid-template-areas` belum ada; `grid-template-columns/rows` hanya daftar
   track tanpa named line, `repeat()`, atau `minmax()`.
@@ -246,10 +253,9 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   bukan token stream asli; cycle/kedalaman dibatasi 32 dan variabel yang gagal
   di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
   tetapi `var()` di dalam nama property atau media/selector tidak didukung.
-- **Computed style:** `opacity` didukung; belum ada penanganan `z-index`,
-  `transform`, `cursor`, unit
+- **Computed style:** belum ada penanganan putaran dan skala pada `transform`,
+  `cursor`, unit
   viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
 - **Layout:** M3 sudah memiliki box tree, line breaking, text measurement,
-  flex/grid, scroll, dan paint; properti M2 yang belum ada (`z-index`,
-  `transform`, dll.) belum dipakai layout/paint.
+  flex/grid, scroll, dan paint.
   Lihat `docs/layout-paint-support.md` untuk detail dan aproksimasi.

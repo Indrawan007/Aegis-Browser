@@ -14,61 +14,89 @@ use aegis_style::{
 
 use crate::text::{is_italic, typeface};
 
+mod images;
+mod stacking;
+
+pub(crate) use images::{StyleImages, Tile, Tiles};
+
+use images::{ImagePlacer, box_area};
+use stacking::{LayeredBox, Stacking};
+
 const MAX_PAINT_DEPTH: usize = 512;
 
 /// Paint a layout tree into a pointer-free display list.
 ///
 /// Scroll offsets are folded into clip/transform commands without mutating
 /// layout geometry. The returned list is balanced and directly validatable by
-/// the compositor.
+/// the compositor. Images that stylesheets refer to are left out.
 #[must_use]
 pub fn build_display_list(
     document: &Document,
     styles: &StyledDocument,
     layout: &LayoutTree,
 ) -> DisplayList {
+    paint_page(document, styles, layout, ImagePlacer::default()).0
+}
+
+fn paint_page(
+    document: &Document,
+    styles: &StyledDocument,
+    layout: &LayoutTree,
+    placer: ImagePlacer<'_>,
+) -> (DisplayList, Tiles) {
     let mut list = DisplayList::new();
-    let viewport_scroll = layout.viewport_scroll();
     let canvas = canvas_background(document, styles);
-    if let Some((_, color)) = canvas {
-        list.fill_rect(layout.viewport.rect(), color);
-    }
     let painter = Painter {
         document,
         styles,
         layout,
         canvas_source: canvas.map(|(node, _)| node),
         around_floats: HashSet::new(),
+        stacking: Stacking::find(document, styles, layout),
+        placer,
     }
     .find_floats();
-    for &root_id in layout.roots() {
-        let fixed = layout
-            .get(root_id)
-            .and_then(|layout_box| layout_box.node)
-            .and_then(|node| styles.get(node))
+    if let Some((_, style)) = canvas {
+        painter.paint_canvas(&mut list, style);
+    }
+    if let Some(&root) = layout.roots().first() {
+        let scroll = layout.viewport_scroll();
+        let fixed = painter
+            .style_of(root)
             .is_some_and(|style| style.position == Position::Fixed);
-        let translated = !fixed && (viewport_scroll.x != 0.0 || viewport_scroll.y != 0.0);
+        let translated = !fixed && (scroll.x != 0.0 || scroll.y != 0.0);
         if translated {
-            list.push_transform(Transform::translation(
-                -viewport_scroll.x,
-                -viewport_scroll.y,
-            ));
+            list.push_transform(Transform::translation(-scroll.x, -scroll.y));
         }
-        painter.paint_box(&mut list, root_id, Context::default());
+        painter.paint_box(&mut list, root, Context::default());
         if translated {
             list.pop_transform();
         }
     }
-    list
+    (list, painter.placer.tiles.into_inner())
 }
 
-/// Build a single-layer compositor frame for a layout tree.
+/// Build a single-layer compositor frame for a layout tree. Images that
+/// stylesheets refer to are left out.
 pub fn build_frame(
     document: &Document,
     styles: &StyledDocument,
     layout: &LayoutTree,
     background: Rgba,
 ) -> Result<CompositorFrame, CompositorError> {
+    let images = StyleImages::new();
+    build_frame_with_images(document, styles, layout, background, &images).map(|(frame, _)| frame)
+}
+
+/// Build a frame that shows `images` where stylesheets refer to them. Also
+/// returns which images it needs at which size.
+pub(crate) fn build_frame_with_images(
+    document: &Document,
+    styles: &StyledDocument,
+    layout: &LayoutTree,
+    background: Rgba,
+    images: &StyleImages,
+) -> Result<(CompositorFrame, Tiles), CompositorError> {
     let viewport = layout.viewport;
     if !viewport.width.is_finite()
         || !viewport.height.is_finite()
@@ -85,19 +113,26 @@ pub fn build_frame(
     };
     let mut frame = CompositorFrame::new(size);
     frame.background = background;
-    let display_list = build_display_list(document, styles, layout);
+    let placer = ImagePlacer {
+        images: Some(images),
+        ..ImagePlacer::default()
+    };
+    let (display_list, tiles) = paint_page(document, styles, layout, placer);
     display_list.validate()?;
     let bounds = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     let mut layer = Layer::new(LayerId(0), bounds, display_list);
     layer.offset = Point::default();
     frame.add_layer(layer);
     frame.validate()?;
-    Ok(frame)
+    Ok((frame, tiles))
 }
 
-/// The element whose background covers the whole canvas, and its color: the
-/// root element, or `<body>` if the root has no background of its own.
-fn canvas_background(document: &Document, styles: &StyledDocument) -> Option<(NodeId, Rgba)> {
+/// The element whose background covers the whole canvas: the root element, or
+/// `<body>` if the root has no background of its own.
+fn canvas_background<'a>(
+    document: &Document,
+    styles: &'a StyledDocument,
+) -> Option<(NodeId, &'a ComputedStyle)> {
     let root = document.document_element()?;
     let body = document
         .node(root)
@@ -108,8 +143,8 @@ fn canvas_background(document: &Document, styles: &StyledDocument) -> Option<(No
         .find(|&child| document.tag_name(child).is_ok_and(|name| name == "body"));
     [Some(root), body].into_iter().flatten().find_map(|node| {
         let style = styles.get(node)?;
-        let color = to_rgba(style.background_color);
-        (style.display != Display::None && !color.is_transparent()).then_some((node, color))
+        let has_background = style.background_color.a > 0 || style.background.has_images();
+        (style.display != Display::None && has_background).then_some((node, style))
     })
 }
 
@@ -136,6 +171,8 @@ struct Painter<'a> {
     canvas_source: Option<NodeId>,
     /// Boxes whose content is painted in several [phases](Phase).
     around_floats: HashSet<LayoutBoxId>,
+    stacking: Stacking,
+    placer: ImagePlacer<'a>,
 }
 
 /// Floating boxes appear above the backgrounds of the blocks that they overlap,
@@ -148,6 +185,66 @@ enum Phase {
 }
 
 impl Painter<'_> {
+    fn style_of(&self, id: LayoutBoxId) -> Option<&ComputedStyle> {
+        self.styles.get(self.layout.get(id)?.node?)
+    }
+
+    /// Paint the background that belongs to the whole page.
+    fn paint_canvas(&self, list: &mut DisplayList, style: &ComputedStyle) {
+        let canvas = self.layout.viewport.rect();
+        list.fill_rect(canvas, to_rgba(style.background_color));
+        let Some(root) = self
+            .document
+            .document_element()
+            .and_then(|root| self.layout.box_for_node(root))
+        else {
+            return;
+        };
+        let scroll = self.layout.viewport_scroll();
+        for layer in style.background.iter().rev() {
+            let mut origin = box_area(root, layer.origin);
+            origin.x -= scroll.x;
+            origin.y -= scroll.y;
+            if let Some(pattern) = self.placer.pattern(layer, origin, canvas) {
+                list.pattern(pattern);
+            }
+        }
+    }
+
+    /// Paint boxes that belong to a stacking context, in the given order.
+    fn paint_layered(&self, list: &mut DisplayList, boxes: &[LayeredBox], context: Context<'_>) {
+        for layered in boxes {
+            if layered.clip.is_some_and(Rect::is_empty) {
+                continue;
+            }
+            let mut offset = layered.offset;
+            if layered.fixed {
+                let scroll = self.layout.viewport_scroll();
+                offset.x += scroll.x;
+                offset.y += scroll.y;
+            }
+            let translated = offset.x != 0.0 || offset.y != 0.0;
+            if let Some(clip) = layered.clip {
+                list.push_clip(clip);
+            }
+            if translated {
+                list.push_transform(Transform::translation(offset.x, offset.y));
+            }
+            let context = Context {
+                parent: layered.parent,
+                strokes: None,
+                ..context
+            };
+            self.paint_box(list, layered.id, context);
+            if translated {
+                list.pop_transform();
+            }
+            if layered.clip.is_some() {
+                list.pop_clip();
+            }
+        }
+    }
+
     /// Find the boxes that contain floating boxes and are painted as a unit.
     fn find_floats(mut self) -> Self {
         let boxes = self.layout.boxes();
@@ -178,7 +275,7 @@ impl Painter<'_> {
     /// it apply to its content as well.
     fn phase(&self, layout_box: &LayoutBox) -> Option<Phase> {
         let style = layout_box.node.and_then(|node| self.styles.get(node));
-        if style.is_some_and(|style| style.position != Position::Static || style.opacity < 1.0) {
+        if self.stacking.is_layered(layout_box.id) {
             return Some(Phase::Content);
         }
         if layout_box.floating {
@@ -201,7 +298,7 @@ impl Painter<'_> {
         context: Context<'_>,
         phase: Phase,
     ) {
-        if context.depth > MAX_PAINT_DEPTH {
+        if context.depth > MAX_PAINT_DEPTH || self.stacking.is_layered(id) {
             return;
         }
         let Some(layout_box) = self.layout.get(id) else {
@@ -253,13 +350,36 @@ impl Painter<'_> {
         if opacity <= 0.0 {
             return;
         }
-        let grouped = opacity < 1.0 && context.opacity_groups < MAX_OPACITY_GROUPS;
+        let mask = style
+            .filter(|style| style.mask.has_images())
+            .map(|style| self.placer.patterns(&style.mask, layout_box));
+        if mask.as_ref().is_some_and(Vec::is_empty) {
+            // Nothing remains without the images.
+            return;
+        }
+        let mut opacity_groups = context.opacity_groups;
+        let grouped = opacity < 1.0 && opacity_groups < MAX_OPACITY_GROUPS;
         if grouped {
             list.push_opacity(opacity);
+            opacity_groups += 1;
+        }
+        let mask = mask.filter(|_| opacity_groups < MAX_OPACITY_GROUPS);
+        let masked = mask.is_some();
+        if let Some(mask) = mask {
+            list.push_mask(mask);
+            opacity_groups += 1;
         }
         if let (Some(node), Some(style)) = (node, style) {
             self.paint_element_decorations(list, layout_box, node, style);
         }
+        let inner = Context {
+            parent: node.or(context.parent),
+            depth: context.depth + 1,
+            opacity_groups,
+            strokes: None,
+        };
+        let (behind, in_front) = self.stacking.around(id);
+        self.paint_layered(list, behind, inner);
 
         // Inline elements neither clip nor scroll.
         let container = node.filter(|_| layout_box.kind != BoxKind::Inline);
@@ -282,12 +402,7 @@ impl Painter<'_> {
             BoxKind::Inline => context.strokes,
             _ => None,
         };
-        let context = Context {
-            parent: node.or(context.parent),
-            depth: context.depth + 1,
-            opacity_groups: context.opacity_groups + usize::from(grouped),
-            strokes,
-        };
+        let context = Context { strokes, ..inner };
         self.paint_strokes(list, id, strokes, TextDecoration::Underline);
         if self.around_floats.contains(&id) {
             for phase in [Phase::Blocks, Phase::Floats, Phase::Content] {
@@ -297,7 +412,9 @@ impl Painter<'_> {
             }
         } else {
             for &child in &layout_box.children {
-                self.paint_box(list, child, context);
+                if !self.stacking.is_layered(child) {
+                    self.paint_box(list, child, context);
+                }
             }
         }
         self.paint_strokes(list, id, strokes, TextDecoration::LineThrough);
@@ -306,6 +423,10 @@ impl Painter<'_> {
         }
         if clip {
             list.pop_clip();
+        }
+        self.paint_layered(list, in_front, inner);
+        if masked {
+            list.pop_mask();
         }
         if grouped {
             list.pop_opacity();
@@ -339,12 +460,19 @@ impl Painter<'_> {
         node: NodeId,
         style: &ComputedStyle,
     ) {
+        if !style.visible {
+            return;
+        }
         if matches!(layout_box.kind, BoxKind::TableRowGroup | BoxKind::TableRow) {
-            self.paint_row_background(list, layout_box, style);
+            self.paint_row_background(list, layout_box, layout_box, style);
             return;
         }
         if self.canvas_source != Some(node) && !layout_box.rect.is_empty() {
-            list.fill_rect(layout_box.rect, to_rgba(style.background_color));
+            let area = box_area(layout_box, style.background.color_clip());
+            list.fill_rect(area, to_rgba(style.background_color));
+            for pattern in self.placer.patterns(&style.background, layout_box) {
+                list.pattern(pattern);
+            }
         }
 
         let own = |side| BorderSource { node, side };
@@ -390,15 +518,17 @@ impl Painter<'_> {
     }
 
     /// Rows and row groups show their background only behind their cells, not in
-    /// the spacing between them.
+    /// the spacing between them. `source` is the box that the background belongs
+    /// to; `layout_box` is a part of it.
     fn paint_row_background(
         &self,
         list: &mut DisplayList,
+        source: &LayoutBox,
         layout_box: &LayoutBox,
         style: &ComputedStyle,
     ) {
         let color = to_rgba(style.background_color);
-        if color.is_transparent() {
+        if color.is_transparent() && !style.background.has_images() {
             return;
         }
         for child in layout_box
@@ -407,9 +537,15 @@ impl Painter<'_> {
             .filter_map(|&id| self.layout.get(id))
         {
             if child.kind == BoxKind::TableRow {
-                self.paint_row_background(list, child, style);
+                self.paint_row_background(list, source, child, style);
             } else if !child.rect.is_empty() {
                 list.fill_rect(child.rect, color);
+                for layer in style.background.iter().rev() {
+                    let origin = box_area(source, layer.origin);
+                    if let Some(pattern) = self.placer.pattern(layer, origin, child.rect) {
+                        list.pattern(pattern);
+                    }
+                }
             }
         }
     }
@@ -425,7 +561,7 @@ impl Painter<'_> {
             return;
         };
         let color = to_rgba(style.color);
-        if color.a == 0 {
+        if color.a == 0 || !style.visible {
             return;
         }
         list.text(TextPaint {
@@ -518,7 +654,7 @@ impl Painter<'_> {
         if text.kind != BoxKind::Text {
             return None;
         }
-        let style = self.styles.get(text.node?)?;
+        let style = self.styles.get(text.node?).filter(|it| it.visible)?;
         let source = match decoration {
             TextDecoration::Underline => style.underline,
             TextDecoration::LineThrough => style.line_through,

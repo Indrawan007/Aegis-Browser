@@ -2,6 +2,7 @@
 //! computed style resolution.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use aegis_css::parser::trim_whitespace;
 use aegis_css::{
@@ -99,6 +100,22 @@ struct Priority {
 struct MatchedDeclaration {
     priority: Priority,
     declaration: Declaration,
+    /// Address of the stylesheet, if it differs from the document.
+    base: Option<Arc<str>>,
+}
+
+/// An author stylesheet with its address, if it differs from the document.
+#[derive(Clone, Debug)]
+struct AuthorSheet {
+    stylesheet: Stylesheet,
+    base: Option<Arc<str>>,
+}
+
+/// Where a rule comes from.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    origin: Origin,
+    base: Option<&'a Arc<str>>,
 }
 
 /// Declarations for an element and for its `::after` pseudo-element.
@@ -211,7 +228,7 @@ impl StyledDocument {
 pub struct StyleEngine {
     user_agent: Stylesheet,
     user_sheets: Vec<Stylesheet>,
-    author_sheets: Vec<Stylesheet>,
+    author_sheets: Vec<AuthorSheet>,
     media: MediaContext,
 }
 
@@ -260,7 +277,10 @@ impl StyleEngine {
     }
 
     pub fn add_author_stylesheet(&mut self, stylesheet: Stylesheet) {
-        self.author_sheets.push(stylesheet);
+        self.author_sheets.push(AuthorSheet {
+            stylesheet,
+            base: None,
+        });
     }
 
     pub fn add_user_css(&mut self, css: &str) {
@@ -268,7 +288,16 @@ impl StyleEngine {
     }
 
     pub fn add_author_css(&mut self, css: &str) {
-        self.author_sheets.push(Stylesheet::parse(css));
+        self.add_author_stylesheet(Stylesheet::parse(css));
+    }
+
+    /// Add a stylesheet that was loaded from an address of its own, which its
+    /// relative addresses refer to.
+    pub fn add_author_css_from(&mut self, css: &str, address: &str) {
+        self.author_sheets.push(AuthorSheet {
+            stylesheet: Stylesheet::parse(css),
+            base: Some(address.into()),
+        });
     }
 
     pub fn clear_author_stylesheets(&mut self) {
@@ -352,7 +381,10 @@ impl StyleEngine {
             document,
             element,
             &self.user_agent,
-            Origin::UserAgent,
+            Source {
+                origin: Origin::UserAgent,
+                base: None,
+            },
             &mut order,
             &mut matched,
         )?;
@@ -361,7 +393,10 @@ impl StyleEngine {
                 document,
                 element,
                 sheet,
-                Origin::User,
+                Source {
+                    origin: Origin::User,
+                    base: None,
+                },
                 &mut order,
                 &mut matched,
             )?;
@@ -376,6 +411,7 @@ impl StyleEngine {
                     order,
                 },
                 declaration,
+                base: None,
             });
             order = order.wrapping_add(1);
         }
@@ -383,8 +419,11 @@ impl StyleEngine {
             self.collect_from_stylesheet(
                 document,
                 element,
-                sheet,
-                Origin::Author,
+                &sheet.stylesheet,
+                Source {
+                    origin: Origin::Author,
+                    base: sheet.base.as_ref(),
+                },
                 &mut order,
                 &mut matched,
             )?;
@@ -400,6 +439,7 @@ impl StyleEngine {
                 matched.element.push(MatchedDeclaration {
                     priority,
                     declaration,
+                    base: None,
                 });
             }
         }
@@ -413,12 +453,12 @@ impl StyleEngine {
         document: &Document,
         element: NodeId,
         stylesheet: &Stylesheet,
-        origin: Origin,
+        source: Source<'_>,
         order: &mut u32,
         matched: &mut MatchedDeclarations,
     ) -> Result<(), StyleError> {
         for rule in &stylesheet.rules {
-            self.collect_rule(document, element, rule, origin, order, matched)?;
+            self.collect_rule(document, element, rule, source, order, matched)?;
         }
         Ok(())
     }
@@ -428,7 +468,7 @@ impl StyleEngine {
         document: &Document,
         element: NodeId,
         rule: &Rule,
-        origin: Origin,
+        source: Source<'_>,
         order: &mut u32,
         matched: &mut MatchedDeclarations,
     ) -> Result<(), StyleError> {
@@ -473,7 +513,7 @@ impl StyleEngine {
                     };
                     for declaration in declarations {
                         let priority = Priority {
-                            rank: cascade_rank(origin, declaration.important, false),
+                            rank: cascade_rank(source.origin, declaration.important, false),
                             specificity,
                             order: *order,
                         };
@@ -481,6 +521,7 @@ impl StyleEngine {
                         matched.push(MatchedDeclaration {
                             priority,
                             declaration: declaration.clone(),
+                            base: source.base.cloned(),
                         });
                     }
                 }
@@ -488,7 +529,7 @@ impl StyleEngine {
             Rule::Media(media) => {
                 if media.query.matches(&self.media) {
                     for rule in &media.rules {
-                        self.collect_rule(document, element, rule, origin, order, matched)?;
+                        self.collect_rule(document, element, rule, source, order, matched)?;
                     }
                 }
             }
@@ -541,7 +582,16 @@ impl StyleEngine {
             let mut apply =
                 |name: &str, values: &[ComponentValue]| match parse_declaration_value(name, values)
                 {
-                    Some(entries) => winners.extend(entries),
+                    Some(mut entries) => {
+                        for (_, value) in &mut entries {
+                            if let (SpecifiedValue::Layers(layers), Some(base)) =
+                                (value, &item.base)
+                            {
+                                layers.set_base(base);
+                            }
+                        }
+                        winners.extend(entries);
+                    }
                     None if contains_var => apply_unset(name, &mut winners),
                     None => {}
                 };
@@ -665,6 +715,12 @@ fn presentational_hints(
     if is_table_part || matches!(tag, "table" | "body") {
         if let Some(color) = attribute("bgcolor")?.and_then(parse_legacy_color) {
             hint("background-color", &color);
+        }
+        if let Some(address) = attribute("background")?.map(str::trim)
+            && !address.is_empty()
+        {
+            let address = escape_string(address);
+            hint("background-image", &format!("url(\"{address}\")"));
         }
     }
     if let Some(align) = attribute("align")? {
@@ -1343,6 +1399,20 @@ fn apply_longhand(
         (Longhand::BackgroundColor, SpecifiedValue::Color(spec)) => {
             style.background_color = resolve_color(*spec, style.color);
         }
+        (Longhand::Background(field), SpecifiedValue::Layers(value)) => {
+            Arc::make_mut(&mut style.background).set(field, value, context);
+        }
+        (Longhand::Mask(field), SpecifiedValue::Layers(value)) => {
+            Arc::make_mut(&mut style.mask).set(field, value, context);
+        }
+        (Longhand::Visibility, SpecifiedValue::Visibility(value)) => style.visible = *value,
+        (Longhand::ZIndex, SpecifiedValue::ZIndex(value)) => style.z_index = *value,
+        (Longhand::Transform, SpecifiedValue::Transform(value)) => {
+            style.transform = resolve_translations(value.as_deref(), context);
+        }
+        (Longhand::Translate, SpecifiedValue::Transform(value)) => {
+            style.translate = resolve_translations(value.as_deref(), context);
+        }
         (Longhand::Display, SpecifiedValue::Display(value)) => style.display = *value,
         (Longhand::Position, SpecifiedValue::Position(value)) => style.position = *value,
         (Longhand::Float, SpecifiedValue::Float(value)) => style.float = *value,
@@ -1588,7 +1658,7 @@ fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
     }
 }
 
-fn resolve_size(value: &SpecifiedSize, context: &LengthContext) -> Size {
+pub(crate) fn resolve_size(value: &SpecifiedSize, context: &LengthContext) -> Size {
     match value {
         SpecifiedSize::Auto => Size::Auto,
         SpecifiedSize::Length(length) => match length.compute(context) {
@@ -1602,12 +1672,26 @@ fn resolve_size(value: &SpecifiedSize, context: &LengthContext) -> Size {
 fn resolve_margin(value: &SpecifiedMargin, context: &LengthContext) -> MarginValue {
     match value {
         SpecifiedMargin::Auto => MarginValue::Auto,
-        SpecifiedMargin::Length(length) => match length.compute(context) {
-            LengthPercentage::Length(length) => MarginValue::Px(length.value),
-            LengthPercentage::Percent(percent) => MarginValue::Percent(percent),
-            LengthPercentage::Calc(calc) => MarginValue::Calc(calc),
-        },
+        SpecifiedMargin::Length(length) => resolve_distance(length, context),
     }
+}
+
+/// A length or percentage that can be negative.
+pub(crate) fn resolve_distance(value: &LengthPercentage, context: &LengthContext) -> MarginValue {
+    match value.compute(context) {
+        LengthPercentage::Length(length) => MarginValue::Px(length.value),
+        LengthPercentage::Percent(percent) => MarginValue::Percent(percent),
+        LengthPercentage::Calc(calc) => MarginValue::Calc(calc),
+    }
+}
+
+fn resolve_translations(
+    value: Option<&[[LengthPercentage; 2]]>,
+    context: &LengthContext,
+) -> Option<Vec<[MarginValue; 2]>> {
+    let resolve = |value: &LengthPercentage| resolve_distance(value, context);
+    let translations = value?.iter().map(|value| value.each_ref().map(resolve));
+    Some(translations.collect())
 }
 
 fn resolve_padding(value: &LengthPercentage, context: &LengthContext) -> PaddingValue {
@@ -1689,6 +1773,16 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
     match longhand {
         Longhand::Color => target.color = source.color,
         Longhand::BackgroundColor => target.background_color = source.background_color,
+        Longhand::Background(field) => {
+            Arc::make_mut(&mut target.background).copy_field(&source.background, field);
+        }
+        Longhand::Mask(field) => {
+            Arc::make_mut(&mut target.mask).copy_field(&source.mask, field);
+        }
+        Longhand::Visibility => target.visible = source.visible,
+        Longhand::ZIndex => target.z_index = source.z_index,
+        Longhand::Transform => target.transform.clone_from(&source.transform),
+        Longhand::Translate => target.translate.clone_from(&source.translate),
         Longhand::Display => target.display = source.display,
         Longhand::Position => target.position = source.position,
         Longhand::Float => target.float = source.float,

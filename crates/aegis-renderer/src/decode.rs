@@ -2,6 +2,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use aegis_compositor::ImageBitmap;
+use aegis_core::Size;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::svg::{SvgImage, looks_like_svg};
@@ -24,11 +25,32 @@ pub enum ImageError {
     InvalidSvg(String),
 }
 
-/// An image that can be shown in an `<img>` element.
+/// An image that can be shown in an `<img>` element or that a stylesheet refers to.
 #[derive(Clone, Debug)]
 pub enum LoadedImage {
     Bitmap(Arc<ImageBitmap>),
     Svg(Arc<SvgImage>),
+}
+
+impl LoadedImage {
+    /// Natural size in CSS pixels.
+    pub(crate) fn size(&self) -> Size {
+        match self {
+            Self::Bitmap(image) => Size {
+                width: image.width() as f32,
+                height: image.height() as f32,
+            },
+            Self::Svg(image) => image.size(),
+        }
+    }
+
+    /// Whether the size is more than a proportion.
+    pub(crate) fn has_natural_size(&self) -> bool {
+        match self {
+            Self::Bitmap(_) => true,
+            Self::Svg(image) => image.has_natural_size(),
+        }
+    }
 }
 
 impl From<Arc<ImageBitmap>> for LoadedImage {

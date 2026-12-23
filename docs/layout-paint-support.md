@@ -20,7 +20,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `aegis-text`, dan `aegis-compositor` (serta `aegis-core`/`aegis-css` untuk tipe
   pendukung). Renderer hanya bekerja pada dokumen in-memory dan tidak mengakses
   jaringan; pemanggil mengambil gambar dan stylesheet eksternal, lalu menyerahkan
-  gambar lewat `load_image` dan `Renderer::set_image`. Decoding memakai crate
+  gambar lewat `load_image`, `Renderer::set_image`, dan `Renderer::set_style_image`. Decoding memakai crate
   `image` dengan hanya PNG dan JPEG aktif. SVG digambar dengan crate `resvg` tanpa
   fitur bawaannya, yaitu tanpa teks, font sistem, dan gambar di dalam SVG.
 - Semua crate memakai `#![forbid(unsafe_code)]`, edition 2024, dan tidak
@@ -58,9 +58,11 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 - `DisplayList` berisi `FillRect`, `Border(PaintBorder)`, `Text(TextPaint)`,
   `Image`, `PushClip`/`PopClip`, `PushTransform`/`PopTransform` (translasi
-  dan skala axis-aligned), dan `PushOpacity`/`PopOpacity`. `validate()` memeriksa
-  keseimbangan stack (clip dan transform harus ditutup di dalam grup opacity yang
-  sama), angka finite, batas item (1.000.000), nesting (64), dan ukuran teks.
+  dan skala axis-aligned), `PushOpacity`/`PopOpacity`, `Pattern` (gambar yang diulang
+  dalam satu area), dan `PushMask`/`PopMask`. `validate()` memeriksa
+  keseimbangan stack (clip dan transform harus ditutup di dalam grup opacity atau mask
+  yang sama), angka finite, batas item (1.000.000), nesting (2048 untuk clip dan
+  transform, 64 untuk opacity dan mask bersama-sama), dan ukuran teks.
 - `CompositorFrame` berisi ukuran, warna background, `Layer` (bounds, offset,
   display list), dan rect damage. Validasi membatasi ukuran frame, jumlah
   layer (4096), jumlah damage rect (100.000), serta item/teks.
@@ -83,6 +85,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   Dirty flag dari DOM digabung dengan dirty internal; style hanya dihitung
   ulang bila perlu, layout hanya bila style/ukuran berubah, dan paint hanya
   bila frame perlu dibangun ulang. Scroll hanya menandai paint.
+- `missing_style_images()` menyebut gambar dari CSS yang dipakai layout terakhir tetapi
+  belum diserahkan; `set_style_image` menyerahkannya tanpa layout ulang.
+  `set_stylesheet_url` mencatat asal isi sebuah `<style>` untuk alamat relatif.
 - `render_html(html, css, viewport)` adalah pintasan parse-style-layout-paint.
 - `paint::{build_display_list, build_frame}` dapat dipanggil langsung untuk
   mengubah `LayoutTree` menjadi display list/frame.
@@ -131,6 +136,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   didukung, termasuk `width`/`height: auto` saat kedua sisi ditentukan.
   Inset `auto` memakai origin containing block sebagai aproksimasi static
   position.
+- `transform` dan `translate` menggeser box beserta subtree setelah layout, dengan
+  persentase terhadap ukuran box itu sendiri. Elemen itu juga menjadi containing block
+  untuk isi `absolute` dan `fixed`. Putaran, skala, dan `skew` tidak berpengaruh.
 - `overflow: auto|scroll|hidden` membentuk scroll container; overflow yang
   terlihat dihitung dari descendant dan dipakai untuk clamp scroll. `visible`
   tidak dapat di-scroll.
@@ -301,12 +309,23 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ### Paint, compositor, dan rasterisasi
 
-- Paint menggambar background color, border per sisi, teks beserta garis bawah
+- Paint menggambar warna dan gambar latar, border per sisi, teks beserta garis bawah
   dan coretnya, dan gambar `img`; background root (atau `<body>`) mengisi seluruh
   viewport. Clipping overflow dan translasi scroll diterapkan lewat
-  display list. Belum ada gradient CSS, `border-radius`, `box-shadow`,
-  z-index/stacking context, transform CSS, atau layerisasi kompleks; renderer
-  saat ini menghasilkan satu layer frame.
+  display list. Belum ada gradient CSS, `border-radius`, `box-shadow`, atau
+  layerisasi kompleks; renderer saat ini menghasilkan satu layer frame.
+- Gambar latar mendukung beberapa lapis, posisi, ukuran, pengulangan (termasuk
+  `space` dan `round`), serta `origin` dan `clip`. SVG digambar pada ukuran tampilnya.
+  Gambar yang gagal dimuat tidak meninggalkan placeholder.
+- `mask-image` memotong elemen beserta isinya: yang tersisa hanya bagian di belakang
+  pixel mask yang tidak transparan. Selama gambarnya belum ada, elemen tidak tampil.
+- Urutan tumpukan mengikuti stacking context: `z-index` negatif, isi biasa, lalu elemen
+  yang diposisikan menurut `z-index` dan urutan dokumen. `opacity`, `transform`, mask,
+  `fixed`, `sticky`, dan `z-index` pada item flex/grid juga membentuknya. `z-index` pada
+  elemen inline belum mengubah urutan elemen itu sendiri. Box absolute yang containing
+  block-nya berada di luar induk ber-`opacity` ikut tumpukan containing block itu.
+- `visibility: hidden` menyembunyikan elemen tanpa mengubah layout; anak yang
+  `visible` tetap tampil.
 - `SoftwareRasterizer` memakai blend source-over dengan coverage untuk tepi
   fractional, coverage glyph dengan posisi horizontal subpixel (1/4 px) dan
   baseline dibulatkan ke pixel. Tepi gambar dibulatkan ke pixel; gambar yang
@@ -315,7 +334,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - `opacity` berlaku pada elemen beserta isinya sebagai satu grup. Box absolute/fixed
   yang digambar di luar induknya memakai opacity induk itu, tetapi dicampur sebagai
   grup terpisah, sehingga bagian yang bertumpuk tampak lebih pekat. Di atas 64 grup
-  bersarang, opacity diabaikan.
+  bersarang, opacity dan mask diabaikan.
 - Frame dapat di-encode/decode dengan format `AEGISFR1`; decoder membatasi
   alokasi berdasarkan ukuran input dan memvalidasi ulang frame.
 
@@ -336,14 +355,14 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ## 4. Batasan dan deviasi yang diketahui
 
 - Belum ada `object-fit`, `tab-size`, `overflow-wrap`, `text-overflow`,
-  `vertical-align` di luar tabel, `z-index`, `transform` CSS,
+  `vertical-align` di luar tabel, putaran dan skala `transform`,
   pseudo-element, atau animasi/transition.
 - Static position untuk absolute/fixed dengan inset `auto` belum menghitung
   posisi flow asli; nilainya memakai origin containing block.
 - Margin persen yang di-collapse melalui parent dihitung terhadap lebar container
   luar, bukan parent itu sendiri.
-- Gambar hanya PNG, JPEG, dan SVG dari `<img src>`: belum ada GIF, WebP, `srcset`,
-  `<picture>`, `background-image`, atau teks `alt`. Profil warna diabaikan.
+- Gambar hanya PNG, JPEG, dan SVG: belum ada GIF, WebP, `srcset`,
+  `<picture>`, atau teks `alt`. Profil warna diabaikan.
 - Absolute/fixed di dalam flex/grid tidak memengaruhi track; namun karena
   layout parent sudah selesai saat out-of-flow diproses, kontribusinya ke
   scroll overflow dihitung melalui refresh metrik akhir.
@@ -360,19 +379,19 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   margin collapse, `max-width`, `min-height`/`max-height`, `box-sizing`, `calc()`,
   `white-space`, tabel, penanda daftar, ukuran gambar dan SVG, box elemen inline, inline wrapping/overlong split, `<br>` dan `text-align`,
   inline-block flow, flex grow/column/wrap/anonymous text, grid px/fr/auto/
-  gap/align, positioning relatif/absolute/fixed, overflow dan scroll clamp,
+  gap/align, positioning relatif/absolute/fixed, `transform`, overflow dan scroll clamp,
   viewport scroll, text metrics, resource limit, malformed HTML/CSS smoke,
   dan whitespace intrinsic sizing.
 - `crates/aegis-compositor/tests/compositor.rs`: blend coverage, display-list
   validasi/bounds, frame encode/decode roundtrip, mutasi byte malformed,
-  raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar, skala gambar, grup opacity,
+  raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar, skala gambar, pola gambar, mask, grup opacity,
   serta penolakan frame oversized.
 - `crates/aegis-text/tests/text.rs`: pemetaan keluarga, metrik, cakupan karakter,
   font cadangan dan tebal buatan, bentuk dan posisi glyph, karakter tak terlihat, serta batas ukuran.
 - `crates/aegis-renderer/tests/renderer.rs`: pipeline end-to-end, ekstraksi
   `<style>` dan media query viewport, invalidasi DOM bertahap, scroll
   viewport/container tanpa relayout, scroll offset bertahan setelah relayout,
-  malformed HTML/CSS, garis dekorasi teks, latar dan border tabel, background kanvas, opacity, decoding gambar
+  malformed HTML/CSS, garis dekorasi teks, latar dan border tabel, background kanvas, gambar latar, mask, urutan tumpukan, `visibility`, opacity, decoding gambar
   beserta batasnya, SVG termasuk yang dibuat untuk menghabiskan memori, dan golden layout/pixel hash dengan fixture
   `tests/corpus/golden.{html,css}`.
 - `fuzz/fuzz_targets/image_decode.rs`: byte sembarang → decoder PNG/JPEG atau SVG

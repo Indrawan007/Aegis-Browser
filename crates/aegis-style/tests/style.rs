@@ -2,10 +2,10 @@ use aegis_css::{Color, ColorScheme, MediaContext, MediaType};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, Clear, ComputedStyle, Direction, Display,
-    FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate,
-    JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow, PaddingValue, Size,
-    StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderStyle, BoxArea, BoxSizing, Clear, ComputedStyle, Direction,
+    Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate,
+    ImageRepeat, ImageSize, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
+    PaddingValue, Size, StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 fn parse(html: &str) -> Document {
@@ -1107,4 +1107,236 @@ fn clearfix_is_recognized() {
         "x",
     );
     assert_eq!(style.width, Size::Px(5.0));
+}
+
+/// Describe the layers of an element with `css` as `url x y size repeat`.
+fn layers(css: &str) -> Vec<String> {
+    let distance = |value: &MarginValue| match value {
+        MarginValue::Px(value) => format!("{value}px"),
+        MarginValue::Percent(value) => format!("{value}%"),
+        other => format!("{other:?}"),
+    };
+    let side = |value: &Size| match value {
+        Size::Auto => "auto".to_owned(),
+        Size::Px(value) => format!("{value}px"),
+        Size::Percent(value) => format!("{value}%"),
+        Size::Calc(_) => "calc".to_owned(),
+    };
+    let style = computed("<div id=a></div>", &format!("#a {{ {css} }}"), "a");
+    let describe = |layer: aegis_style::ImageLayer<'_>| {
+        let [x, y] = layer.position.map(|position| {
+            let end = if position.from_end { "-" } else { "" };
+            format!("{end}{}", distance(&position.offset))
+        });
+        let size = match layer.size {
+            ImageSize::Explicit(width, height) => format!("{}/{}", side(width), side(height)),
+            other => format!("{other:?}"),
+        };
+        let repeat = layer.repeat.map(|repeat| match repeat {
+            ImageRepeat::Repeat => 'r',
+            ImageRepeat::NoRepeat => 'n',
+            ImageRepeat::Round => 'o',
+            ImageRepeat::Space => 's',
+        });
+        let url = layer.image.map_or("-", |image| &*image.url);
+        format!("{url} {x} {y} {size} {}{}", repeat[0], repeat[1])
+    };
+    style.background.iter().map(describe).collect()
+}
+
+#[test]
+fn background_images_are_parsed_in_layers() {
+    let first = |css: &str| layers(css).swap_remove(0);
+    assert_eq!(layers(""), ["- 0% 0% auto/auto rr"]);
+    assert_eq!(
+        first("background-image: url( a.png )"),
+        "a.png 0% 0% auto/auto rr"
+    );
+    assert_eq!(
+        layers("background: url('a.png')no-repeat center/2em, #fff url(b.svg) right 5px top"),
+        ["a.png 50% 50% 32px/auto nn", "b.svg -5px 0% auto/auto rr"]
+    );
+    // Shorter lists start over.
+    assert_eq!(
+        layers(
+            "background-image: url(a), none, url(c); background-repeat: repeat-x, space round;
+             background-size: cover; background-position: 1px 10%, bottom"
+        ),
+        [
+            "a 1px 10% Cover rn",
+            "- 50% 100% Cover so",
+            "c 1px 10% Cover rn"
+        ]
+    );
+    for (value, expected) in [
+        ("left", "0% 50%"),
+        ("top", "50% 0%"),
+        ("top right", "100% 0%"),
+        ("center 3px", "50% 3px"),
+        ("bottom 10% right 3px", "-3px -10%"),
+        ("center bottom 4px", "50% -4px"),
+        // Invalid values have no effect.
+        ("top top", "0% 0%"),
+        ("3px left", "0% 0%"),
+        ("left 3px right 3px", "0% 0%"),
+        ("1px 2px 3px", "0% 0%"),
+    ] {
+        let layer = first(&format!("background-position: {value}"));
+        assert_eq!(layer, format!("- {expected} auto/auto rr"), "{value}");
+    }
+}
+
+#[test]
+fn background_shorthand_resets_and_rejects_unknown_parts() {
+    let html = "<div id=a></div>";
+    let style = computed(
+        html,
+        "#a { background: url(a) red content-box; background: border-box padding-box blue; }",
+        "a",
+    );
+    assert_eq!(style.background_color, Color::rgb(0, 0, 255));
+    assert!(!style.background.has_images());
+    assert_eq!(style.background.color_clip(), BoxArea::Padding);
+    let layer = style.background.iter().next().expect("layer");
+    assert_eq!(
+        (layer.origin, layer.clip),
+        (BoxArea::Border, BoxArea::Padding)
+    );
+
+    for invalid in [
+        "red, url(a)",
+        "red blue",
+        "url(a) url(b)",
+        "url(a),",
+        "cover",
+        "center / ",
+        "center / -1px",
+        "nonsense",
+    ] {
+        let css = format!("#a {{ background: green; background: {invalid} }}");
+        let style = computed(html, &css, "a");
+        assert_eq!(style.background_color, Color::rgb(0, 128, 0), "{invalid}");
+        assert!(!style.background.has_images(), "{invalid}");
+    }
+
+    // Gradients cannot be shown, so that an earlier image or the color remains.
+    let images = layers("background: url(a); background: linear-gradient(red, blue)");
+    assert_eq!(images, ["a 0% 0% auto/auto rr"]);
+    let images = layers("background: linear-gradient(red, blue), url(a)");
+    assert_eq!(images.len(), 2);
+    let css = "#a { background: linear-gradient(to top, #000, #fff) red }";
+    assert_eq!(
+        computed(html, css, "a").background_color,
+        Color::rgb(255, 0, 0)
+    );
+}
+
+#[test]
+fn image_addresses_refer_to_their_stylesheet() {
+    let document = parse("<body background=' page.png ' id=body><div id=a></div>");
+    let mut engine = StyleEngine::new();
+    engine.add_author_css("#a { background: url(a.png) }");
+    engine.add_author_css_from(
+        "#a { --icon: url(b.png); mask-image: var(--icon) }",
+        "https://example.com/css/site.css",
+    );
+    let style = computed_for_with_engine(&engine, &document, "a");
+    let background = style.background.iter().next().and_then(|it| it.image);
+    let background = background.expect("background");
+    assert_eq!(
+        (&*background.url, background.base.as_deref()),
+        ("a.png", None)
+    );
+    let mask = style.mask.iter().next().and_then(|it| it.image);
+    let mask = mask.expect("mask");
+    assert_eq!(&*mask.url, "b.png");
+    assert_eq!(
+        mask.base.as_deref(),
+        Some("https://example.com/css/site.css")
+    );
+
+    let body = computed_for_with_engine(&engine, &document, "body");
+    let image = body.background.iter().next().and_then(|it| it.image);
+    assert_eq!(&*image.expect("image").url, "page.png");
+}
+
+#[test]
+fn masks_accept_the_webkit_prefix() {
+    let mask = |css: &str| {
+        let style = computed("<div id=a></div>", &format!("#a {{ {css} }}"), "a");
+        style.mask
+    };
+    let prefixed = mask("-webkit-mask: url(a) no-repeat center/contain");
+    assert_eq!(prefixed, mask("mask: center/contain url(a) no-repeat"));
+    let longhands = "-webkit-mask-image: url(a); -webkit-mask-size: contain;
+        -webkit-mask-repeat: no-repeat; -webkit-mask-position: center";
+    assert_eq!(prefixed, mask(longhands));
+    // A part of a mask would hide too much.
+    assert!(!mask("mask: url(a), linear-gradient(#000, #0000)").has_images());
+    assert!(!mask("mask-image: url(#shape)").has_images());
+}
+
+#[test]
+fn stacking_and_visibility_are_parsed() {
+    let html = "<div id=a><p id=b></p></div>";
+    let style = computed(html, "#a { z-index: -3; visibility: hidden }", "a");
+    assert_eq!((style.z_index, style.visible), (Some(-3), false));
+    let child = computed(html, "#a { z-index: -3; visibility: hidden }", "b");
+    assert_eq!((child.z_index, child.visible), (None, false));
+    let css = "#a { z-index: 2; z-index: 1.5; visibility: collapse } #b { visibility: visible }";
+    assert_eq!(computed(html, css, "a").z_index, Some(2));
+    assert!(computed(html, css, "b").visible);
+    assert_eq!(
+        computed(html, "#a { z-index: 2; z-index: auto }", "a").z_index,
+        None
+    );
+}
+
+#[test]
+fn transforms_keep_only_movements() {
+    use MarginValue::{Percent, Px};
+    let transform = |css: &str| {
+        let css = format!("#a {{ {css} }}");
+        computed("<div id=a></div>", &css, "a").transform
+    };
+    assert_eq!(transform(""), None);
+    assert_eq!(transform("transform: none"), None);
+    for (value, expected) in [
+        ("translate(1px)", vec![[Px(1.0), Px(0.0)]]),
+        ("translate(-50%, 1em)", vec![[Percent(-50.0), Px(16.0)]]),
+        (
+            "translateX(1px) translateY(2%)",
+            vec![[Px(1.0), Px(0.0)], [Px(0.0), Percent(2.0)]],
+        ),
+        ("translate3d(1px, 2px, 3px)", vec![[Px(1.0), Px(2.0)]]),
+        ("matrix(1, 0, 0, 1, 5, 6)", vec![[Px(5.0), Px(6.0)]]),
+        (
+            "translate(1px) rotate(45deg) translate(9px)",
+            vec![[Px(1.0), Px(0.0)]],
+        ),
+        ("scale(2)", vec![]),
+    ] {
+        assert_eq!(
+            transform(&format!("transform: {value}")),
+            Some(expected),
+            "{value}"
+        );
+    }
+    for invalid in [
+        "translate()",
+        "translate(1px 2px)",
+        "translate(1)",
+        "move(1px)",
+        "1px",
+    ] {
+        assert_eq!(
+            transform(&format!("transform: {invalid}")),
+            None,
+            "{invalid}"
+        );
+    }
+    let calc = transform("--w: 10px; transform: translateX(calc(0px - var(--w) - 5px))");
+    assert_eq!(calc, Some(vec![[Px(-15.0), Px(0.0)]]));
+    let style = computed("<div id=a></div>", "#a { translate: 10px 20% }", "a");
+    assert_eq!(style.translate, Some(vec![[Px(10.0), Percent(20.0)]]));
 }
