@@ -56,81 +56,6 @@ jobs:
       - name: shot1dpng
         if: always()
         run: python3 .github/emit.py shot1dpng shot1.b 3
-      - name: sites
-        if: always()
-        run: |
-          for x in "2 760 500 https://example.com" "3 900 900 https://news.ycombinator.com" "4 1000 900 https://en.wikipedia.org/wiki/Jakarta" "5 1000 800 https://www.rust-lang.org" "6 1000 800 https://doc.rust-lang.org/book/ch03-02-data-types.html"; do
-            set -- $x
-            (time timeout 100 ./target/debug/aegis-snapshot --no-sandbox --width $2 --height $3 $4 shot$1.png) > o.txt 2>&1 || true
-            cut -c1-300 o.txt | tail -25 >> sites.txt
-          done
-          python3 .github/emit.py sites sites.txt; python3 .github/q.py; for n in 2 3 4 5 6; do base64 -w0 shot$n.png > shot$n.b || true; ls -l shot$n.png || true; done
-      - name: s2
-        if: always()
-        run: python3 .github/emit.py shot2png shot2.b 0
-      - name: s2b
-        if: always()
-        run: python3 .github/emit.py shot2bpng shot2.b 1
-      - name: s3
-        if: always()
-        run: python3 .github/emit.py shot3png shot3.b 0
-      - name: s3b
-        if: always()
-        run: python3 .github/emit.py shot3bpng shot3.b 1
-      - name: s3c
-        if: always()
-        run: python3 .github/emit.py shot3cpng shot3.b 2
-      - name: s3d
-        if: always()
-        run: python3 .github/emit.py shot3dpng shot3.b 3
-      - name: s3e
-        if: always()
-        run: python3 .github/emit.py shot3epng shot3.b 4
-      - name: s4
-        if: always()
-        run: python3 .github/emit.py shot4png shot4.b 0
-      - name: s4b
-        if: always()
-        run: python3 .github/emit.py shot4bpng shot4.b 1
-      - name: s4c
-        if: always()
-        run: python3 .github/emit.py shot4cpng shot4.b 2
-      - name: s4d
-        if: always()
-        run: python3 .github/emit.py shot4dpng shot4.b 3
-      - name: s4e
-        if: always()
-        run: python3 .github/emit.py shot4epng shot4.b 4
-      - name: s5
-        if: always()
-        run: python3 .github/emit.py shot5png shot5.b 0
-      - name: s5b
-        if: always()
-        run: python3 .github/emit.py shot5bpng shot5.b 1
-      - name: s5c
-        if: always()
-        run: python3 .github/emit.py shot5cpng shot5.b 2
-      - name: s5d
-        if: always()
-        run: python3 .github/emit.py shot5dpng shot5.b 3
-      - name: s5e
-        if: always()
-        run: python3 .github/emit.py shot5epng shot5.b 4
-      - name: s6
-        if: always()
-        run: python3 .github/emit.py shot6png shot6.b 0
-      - name: s6b
-        if: always()
-        run: python3 .github/emit.py shot6bpng shot6.b 1
-      - name: s6c
-        if: always()
-        run: python3 .github/emit.py shot6cpng shot6.b 2
-      - name: s6d
-        if: always()
-        run: python3 .github/emit.py shot6dpng shot6.b 3
-      - name: s6e
-        if: always()
-        run: python3 .github/emit.py shot6epng shot6.b 4
       - name: deny
         if: always()
         run: |
@@ -138,3 +63,38 @@ jobs:
           ./cargo-deny --color never check --hide-inclusion-graph > a.txt 2>&1 && r=0 || r=$?
           grep -vE '^warning.duplicate' a.txt | grep -E -A25 '^error|unmaintained|advisories' > o.txt || true; echo "exit $r" >> o.txt
           python3 .github/emit.py deny o.txt
+  sites:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {n: 2, u: "760 500 https://example.com"}
+          - {n: 3, u: "900 900 https://news.ycombinator.com"}
+          - {n: 4, u: "1000 900 https://en.wikipedia.org/wiki/Jakarta"}
+          - {n: 5, u: "1000 800 https://www.rust-lang.org"}
+          - {n: 6, u: "1000 800 https://doc.rust-lang.org/book/ch03-02-data-types.html"}
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {shared-key: sites}
+      - name: site
+        run: |
+          pip install --break-system-packages pillow
+          mkdir -p /tmp/keep; cp .github/*.py /tmp/keep
+          cargo build -q -p aegis-snapshot; cp target/debug/aegis-snapshot /tmp/keep/new
+          git checkout -q origin/main; cargo build -q -p aegis-snapshot; cp target/debug/aegis-snapshot /tmp/keep/old
+          set -- ${{ matrix.u }}; n=${{ matrix.n }}
+          for v in old new; do
+            (time timeout 100 /tmp/keep/$v --no-sandbox --width $1 --height $2 $3 shot$n.png) > o.txt 2>&1 || true
+            echo "== $v"; cut -c1-300 o.txt | tail -25
+          done > sites.txt
+          python3 /tmp/keep/emit.py site$n sites.txt; python3 /tmp/keep/q.py; base64 -w0 shot$n.png > shot.b
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}png shot.b 0
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}bpng shot.b 1
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}cpng shot.b 2
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}dpng shot.b 3
