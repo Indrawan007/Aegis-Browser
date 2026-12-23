@@ -819,9 +819,30 @@ fn hostile_drawings_do_not_exhaust_the_machine() {
 #[test]
 fn mixed_directions_keep_every_character() {
     const PARTS: [&str; 24] = [
-        "ab", "12", "بيت", "سنة٢٠٢٤", "אב", "(", ")", "،", "中文", "\u{200d}", "\u{202e}",
-        "\u{2067}", "\u{2069}", "\u{202c}", "كَ", " ", " ", " ", "<b dir=rtl>", "<i class=box>",
-        "<bdo dir=ltr>", "</b>", "</i>", "<br>",
+        "ab",
+        "12",
+        "بيت",
+        "سنة٢٠٢٤",
+        "אב",
+        "(",
+        ")",
+        "،",
+        "中文",
+        "\u{200d}",
+        "\u{202e}",
+        "\u{2067}",
+        "\u{2069}",
+        "\u{202c}",
+        "كَ",
+        " ",
+        " ",
+        " ",
+        "<u dir=rtl>",
+        "<a class=box>",
+        "<bdo dir=ltr>",
+        "</u>",
+        "</a>",
+        "<br>",
     ];
     let visible = |text: &str| {
         let mut chars: Vec<char> = text
@@ -857,10 +878,9 @@ fn mixed_directions_keep_every_character() {
             };
             painted.push_str(text);
             let typeface = Typeface::new(FontFamily::Serif, 400, false);
-            let is_bold = html.contains("<b ");
             let drawn = typeface.text_width(text, 16.0);
             assert!(
-                is_bold || (layout_box.rect.width - drawn).abs() < 0.1,
+                (layout_box.rect.width - drawn).abs() < 0.1,
                 "{text:?}: {drawn} instead of {} in {html}",
                 layout_box.rect.width
             );
