@@ -90,6 +90,13 @@ jobs:
       - name: shot3dpng
         if: always()
         run: python3 .github/emit.py shot3dpng shot3.b 3
+      - name: speed
+        if: always()
+        run: |
+          git fetch -q --depth 1 origin main && git worktree add -q ../m FETCH_HEAD
+          (cd ../m && cargo build -q -p aegis-snapshot) ; cargo build -q -p aegis-snapshot
+          for i in 1 2 3; do for d in ../m .; do echo "$d" >> t.txt; (time $d/target/debug/aegis-snapshot --no-sandbox --width 860 --height 700 https://zh.wikipedia.org/wiki/Firefox x.png) 2>&1 | grep -E "user|real" >> t.txt; done; done
+          python3 .github/emit.py speed t.txt
       - name: site
         if: always()
         run: |

@@ -117,8 +117,16 @@ fn ink_scales_with_size_and_survives_subpixel_offsets() {
 #[test]
 fn invisible_and_missing_characters() {
     for ch in [
-        '\n', '\r', '\u{ad}', '\u{200b}', '\u{202e}', '\u{fe0f}', '\u{feff}',
-        '\u{20e3}', '\u{1f3fd}', '\u{e0067}',
+        '\n',
+        '\r',
+        '\u{ad}',
+        '\u{200b}',
+        '\u{202e}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{20e3}',
+        '\u{1f3fd}',
+        '\u{e0067}',
     ] {
         assert_eq!(sans().advance(ch, 16.0), 0.0, "{ch:?}");
         assert!(sans().rasterize(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");

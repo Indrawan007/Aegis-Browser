@@ -34,14 +34,12 @@ fn first_segment_len(text: &str) -> usize {
 }
 
 fn can_break(before: char, after: char) -> bool {
-    if attaches_to_previous(after) || attaches_to_next(before) {
-        return false;
-    }
     // Two of these form a flag.
-    if is_regional_indicator(before) && is_regional_indicator(after) {
-        return false;
-    }
-    before == '\u{200b}' || breaks_around(before) || breaks_around(after)
+    let is_flag = is_regional_indicator(before) && is_regional_indicator(after);
+    (before == '\u{200b}' || breaks_around(before) || breaks_around(after))
+        && !is_flag
+        && !attaches_to_previous(after)
+        && !attaches_to_next(before)
 }
 
 /// Characters that are words of their own: ideographs, kana, Hangul, full-width
@@ -63,36 +61,42 @@ const fn is_regional_indicator(ch: char) -> bool {
     matches!(ch, '\u{1f1e6}'..='\u{1f1ff}')
 }
 
-/// Closing punctuation, marks, and joiners, which cannot start a line.
-const fn attaches_to_previous(ch: char) -> bool {
-    matches!(
-        ch,
-        '!' | '%' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}' | '-' | '"' | '\''
-            | '\u{a0}' | '¢' | '°' | '»'
-            | '\u{300}'..='\u{36f}'
-            | '\u{200b}' | '\u{200d}' | '\u{2060}' | '\u{202f}' | '\u{feff}'
-            | '‐'..='—' | '’' | '”' | '…' | '‰' | '′' | '″' | '›' | '‼' | '⁇'..='⁉'
-            | '\u{20e3}' | '℃'
-            | '、' | '。' | '々' | '〉' | '》' | '」' | '』' | '】' | '〕' | '〗' | '〙' | '〛'
-            | '〜' | '〞' | '〟' | '\u{302a}'..='\u{302f}' | '〻'
-            | '\u{3099}'..='゠' | '・' | 'ヽ' | 'ヾ'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '！' | '％' | '）' | '，' | '．' | '：' | '；' | '？' | '］' | '｝' | '｠' | '｡'
-            | '｣' | '､' | '･'
-            | '\u{1f3fb}'..='\u{1f3ff}'
-            | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}'
-    )
+/// Punctuation that cannot start a line.
+const CLOSING: &str = "!%),./:;?]}-\"'¢°»’”›…‰′″‼⁇⁈⁉℃、。々〉》」』】〕〗〙〛〜〞〟〻゠・ヽヾゝゞ゛゜\
+                       ！％），．：；？］｝｠｡｣､･";
+/// Punctuation that cannot end a line.
+const OPENING: &str = "([{\"'$#@£¥€«‘“‹〈《「『【〔〖〘〚〝＄（［｛｟｢￡￥";
+
+fn attaches_to_previous(ch: char) -> bool {
+    CLOSING.contains(ch)
+        || is_joiner(ch)
+        || matches!(
+            ch,
+            '\u{200b}'
+                | '‐'..='—'
+                // Marks that combine with the previous character.
+                | '\u{300}'..='\u{36f}'
+                | '\u{20e3}'
+                | '\u{302a}'..='\u{302f}'
+                | '\u{3099}'
+                | '\u{309a}'
+                // Variants, skin tones, and tags of emoji.
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{1f3fb}'..='\u{1f3ff}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
 
-/// Opening punctuation and joiners, which cannot end a line.
-const fn attaches_to_next(ch: char) -> bool {
+fn attaches_to_next(ch: char) -> bool {
+    OPENING.contains(ch) || is_joiner(ch)
+}
+
+/// Characters that keep both sides together.
+const fn is_joiner(ch: char) -> bool {
     matches!(
         ch,
-        '(' | '[' | '{' | '"' | '\'' | '$' | '#' | '@' | '£' | '¥' | '€' | '«' | '\u{a0}'
-            | '\u{200d}' | '\u{2060}' | '\u{202f}' | '\u{feff}'
-            | '‘' | '“' | '‹'
-            | '〈' | '《' | '「' | '『' | '【' | '〔' | '〖' | '〘' | '〚' | '〝'
-            | '＄' | '（' | '［' | '｛' | '｟' | '｢' | '￡' | '￥'
+        '\u{a0}' | '\u{200d}' | '\u{202f}' | '\u{2060}' | '\u{feff}'
     )
 }
 

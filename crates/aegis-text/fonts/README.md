@@ -3,13 +3,18 @@
 Arimo (sans-serif), Tinos (serif), dan Cousine (monospace). Lebar hurufnya sama
 dengan Arial, Times New Roman, dan Courier New.
 
+Karakter yang tidak ada di sana diambil dari Noto Sans SC (Mandarin dan Jepang) dan
+Noto Emoji (satu warna), masing-masing satu bobot saja.
+
 - **Lisensi:** SIL Open Font License 1.1, lihat `OFL.txt`. Distribusi program yang
   memuat font ini harus menyertakan file lisensi tersebut.
 - **Asal:** repo `google/fonts`, dengan hash file yang dipatok di
   `scripts/build_fonts.py`.
 - **Perubahan:** karakter dipangkas ke Latin, Yunani, Sirilik, tanda baca, dan simbol.
   Hinting serta tabel OpenType layout dihapus. Arimo diambil dari font variabel pada
-  bobot 400 dan 700.
+  bobot 400 dan 700, dan kedua font Noto pada bobot 400. Noto Sans SC dipangkas ke
+  karakter GB 2312, Big5 tingkat pertama, dan JIS X 0208, ditambah kana dan bentuk
+  lebar penuh.
 
 Jangan mengedit file `.ttf` secara manual. Jalankan ulang skripnya, lalu perbarui
 daftar SHA-256 berikut:
@@ -27,4 +32,6 @@ dbd6f197466660a12121a84a8d6efc8aec2e96f9d4d3f760450c24d6c9446c83  Cousine-Regula
 9c25c16a0fb27337f1baa1641d1d4742b1c01ccea27399da006babec8bd58ff9  Cousine-Bold.ttf
 bd14783b6f00cb7bf073130982c03caa91499e88cdf033ff35587f8340642a38  Cousine-Italic.ttf
 548725e278f185aec6924ec043264ab3190dc27edda6e32732253b59f38cda2d  Cousine-BoldItalic.ttf
+3b21eb698c61da2a01b1cdf1b3bfbcbe47eb6f8f220dc80674cd84571fc8873c  NotoSansSC-Regular.ttf
+c98db16a67bba543f58d2a9376e509ec64dab65953b9411c091ceb4f663d2631  NotoEmoji-Regular.ttf
 ```
