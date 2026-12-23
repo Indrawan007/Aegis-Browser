@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use aegis_compositor::{
     BorderStyle as PaintBorderStyle, CompositorError, CompositorFrame, DisplayList, Layer, LayerId,
-    PaintBorder, Rgba, TextPaint, Transform,
+    MAX_OPACITY_GROUPS, PaintBorder, Rgba, TextPaint, Transform,
 };
 use aegis_core::{Point, Rect, Size};
 use aegis_css::Color;
@@ -50,7 +52,7 @@ pub fn build_display_list(
                 -viewport_scroll.y,
             ));
         }
-        painter.paint_box(&mut list, root_id, 0);
+        painter.paint_box(&mut list, root_id, Context::default());
         if translated {
             list.pop_transform();
         }
@@ -109,6 +111,21 @@ fn canvas_background(document: &Document, styles: &StyledDocument) -> Option<(No
     })
 }
 
+/// Where a box is painted.
+#[derive(Clone, Copy, Default)]
+struct Context<'a> {
+    /// The innermost element whose box contains this one.
+    parent: Option<NodeId>,
+    depth: usize,
+    opacity_groups: usize,
+    /// Strokes of the line that an inline element belongs to.
+    strokes: Option<&'a LineStrokes>,
+}
+
+/// Strokes with the element that decides on their color, by the line or inline
+/// element they are painted in.
+type LineStrokes = HashMap<LayoutBoxId, Vec<(TextDecoration, NodeId, Rect)>>;
+
 struct Painter<'a> {
     document: &'a Document,
     styles: &'a StyledDocument,
@@ -118,8 +135,8 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    fn paint_box(&self, list: &mut DisplayList, id: LayoutBoxId, depth: usize) {
-        if depth > MAX_PAINT_DEPTH {
+    fn paint_box(&self, list: &mut DisplayList, id: LayoutBoxId, context: Context<'_>) {
+        if context.depth > MAX_PAINT_DEPTH {
             return;
         }
         let Some(layout_box) = self.layout.get(id) else {
@@ -132,12 +149,28 @@ impl Painter<'_> {
 
         let node = layout_box.node;
         let style = node.and_then(|node| self.styles.get(node));
+        let opacity = match (node, style) {
+            (Some(node), Some(style)) => {
+                style.opacity * self.opacity_around(node, style, context.parent)
+            }
+            _ => 1.0,
+        };
+        if opacity <= 0.0 {
+            return;
+        }
+        let grouped = opacity < 1.0 && context.opacity_groups < MAX_OPACITY_GROUPS;
+        if grouped {
+            list.push_opacity(opacity);
+        }
         if let (Some(node), Some(style)) = (node, style) {
             self.paint_element_decorations(list, layout_box, node, style);
         }
 
-        let scroll_offset = node.map_or(Point::default(), |node| self.layout.scroll_offset(node));
-        let clip = style.is_some_and(clips_overflow);
+        // Inline elements neither clip nor scroll.
+        let container = node.filter(|_| layout_box.kind != BoxKind::Inline);
+        let scroll_offset =
+            container.map_or(Point::default(), |node| self.layout.scroll_offset(node));
+        let clip = container.is_some() && style.is_some_and(clips_overflow);
         let scrolling = scroll_offset.x != 0.0 || scroll_offset.y != 0.0;
         if clip {
             list.push_clip(layout_box.padding_box());
@@ -145,21 +178,55 @@ impl Painter<'_> {
         if scrolling {
             list.push_transform(Transform::translation(-scroll_offset.x, -scroll_offset.y));
         }
-        if layout_box.kind == BoxKind::Line {
-            self.paint_text_decoration(list, layout_box, TextDecoration::Underline);
-        }
+        let line_strokes;
+        let strokes = match layout_box.kind {
+            BoxKind::Line => {
+                line_strokes = self.line_strokes(layout_box);
+                Some(&line_strokes)
+            }
+            BoxKind::Inline => context.strokes,
+            _ => None,
+        };
+        let context = Context {
+            parent: node.or(context.parent),
+            depth: context.depth + 1,
+            opacity_groups: context.opacity_groups + usize::from(grouped),
+            strokes,
+        };
+        self.paint_strokes(list, id, strokes, TextDecoration::Underline);
         for &child in &layout_box.children {
-            self.paint_box(list, child, depth + 1);
+            self.paint_box(list, child, context);
         }
-        if layout_box.kind == BoxKind::Line {
-            self.paint_text_decoration(list, layout_box, TextDecoration::LineThrough);
-        }
+        self.paint_strokes(list, id, strokes, TextDecoration::LineThrough);
         if scrolling {
             list.pop_transform();
         }
         if clip {
             list.pop_clip();
         }
+        if grouped {
+            list.pop_opacity();
+        }
+    }
+
+    /// Opacity that an out-of-flow box gets from ancestors that do not contain
+    /// it in the layout tree. `container` is the element it is painted in.
+    fn opacity_around(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        container: Option<NodeId>,
+    ) -> f32 {
+        if !matches!(style.position, Position::Absolute | Position::Fixed) {
+            return 1.0;
+        }
+        let parent = |node| self.document.node(node).ok()?.parent();
+        std::iter::successors(parent(node), |&node| parent(node))
+            .take_while(|&ancestor| Some(ancestor) != container)
+            .filter_map(|ancestor| self.styles.get(ancestor))
+            .filter(|style| style.display != Display::Contents)
+            .map(|style| style.opacity)
+            .product()
     }
 
     fn paint_element_decorations(
@@ -270,39 +337,67 @@ impl Painter<'_> {
         });
     }
 
-    /// Draw underlines or strikeouts of one line of text. Neighboring words that
-    /// are decorated by the same element share one stroke, which spans the
-    /// spaces between them.
-    fn paint_text_decoration(
-        &self,
-        list: &mut DisplayList,
-        line: &LayoutBox,
-        decoration: TextDecoration,
-    ) {
-        let mut current: Option<(NodeId, Rect)> = None;
-        for &child in &line.children {
-            let next = self
-                .layout
-                .get(child)
-                .and_then(|child| self.decoration_stroke(child, decoration));
-            if let (Some((source, stroke)), Some((next_source, next_stroke))) =
-                (&mut current, &next)
-                && *source == *next_source
-            {
-                stroke.width = next_stroke.right() - stroke.x;
-                continue;
+    /// Underlines and strikeouts of one line of text, by the box they are painted
+    /// in. Neighboring words that are decorated by the same element share one
+    /// stroke, which spans the spaces between them.
+    fn line_strokes(&self, line: &LayoutBox) -> LineStrokes {
+        let mut strokes = LineStrokes::new();
+        for decoration in [TextDecoration::Underline, TextDecoration::LineThrough] {
+            let mut current: Option<(LayoutBoxId, NodeId, Rect)> = None;
+            let mut finish = |stroke: Option<(LayoutBoxId, NodeId, Rect)>| {
+                if let Some((container, source, rect)) = stroke {
+                    let strokes = strokes.entry(container).or_default();
+                    strokes.push((decoration, source, rect));
+                }
+            };
+            let mut stack = vec![(line.id, line.children.iter())];
+            while let Some((container, children)) = stack.last_mut() {
+                let container = *container;
+                let Some(&child) = children.next() else {
+                    stack.pop();
+                    continue;
+                };
+                let child = self.layout.get(child);
+                if let Some(child) = child.filter(|child| child.kind == BoxKind::Inline) {
+                    stack.push((child.id, child.children.iter()));
+                    continue;
+                }
+                let next = child
+                    .and_then(|child| self.decoration_stroke(child, decoration))
+                    .map(|(source, rect)| (container, source, rect));
+                if let (Some(current), Some(next)) = (&mut current, &next)
+                    && current.1 == next.1
+                {
+                    if current.0 == next.0 {
+                        current.2.width = next.2.right() - current.2.x;
+                        continue;
+                    }
+                    current.2.width = next.2.x - current.2.x;
+                }
+                finish(std::mem::replace(&mut current, next));
             }
-            self.fill_stroke(list, current);
-            current = next;
+            finish(current);
         }
-        self.fill_stroke(list, current);
+        strokes
     }
 
-    fn fill_stroke(&self, list: &mut DisplayList, stroke: Option<(NodeId, Rect)>) {
-        if let Some((source, rect)) = stroke
-            && let Some(style) = self.styles.get(source)
+    fn paint_strokes(
+        &self,
+        list: &mut DisplayList,
+        container: LayoutBoxId,
+        strokes: Option<&LineStrokes>,
+        decoration: TextDecoration,
+    ) {
+        for (kind, source, rect) in strokes
+            .and_then(|strokes| strokes.get(&container))
+            .into_iter()
+            .flatten()
         {
-            list.fill_rect(rect, to_rgba(style.color));
+            if *kind == decoration
+                && let Some(style) = self.styles.get(*source)
+            {
+                list.fill_rect(*rect, to_rgba(style.color));
+            }
         }
     }
 
@@ -338,7 +433,7 @@ impl Painter<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TextDecoration {
     Underline,
     LineThrough,

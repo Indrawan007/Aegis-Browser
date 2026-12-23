@@ -1277,6 +1277,7 @@ fn apply_longhand(
             style.flex_direction = *value;
         }
         (Longhand::FlexWrap, SpecifiedValue::FlexWrap(value)) => style.flex_wrap = *value,
+        (Longhand::Opacity, SpecifiedValue::Opacity(value)) => style.opacity = *value,
         (Longhand::FlexGrow, SpecifiedValue::FlexGrow(value)) => style.flex_grow = *value,
         (Longhand::FlexShrink, SpecifiedValue::FlexShrink(value)) => style.flex_shrink = *value,
         (Longhand::FlexBasis, SpecifiedValue::FlexBasis(value)) => {
@@ -1516,6 +1517,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::OverflowY => target.overflow_y = source.overflow_y,
         Longhand::FlexDirection => target.flex_direction = source.flex_direction,
         Longhand::FlexWrap => target.flex_wrap = source.flex_wrap,
+        Longhand::Opacity => target.opacity = source.opacity,
         Longhand::FlexGrow => target.flex_grow = source.flex_grow,
         Longhand::FlexShrink => target.flex_shrink = source.flex_shrink,
         Longhand::FlexBasis => target.flex_basis = source.flex_basis,

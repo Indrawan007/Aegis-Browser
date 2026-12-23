@@ -20,6 +20,8 @@ pub enum BoxKind {
     TableRow,
     TableCell,
     Line,
+    /// The part of an inline element on one line.
+    Inline,
     Text,
     Replaced,
     AnonymousBlock,

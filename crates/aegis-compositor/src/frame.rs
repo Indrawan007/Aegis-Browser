@@ -275,6 +275,11 @@ fn encode_item(out: &mut Vec<u8>, item: &DisplayItem) {
             push_f32(out, transform.scale_y);
         }
         DisplayItem::PopTransform => out.push(7),
+        DisplayItem::PushOpacity { opacity } => {
+            out.push(8);
+            push_f32(out, *opacity);
+        }
+        DisplayItem::PopOpacity => out.push(9),
     }
 }
 
@@ -353,6 +358,8 @@ fn decode_item(cursor: &mut Cursor<'_>, out: &mut DisplayList) -> Result<(), Fra
             out.push_transform(transform);
         }
         7 => out.pop_transform(),
+        8 => out.push_opacity(cursor.f32()?),
+        9 => out.pop_opacity(),
         _ => return Err(CompositorError::InvalidFrame("unknown display item tag")),
     }
     Ok(())
