@@ -312,3 +312,31 @@ fn images_load_once_and_obey_the_tracker_policy() {
     assert!(page.warnings[0].contains("HTTP 404"));
     assert!(page.warnings[1].contains("Tracker"));
 }
+
+#[test]
+fn svg_files_and_elements_are_drawn_without_loading_anything() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<html><body style='margin:0'><img src=/red.svg width=100 height=50>\
+             <svg width=50 height=50><rect width=50 height=50 fill=red /></svg></body></html>"
+                .to_owned(),
+        ),
+        (
+            "/red.svg",
+            "image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'>\
+             <rect width='10' height='5' fill='red'/>\
+             <image href='/other.png' width='10' height='5'/></svg>"
+                .to_owned(),
+        ),
+    ]);
+
+    let page = render(&server);
+
+    assert_eq!(page.image.pixel(50, 25), Some(RED));
+    assert_eq!(page.image.pixel(125, 25), Some(RED));
+    assert_eq!(server.requests(), ["/", "/red.svg"]);
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+}

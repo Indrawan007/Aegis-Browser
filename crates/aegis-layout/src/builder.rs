@@ -2371,9 +2371,7 @@ impl<'a> Builder<'a> {
         let used_width = width.unwrap_or(match (height, ratio) {
             (Some(height), Some(ratio)) => height * ratio,
             // A drawing with a shape but no size fills its container.
-            (None, Some(_))
-                if container_width > 0.0 && self.view_box_size(element).is_some() =>
-            {
+            (None, Some(_)) if container_width > 0.0 && self.view_box_size(element).is_some() => {
                 container_width
             }
             _ => natural_width,
@@ -2405,7 +2403,9 @@ impl<'a> Builder<'a> {
             .map_while(|part| part.parse().ok())
             .collect();
         match numbers[..] {
-            [_, _, width, height] if width > 0.0 && height > 0.0 && (width / height).is_finite() => {
+            [_, _, width, height]
+                if width > 0.0 && height > 0.0 && (width / height).is_finite() =>
+            {
                 Some((width, height))
             }
             _ => None,

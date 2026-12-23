@@ -642,3 +642,33 @@ fn next(state: &mut u64) -> u64 {
     *state = value;
     value
 }
+
+#[test]
+fn svg_elements_can_close_themselves() {
+    let document = parse_ok(
+        "<body><svg><g><path/><path/></g><title>t<b>x</b></title><style>a{}</style><rect></svg>\
+         <p>after<svg/>text<svg><circle><div>out</div>",
+    );
+    let names = |id: &NodeId| -> Vec<String> {
+        document
+            .node(*id)
+            .expect("live node")
+            .children()
+            .iter()
+            .filter_map(|&child| document.tag_name(child).ok().map(str::to_owned))
+            .collect()
+    };
+    let find = |name: &str| -> Vec<NodeId> {
+        document
+            .descendants(document.root())
+            .expect("root")
+            .filter(|&id| document.tag_name(id) == Ok(name))
+            .collect()
+    };
+    assert_eq!(names(&find("svg")[0]), ["g", "title", "style", "rect"]);
+    assert_eq!(names(&find("g")[0]), ["path", "path"]);
+    assert_eq!(names(&find("title")[0]), ["b"]);
+    assert_eq!(names(&find("body")[0]), ["svg", "p", "div"]);
+    assert_eq!(names(&find("p")[0]), ["svg", "svg"]);
+    assert_eq!(names(&find("svg")[2]), ["circle"]);
+}

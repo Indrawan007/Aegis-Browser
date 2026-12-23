@@ -880,3 +880,13 @@ fn table_attributes_and_list_styles_map_to_css() {
     let light = computed(html, "ol { color: light-dark(#eee, #222) }", "o");
     assert_eq!(light.color, Color::rgb(238, 238, 238));
 }
+
+#[test]
+fn opacity_is_clamped_and_not_inherited() {
+    let html = "<div id=outer><p id=inner></p></div>";
+    for (value, expected) in [("0.25", 0.25), ("60%", 0.6), ("7", 1.0), ("-1", 0.0), ("x", 1.0)] {
+        let css = format!("#outer {{ opacity: {value} }}");
+        assert_eq!(computed(html, &css, "outer").opacity, expected, "{value}");
+        assert_eq!(computed(html, &css, "inner").opacity, 1.0);
+    }
+}

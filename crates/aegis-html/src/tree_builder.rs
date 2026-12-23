@@ -212,15 +212,7 @@ fn is_foreign_root(name: &str) -> bool {
 fn is_integration_point(name: &str) -> bool {
     matches!(
         name,
-        "foreignobject"
-            | "desc"
-            | "title"
-            | "annotation-xml"
-            | "mi"
-            | "mo"
-            | "mn"
-            | "ms"
-            | "mtext"
+        "foreignobject" | "desc" | "title" | "annotation-xml" | "mi" | "mo" | "mn" | "ms" | "mtext"
     )
 }
 
