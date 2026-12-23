@@ -135,6 +135,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ### Inline formatting (FR-LAYOUT-003)
 
 - Text dipecah menjadi kata; spasi beruntun/leading/trailing di-collapse.
+  Teks Mandarin, Jepang, dan Korea serta emoji boleh terpotong di antara karakter,
+  tetapi tanda baca tidak berpindah sendirian ke baris lain (sebagian dari UAX #14;
+  `word-break` dan `line-break` belum didukung).
   Kata yang melebihi lebar baris dipecah per karakter. `<br>` memaksa baris
   baru. `text-align: left/start/justify`, `right/end`, dan `center` diterapkan
   pada fragmen baris.
@@ -227,8 +230,15 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   keluarga itu. Nama lain dilewati; daftar tanpa nama yang dikenal memakai serif.
 - Hanya ada bobot 400 dan 700; `font-weight` di atas 500 memakai bold.
 - Cakupan: Latin (termasuk aksen dan Vietnam), Yunani, Sirilik, tanda baca, dan
-  simbol umum. Karakter lain tampil sebagai kotak: antara lain Arab, Ibrani, CJK,
-  dan emoji.
+  simbol umum pada ketiga keluarga; Mandarin sederhana dan tradisional yang umum
+  serta Jepang dari Noto Sans SC; emoji satu warna dari Noto Emoji. Dua yang terakhir
+  dipakai per karakter bila keluarga yang dipilih tidak memilikinya. Karakter lain
+  tampil sebagai kotak: antara lain Arab, Ibrani, Korea, Thai, dan hanzi langka.
+- Font Mandarin hanya punya satu bobot. Teks tebal digambar dengan garis yang
+  dilebarkan; teks miring tetap tegak. Atribut `lang` tidak memilih bentuk huruf,
+  sehingga sebagian kanji dan huruf tradisional memakai bentuk Mandarin daratan.
+- Emoji gabungan (keluarga, profesi) tampil sebagai bagian-bagiannya, bendera sebagai
+  dua huruf, dan warna kulit diabaikan.
 - Belum ada kerning, ligatur, shaping kompleks, BiDi, atau `@font-face`. Font di
   atas 2048 px tidak digambar.
 - `text-decoration` mendukung `underline` dan `line-through`, dengan posisi dan
@@ -316,7 +326,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   raster pixel/clip/offset, anti-alias tepi fractional, border/teks/gambar, skala gambar, grup opacity,
   serta penolakan frame oversized.
 - `crates/aegis-text/tests/text.rs`: pemetaan keluarga, metrik, cakupan karakter,
-  bentuk dan posisi glyph, karakter tak terlihat, serta batas ukuran.
+  font cadangan dan tebal buatan, bentuk dan posisi glyph, karakter tak terlihat, serta batas ukuran.
 - `crates/aegis-renderer/tests/renderer.rs`: pipeline end-to-end, ekstraksi
   `<style>` dan media query viewport, invalidasi DOM bertahap, scroll
   viewport/container tanpa relayout, scroll offset bertahan setelah relayout,

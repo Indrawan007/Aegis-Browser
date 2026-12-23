@@ -34,8 +34,8 @@ Crate workspace:
   variables, media query, dan computed style.
 - `crates/aegis-layout` — box tree, block/inline/flex/grid layout, pengukuran
   teks deterministik, scroll offset, dan batas resource.
-- `crates/aegis-text` — font bundel (Latin, Yunani, Sirilik), pengukuran teks, dan
-  rasterisasi glyph.
+- `crates/aegis-text` — font bundel (Latin, Yunani, Sirilik, Mandarin, Jepang,
+  emoji), pengukuran teks, dan rasterisasi glyph.
 - `crates/aegis-compositor` — display list, layer/frame, codec `AEGISFR1`, dan
   software rasterizer RGBA8.
 - `crates/aegis-renderer` — orkestrasi parse → style → layout → paint/frame →

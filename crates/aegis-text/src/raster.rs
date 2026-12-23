@@ -9,6 +9,9 @@ use crate::Typeface;
 /// a single glyph can claim.
 pub const MAX_GLYPH_SIZE: f32 = 2048.0;
 
+/// How much synthetic bold widens strokes, in ems.
+const SYNTHETIC_BOLD: f32 = 1.0 / 24.0;
+
 /// Anti-aliased coverage of one glyph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlyphMask {
@@ -47,6 +50,9 @@ impl Typeface {
             .get(glyph)?
             .draw(settings, &mut outline)
             .ok()?;
+        if self.needs_synthetic_bold(font) {
+            outline.widen(size_x * SYNTHETIC_BOLD);
+        }
         outline.fill()
     }
 }
@@ -58,6 +64,15 @@ enum Curve {
 }
 
 impl Curve {
+    fn shifted(&self, x: f32) -> Self {
+        let by = point(x, 0.0);
+        match self {
+            Self::Line(points) => Self::Line(points.map(|p| p + by)),
+            Self::Quad(points) => Self::Quad(points.map(|p| p + by)),
+            Self::Cubic(points) => Self::Cubic(points.map(|p| p + by)),
+        }
+    }
+
     fn points(&self) -> &[Point] {
         match self {
             Self::Line(points) => points,
@@ -80,6 +95,13 @@ struct Outline {
 impl Outline {
     fn to_pixels(&self, x: f32, y: f32) -> Point {
         point(x * self.scale_x + self.offset_x, -y * self.scale_y)
+    }
+
+    /// Add a copy that is shifted to the right. Where both overlap, `fill`
+    /// limits the coverage.
+    fn widen(&mut self, by: f32) {
+        let copy: Vec<Curve> = self.curves.iter().map(|curve| curve.shifted(by)).collect();
+        self.curves.extend(copy);
     }
 
     fn fill(&self) -> Option<GlyphMask> {

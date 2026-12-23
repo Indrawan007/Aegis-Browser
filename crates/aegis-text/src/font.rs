@@ -132,8 +132,8 @@ impl Typeface {
     }
 
     /// The font and glyph that draw `ch`, or `None` for characters that are
-    /// never drawn. Falls back to the sans-serif family, then to the
-    /// missing-glyph box.
+    /// never drawn. Falls back to the sans-serif family, the Chinese and
+    /// Japanese font, the emoji font, and finally the missing-glyph box.
     pub(crate) fn glyph(self, ch: char) -> Option<(&'static LoadedFont, GlyphId)> {
         if is_invisible(ch) {
             return None;
@@ -142,11 +142,16 @@ impl Typeface {
             family: FontFamily::SansSerif,
             ..self
         };
-        let found = [self, fallback].into_iter().find_map(|typeface| {
-            let font = typeface.font();
-            Some((font, font.charmap.map(ch)?))
-        });
+        let fonts = [self.font(), fallback.font(), &FONTS[CJK], &FONTS[EMOJI]];
+        let found = fonts
+            .into_iter()
+            .find_map(|font| Some((font, font.charmap.map(ch)?)));
         Some(found.unwrap_or((self.font(), GlyphId::NOTDEF)))
+    }
+
+    /// Whether `font` has no bold variant although this typeface asks for one.
+    pub(crate) fn needs_synthetic_bold(self, font: &LoadedFont) -> bool {
+        self.bold && std::ptr::eq(font, &FONTS[CJK])
     }
 
     fn font(self) -> &'static LoadedFont {
@@ -209,8 +214,13 @@ impl LoadedFont {
     }
 }
 
-/// Ordered by family, then slant, then weight; see [`Typeface::font`].
-static FONTS: LazyLock<[LoadedFont; 12]> = LazyLock::new(|| {
+/// Positions in [`FONTS`] of the fonts that only serve as a fallback.
+const CJK: usize = 12;
+const EMOJI: usize = 13;
+
+/// Ordered by family, then slant, then weight; see [`Typeface::font`]. The
+/// fallback fonts come last.
+static FONTS: LazyLock<[LoadedFont; 14]> = LazyLock::new(|| {
     [
         LoadedFont::load(include_bytes!("../fonts/Arimo-Regular.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Arimo-Bold.ttf")),
@@ -224,6 +234,8 @@ static FONTS: LazyLock<[LoadedFont; 12]> = LazyLock::new(|| {
         LoadedFont::load(include_bytes!("../fonts/Cousine-Bold.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Cousine-Italic.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Cousine-BoldItalic.ttf")),
+        LoadedFont::load(include_bytes!("../fonts/NotoSansSC-Regular.ttf")),
+        LoadedFont::load(include_bytes!("../fonts/NotoEmoji-Regular.ttf")),
     ]
 });
 
@@ -236,8 +248,11 @@ fn is_invisible(ch: char) -> bool {
                 | '\u{200b}'..='\u{200f}' // zero-width characters and directional marks
                 | '\u{2028}'..='\u{202e}' // separators and directional overrides
                 | '\u{2060}'..='\u{206f}' // word joiner and directional isolates
+                | '\u{20e3}' // keycap around the previous character
                 | '\u{fe00}'..='\u{fe0f}' // variation selectors
                 | '\u{feff}' // byte order mark
+                | '\u{1f3fb}'..='\u{1f3ff}' // skin tones, which emoji here do not have
+                | '\u{e0020}'..='\u{e007f}' // tags of regional flags
                 | '\u{e0100}'..='\u{e01ef}' // more variation selectors
         )
 }

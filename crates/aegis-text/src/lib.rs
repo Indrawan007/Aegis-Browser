@@ -6,6 +6,8 @@
 //! fingerprint a user. Layout and painting must both go through [`Typeface`]
 //! so that measured and drawn advances agree.
 //!
+//! Chinese, Japanese, and emoji come from fallback fonts with a single weight.
+//!
 //! There is no shaping: every character maps to one glyph, without kerning,
 //! ligatures, or bidirectional reordering.
 

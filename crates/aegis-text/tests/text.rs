@@ -58,7 +58,7 @@ fn advances_match_the_metric_compatible_originals() {
 #[test]
 fn every_face_covers_latin_greek_and_cyrillic() {
     for typeface in typefaces() {
-        let missing = mask(typeface, '\u{4e2d}', 32.0);
+        let missing = mask(typeface, '한', 32.0);
         for ch in "AzéğşñßŵạếΩλЖщї€„”—…→•".chars() {
             assert_ne!(mask(typeface, ch, 32.0), missing, "{ch:?} {typeface:?}");
         }
@@ -117,7 +117,16 @@ fn ink_scales_with_size_and_survives_subpixel_offsets() {
 #[test]
 fn invisible_and_missing_characters() {
     for ch in [
-        '\n', '\r', '\u{ad}', '\u{200b}', '\u{202e}', '\u{fe0f}', '\u{feff}',
+        '\n',
+        '\r',
+        '\u{ad}',
+        '\u{200b}',
+        '\u{202e}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{20e3}',
+        '\u{1f3fd}',
+        '\u{e0067}',
     ] {
         assert_eq!(sans().advance(ch, 16.0), 0.0, "{ch:?}");
         assert!(sans().rasterize(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
@@ -127,8 +136,8 @@ fn invisible_and_missing_characters() {
         assert!(sans().rasterize(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
     }
     // Unsupported scripts show the missing-glyph box and take up space.
-    assert!(sans().advance('中', 16.0) > 0.0);
-    assert_eq!(mask(sans(), '中', 16.0), mask(sans(), 'م', 16.0));
+    assert!(sans().advance('한', 16.0) > 0.0);
+    assert_eq!(mask(sans(), '한', 16.0), mask(sans(), 'م', 16.0));
 }
 
 #[test]
@@ -151,4 +160,28 @@ fn rejects_sizes_that_cannot_be_drawn() {
             .rasterize('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0)
             .is_some()
     );
+}
+
+#[test]
+fn every_face_falls_back_for_chinese_japanese_and_emoji() {
+    for typeface in typefaces() {
+        let missing = mask(typeface, '한', 32.0);
+        for ch in "的说說龍気々あア「。，ㄅ㎡😀🇮⚠✅".chars() {
+            assert_ne!(mask(typeface, ch, 32.0), missing, "{ch:?} {typeface:?}");
+        }
+        // Ideographs and full-width punctuation fill a square.
+        assert_eq!(typeface.advance('的', 32.0), 32.0);
+        assert_eq!(typeface.advance('，', 32.0), 32.0);
+    }
+}
+
+#[test]
+fn bold_ideographs_are_thicker_but_not_wider() {
+    let bold = Typeface::new(FontFamily::SansSerif, 700, false);
+    let (thin, thick) = (mask(sans(), '国', 48.0), mask(bold, '国', 48.0));
+    let ratio = ink(&thick) / ink(&thin);
+    assert!((1.1..1.8).contains(&ratio), "{ratio}");
+    // The gaps inside stay open.
+    assert!(thick.coverage.iter().filter(|&&c| c == 0).count() > thick.coverage.len() / 4);
+    assert_eq!(bold.advance('国', 48.0), 48.0);
 }

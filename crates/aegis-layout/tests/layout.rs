@@ -917,3 +917,35 @@ fn drawings_get_their_shape_from_the_view_box() {
         assert_close(rect.height, height);
     }
 }
+
+#[test]
+fn chinese_wraps_between_characters_but_keeps_punctuation() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><div id=box>ab 中文字，好<b>啊</b></div>",
+        "body { margin: 0; font-size: 10px } #box { width: 48px }",
+    );
+    let lines: Vec<_> = tree
+        .boxes()
+        .iter()
+        .filter(|layout_box| layout_box.kind == BoxKind::Text)
+        .filter_map(|layout_box| Some((layout_box.text.as_deref()?, layout_box.rect.y)))
+        .collect();
+    // "，" does not fit after "字" and takes it along.
+    assert_eq!(
+        lines,
+        [("ab", 0.0), ("中文", 0.0), ("字，好", 12.0), ("啊", 12.0)]
+    );
+    assert_close(rect_for(&document, &tree, "box").height, 24.0);
+}
+
+#[test]
+fn chinese_text_shrinks_to_its_widest_unbreakable_part() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><table><tr><td id=cell>中文字，好</td></tr></table>\
+         <div><span id=box>中文 字</span></div>",
+        "body { margin: 0; font-size: 10px } table { width: 1px; border-spacing: 0 } \
+         td { padding: 0 } #box { display: inline-block }",
+    );
+    assert_close(rect_for(&document, &tree, "cell").width, 20.0);
+    assert_close(rect_for(&document, &tree, "box").width, 36.0);
+}
