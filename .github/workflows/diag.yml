@@ -1,0 +1,21 @@
+name: diag (temporary)
+on: push
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ex
+        run: |
+          curl -sL https://example.com > o.txt; python3 .github/emit.py exhtml o.txt
+      - name: exjs
+        run: |
+          curl -sL https://example.com/s.js > o.txt; python3 .github/emit.py exjs o.txt
+      - name: hn
+        run: |
+          curl -sL https://news.ycombinator.com > o.txt; python3 .github/emit.py hnhtml o.txt
+      - name: hncss
+        run: |
+          curl -sL https://news.ycombinator.com/$(grep -oE 'news.css[^"]*' o.txt | head -1) > c.txt; python3 .github/emit.py hncss c.txt
