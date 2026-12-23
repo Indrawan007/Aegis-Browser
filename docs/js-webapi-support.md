@@ -5,131 +5,100 @@ This document records the JavaScript runtime and Web API subset implemented by
 
 ## Crates
 
-- `aegis-js` — Boa-backed ECMAScript runtime with explicit host bindings and
-  resource limits. It has no DOM, no network, and no filesystem access.
-- `aegis-webapi` — document bindings, event dispatch, timers, console capture,
-  and classic `<script>` loading over `aegis-js` + `aegis-dom`.
+- `aegis-js` — Boa 0.22 with explicit host functions and resource limits. It has
+  no DOM, no network, and no filesystem access.
+- `aegis-webapi` — the Web APIs, event dispatch, timers, console capture, and
+  classic `<script>` loading over `aegis-js` + `aegis-dom`.
 
 ## Security / boundary model
 
-- `aegis-js` only exposes APIs that are explicitly registered by the host. It
-  does not register `require`, `process`, `fs`, `fetch`, sockets, or dynamic
-  module loading.
-- `aegis-webapi` registers a minimal global surface (`document`, `window`,
-  `self`, `globalThis`, `navigator`, `console`, `setTimeout/clearTimeout`,
-  `setInterval/clearInterval`). No other host capability is exposed.
+- Scripts only reach what the host registers. There is no `require`, `process`,
+  `fetch`, socket, or dynamic module loading, and Boa's default module loader,
+  which reads local files, is replaced.
+- The classes that pages see are written in JavaScript
+  (`crates/aegis-webapi/src/prelude/`). They run before any script and call a
+  private set of host functions that take numbers, strings, and booleans. Pages
+  can change the public classes, but cannot get hold of the host functions'
+  object.
 - External script bodies are fetched only through the host-provided
   `ScriptLoader` trait. The web API layer never opens files or network sockets.
-- Renderer/network/storage capability boundaries remain architectural
-  requirements; this phase provides the script engine and DOM bindings, not a
-  privileged renderer process.
+- Every user gets the same answers from `navigator`, and the time zone is UTC.
+- Storage and `document.cookie` live as long as the page. They are never written
+  to disk, and cookies set by scripts are never sent.
+- Boa is not a security boundary. That is the job of the renderer sandbox.
 
-## Implemented JS host (`aegis-js`)
+## JavaScript host (`aegis-js`)
 
-- `JsRuntime::eval` executes classic script source with Boa.
-- `JsRuntime::run_jobs` drains queued promise jobs.
-- Resource limits: script source size, `RuntimeLimits.loop_iteration_limit`,
-  `RuntimeLimits.resursion_limit` (Boa API name), and stack size.
-- Host functions: `register_function` and `register_global_object` with
-  `HostValue` conversion (`undefined`, `null`, bool, number, string, function,
-  host object, and lists that become JavaScript arrays).
-- Host objects: named property getters/setters and methods, invoked through a
-  safe handle (`HostObjectRef { type_name, key }`).
-- JS-to-host callbacks: `call_function` / `call_function_with_this`; callbacks
-  are interned so the same JS function maps to a stable `FunctionId`.
-- Errors are returned as `JsError` (`Syntax`, `Runtime`, `LimitExceeded`,
-  `Host`, `InvalidHostBinding`, ...). Script/host failures do not panic.
+- `eval` and `run_script` execute classic script source and then all promise
+  jobs. `run_prelude` runs trusted host code with functions that scripts cannot
+  reach.
+- `register_function`, `call_function`, and `HostValue` (`undefined`, `null`,
+  boolean, number, string, function, and lists that become arrays). The same
+  JavaScript function always maps to the same `FunctionId`.
+- Limits: script size, loop iterations, recursion, stack size, promise jobs in
+  one go, retained functions, and `ArrayBuffer` size.
+- Errors are returned as `JsError` with the innermost calls. Rejected promises
+  without a handler are collected (`take_uncaught_errors`). Nothing panics.
 
-## Implemented Web APIs (`aegis-webapi`)
+## Web APIs (`aegis-webapi`)
 
-### Globals
+### Document tree
 
-- `window`, `self`, `globalThis` (aliases of the global object)
-- `document`
-- `console.log/info/warn/error/debug` (captured as `aegis_ipc::ConsoleMessage`)
-- `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`
-- `navigator.language` and `navigator.languages`, which are `en-US` and
-  `en-US, en` for every user so that they cannot tell users apart
-
-Timers use a virtual monotonic clock (`now_ms`, `advance_time`,
-`run_due_timers`) so tests and host schedulers can drive them deterministically.
-Timer callback exceptions are recorded and do not abort the loop.
-
-### Document / Node subset
-
-- `document.nodeType/nodeName/documentElement/body/head/textContent`
-- `document.getElementById(id)`
-- `document.createElement(name)`, `createTextNode(text)`, `createComment(text)`
-- `document.createEvent(type, bubbles?, cancelable?)` (minimal event object)
-- `document.appendChild/insertBefore/removeChild`
-- Node properties: `nodeType`, `nodeName`, `tagName`, `localName`, `id`,
-  `className`, `textContent`, `parentNode`, `parentElement`, `firstChild`,
-  `lastChild`, `nextSibling`, `previousSibling`
-- Node methods: `getAttribute`, `setAttribute`, `removeAttribute`,
-  `hasAttribute`, `appendChild`, `insertBefore`, `removeChild`, `contains`
-- Elements: `children`, `childNodes`, `childElementCount`, `firstElementChild`,
-  `lastElementChild`, `nextElementSibling`, `previousElementSibling`, `lang`,
-  `title`, `dir`, `prepend`, `append`, `before`, `after`, `remove`, `matches`,
-  `closest`
-- HTML text: `innerHTML`, `outerHTML` (read-only), `insertAdjacentHTML`. Scripts
-  inserted this way never run.
-- Lookups on the document and on nodes: `querySelector`, `querySelectorAll`,
-  `getElementsByTagName`, `getElementsByClassName`, with the selectors listed in
-  `docs/css-support.md`
-
-Collections are plain arrays with the state at the time of the call. They do not
-follow later changes, and there is no `item()` method.
-
-DOM mutations mark `aegis_dom::Document` dirty flags; renderer/layout/style can
-consume them through the existing document API.
+- `Node`, `Element`, `HTMLElement`, `SVGElement`, `Text`, `Comment`, `Document`,
+  `DocumentFragment`, `DocumentType`, and the classes of HTML elements, with the
+  usual members to read, search, and change the tree
+- `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `DOMParser` (HTML only),
+  `XMLSerializer`, `<template>`. Scripts inserted as text never run.
+- `classList`, `dataset`, `attributes`, `style`, and members that mirror
+  attributes, such as `href`, `checked`, and `hidden`
+- Custom elements with all callbacks except `adoptedCallback`, and
+  `MutationObserver`
+- Selectors as listed in `docs/css-support.md`
 
 ### Events
 
-- `addEventListener(type, callback, capture?)`
-- `removeEventListener(type, callback, capture?)`
-- `dispatchEvent(event)`
+- `EventTarget` with capture, bubbling, and the options `capture`, `once`, and
+  `signal`; objects with `handleEvent`; `on…` members and attributes
+- `Event`, `CustomEvent`, and the common event classes; `AbortController`
+- `readystatechange`, `DOMContentLoaded`, `load`, and `pageshow`; `load` and
+  `error` on external scripts; `hashchange`
 
-Behavior implemented:
+### Window
 
-- Capture phase (root to parent), at-target phase (registration order), bubble
-  phase (parent to root) for bubbling events.
-- `event.type`, `bubbles`, `cancelable`, `target`, `currentTarget`,
-  `eventPhase`, `defaultPrevented`.
-- `preventDefault()` (only for cancelable events), `stopPropagation()`,
-  `stopImmediatePropagation()`.
-- Listener list is copied before dispatch; removals/additions affect later
-  dispatches safely.
-- Listener exceptions are recorded in `WebContext::take_errors()`; dispatch
-  continues.
-
-Limitations:
-
-- The `HostValue` bridge does not inspect plain JS option objects. Passing
-  `{ once: true }` as the third `addEventListener` argument is not interpreted
-  as an options object; a boolean third argument controls capture.
-- Only a minimal Event object is provided (`document.createEvent` /
-  `createEvent` global helper). There is no full DOM `Event` constructor,
-  `CustomEvent.detail`, keyboard/mouse fields, or trusted-event semantics.
+- `location` (only `hash` can be changed), `history` within the origin,
+  `navigator`, `screen`, the size of the window, `matchMedia`
+- `localStorage` and `sessionStorage` (5 Mi characters each), `document.cookie`
+- `setTimeout`, `setInterval`, `requestAnimationFrame`, `requestIdleCallback`,
+  `queueMicrotask`, and `performance` on a virtual clock (`advance_time`)
+- `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `CSS`, `console`
+- `IntersectionObserver`, which reports everything as visible
 
 ### Script loading
 
-- `WebContext::run_document_scripts` scans `<script>` elements in document
-  order.
-- Inline classic scripts execute from text content.
-- External scripts with `src` are resolved against an optional base URL and
-  loaded through `ScriptLoader`.
-- Scripts with `type="module"` or non-JavaScript MIME types are skipped.
-- Each script element is executed at most once per context.
-- Load/syntax/runtime failures are reported per script and recorded; later
-  scripts still run.
+- Classic scripts run in document order, those with `src` and `defer` or `async`
+  after the others.
+- Inline scripts that a script inserts run at once. External ones run after the
+  current scripts.
+- Scripts with `type="module"` or non-JavaScript types are skipped.
+- Failures are reported per script; later scripts still run.
 
 ## Known limitations
 
 - No ES modules, dynamic `import()`, `fetch`, XHR, WebSocket, Workers, Service
-  Workers, or Streams.
-- No HTML parser integration that pauses for `document.write` or async/defer
-  script scheduling semantics beyond the provided in-order loader.
-- No CSSOM APIs, layout measurement APIs, or mutation observers.
-- No time-based execution limit/interrupt; loop/recursion/stack/script-size
-  limits are enforced by Boa/runtime config.
-- The `aegis-webapi` document tree uses `aegis-dom` (not a full Web DOM spec).
+  Workers, Streams, or shadow DOM.
+- Scripts run before the style and the layout. `getBoundingClientRect` and
+  offsets are zero, `clientWidth` and `clientHeight` are only known for the page
+  itself, and `getComputedStyle` only knows the `style` attribute.
+  `ResizeObserver` never calls back.
+- `NodeList`, `HTMLCollection`, and `attributes` keep the state at the time of the
+  call.
+- Scripts cannot leave the page: links, forms, `location`, and `open` do nothing.
+- `document.write` puts its text before the running script. The whole document is
+  already parsed when the first script runs.
+- `RegExp.$1` to `RegExp.$9` and `RegExp.lastMatch` exist, but not the other
+  legacy members of `RegExp`.
+- `let` and `const` of an inline script that a script inserted are not visible to
+  other scripts.
+- `setAttributeNS` and `getAttributeNS` ignore the namespace.
+- There is no limit on the time that scripts take, only on loops, recursion, and
+  sizes.

@@ -7,7 +7,8 @@ publish.workspace = true
 description = "Boa-backed JavaScript runtime wrapper and host binding bridge for Aegis"
 
 [dependencies]
-boa_engine = "0.20"
+# Without the default features, which add APIs that no browser of today has.
+boa_engine = { version = "0.22", default-features = false, features = ["annex-b"] }
 thiserror.workspace = true
 
 [lints]

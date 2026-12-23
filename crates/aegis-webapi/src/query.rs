@@ -86,7 +86,8 @@ pub(crate) fn closest(
     let list = parse(selector)?;
     let ancestors = state.document.ancestors(node).map_err(error)?;
     for node in std::iter::once(node).chain(ancestors) {
-        if is_element(&state.document, node) && matches_list(&state.document, node, &list)? {
+        let is_candidate = is_element(&state.document, node) && !state.roots.contains_key(&node);
+        if is_candidate && matches_list(&state.document, node, &list)? {
             return Ok(Some(node));
         }
     }
@@ -129,6 +130,11 @@ pub(crate) fn by_class_name(
             })
         })
         .collect())
+}
+
+pub(crate) fn by_id(state: &WebState, root: NodeId, id: &str) -> Result<Option<NodeId>, JsError> {
+    let document = &state.document;
+    Ok(elements(document, root)?.find(|&node| document.attribute(node, "id") == Ok(Some(id))))
 }
 
 pub(crate) fn child_elements(document: &Document, node: NodeId) -> Result<Vec<NodeId>, JsError> {

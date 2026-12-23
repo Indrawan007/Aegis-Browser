@@ -20,6 +20,7 @@ enum InsertionMode {
     InCell,
     InCaption,
     InColumnGroup,
+    InTemplate,
     AfterBody,
     AfterAfterBody,
 }
@@ -293,6 +294,8 @@ pub(crate) struct TreeBuilder {
     finished: bool,
     /// Whether the document has any SVG or MathML.
     has_foreign: bool,
+    /// For each open `<template>`, the mode that its content calls for.
+    template_modes: Vec<InsertionMode>,
 }
 
 impl TreeBuilder {
@@ -308,6 +311,7 @@ impl TreeBuilder {
             ignore_next_lf: false,
             finished: false,
             has_foreign: false,
+            template_modes: Vec::new(),
         }
     }
 
@@ -375,6 +379,9 @@ impl TreeBuilder {
                     None => {}
                 }
             }
+            if self.process_template_tag(&token)? {
+                return Ok(());
+            }
             let flow = match self.mode {
                 InsertionMode::Initial => self.process_initial(&token)?,
                 InsertionMode::BeforeHtml => self.process_before_html(&token)?,
@@ -389,6 +396,7 @@ impl TreeBuilder {
                 InsertionMode::InCell => self.process_in_cell(&token, tokenizer)?,
                 InsertionMode::InCaption => self.process_in_caption(&token, tokenizer)?,
                 InsertionMode::InColumnGroup => self.process_in_column_group(&token, tokenizer)?,
+                InsertionMode::InTemplate => self.process_in_template(&token, tokenizer)?,
                 InsertionMode::AfterBody => self.process_after_body(&token, tokenizer)?,
                 InsertionMode::AfterAfterBody => {
                     self.process_after_after_body(&token, tokenizer)?
@@ -476,7 +484,7 @@ impl TreeBuilder {
             let stop = self
                 .doc
                 .tag_name(id)
-                .is_ok_and(|name| names.contains(&name));
+                .is_ok_and(|name| name == "template" || names.contains(&name));
             if stop {
                 break;
             }
@@ -738,6 +746,11 @@ impl TreeBuilder {
                 continue;
             };
             match name {
+                "template" => {
+                    let mode = self.template_modes.last().copied();
+                    self.mode = mode.unwrap_or(InsertionMode::InBody);
+                    return;
+                }
                 "td" | "th" => {
                     self.mode = InsertionMode::InCell;
                     return;
@@ -958,7 +971,7 @@ impl TreeBuilder {
                     return Ok(Flow::Done);
                 }
                 "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
-                | "style" | "title" | "template" | "head" => return Ok(Flow::Done),
+                | "style" | "title" | "head" => return Ok(Flow::Done),
                 _ => {}
             },
             Token::EndTag { name } if !matches!(name.as_str(), "body" | "html" | "br") => {
@@ -968,6 +981,70 @@ impl TreeBuilder {
         }
         self.insert_element("body", &[])?;
         self.mode = InsertionMode::InBody;
+        Ok(Flow::Reprocess)
+    }
+
+    // ------------------------------------------------------------- templates
+
+    /// Open or close a `<template>`. Its content stays below the element; it is
+    /// up to the user of the document to keep it apart. Returns false if the
+    /// token is something else.
+    fn process_template_tag(&mut self, token: &Token) -> Result<bool, HtmlError> {
+        let can_open = !matches!(
+            self.mode,
+            InsertionMode::Initial
+                | InsertionMode::BeforeHtml
+                | InsertionMode::BeforeHead
+                | InsertionMode::AfterHead
+                | InsertionMode::Text
+                | InsertionMode::AfterBody
+                | InsertionMode::AfterAfterBody
+        );
+        match token {
+            Token::StartTag {
+                name, attributes, ..
+            } if name == "template" && can_open => {
+                self.insert_element(name, attributes)?;
+                self.template_modes.push(InsertionMode::InTemplate);
+                self.mode = InsertionMode::InTemplate;
+                Ok(true)
+            }
+            Token::EndTag { name } if name == "template" && !self.template_modes.is_empty() => {
+                if self.mode == InsertionMode::Text {
+                    return Ok(false);
+                }
+                self.pop_until(&["template"]);
+                self.template_modes.pop();
+                self.reset_insertion_mode();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The first tag decides whether a template holds parts of a table.
+    fn process_in_template(
+        &mut self,
+        token: &Token,
+        tokenizer: &mut Tokenizer,
+    ) -> Result<Flow, HtmlError> {
+        let mode = match token {
+            Token::StartTag { name, .. } => match name.as_str() {
+                "caption" | "colgroup" | "tbody" | "tfoot" | "thead" | "col" => {
+                    InsertionMode::InTable
+                }
+                "tr" => InsertionMode::InTableBody,
+                "td" | "th" => InsertionMode::InRow,
+                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
+                | "style" | "title" => return self.process_in_body(token, tokenizer),
+                _ => InsertionMode::InBody,
+            },
+            _ => return self.process_in_body(token, tokenizer),
+        };
+        self.mode = mode;
+        if let Some(last) = self.template_modes.last_mut() {
+            *last = mode;
+        }
         Ok(Flow::Reprocess)
     }
 
@@ -1017,7 +1094,6 @@ impl TreeBuilder {
             "noframes" | "style" | "script" => {
                 self.enter_text_element(token, tokenizer, false)?;
             }
-            "template" => {}
             "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog"
             | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "header"
             | "hgroup" | "main" | "menu" | "nav" | "ol" | "p" | "section" | "summary" | "ul"

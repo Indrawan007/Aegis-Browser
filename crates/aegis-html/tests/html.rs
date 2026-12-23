@@ -672,3 +672,27 @@ fn svg_elements_can_close_themselves() {
     assert_eq!(names(&find("p")[0]), ["svg", "svg"]);
     assert_eq!(names(&find("svg")[2]), ["circle"]);
 }
+
+#[test]
+fn templates_keep_their_content_including_parts_of_tables() {
+    let document = parse_ok(
+        "<head><template><style>x</style><p>a</template><title>t</title></head><body>\
+         <template><tr><td>1<td>2</template><table><template><tr></table></template><tr><td>3</table>\
+         <template></table><li>b</template></li>c",
+    );
+    let templates = find_all(&document, "template");
+    let content: Vec<_> = templates
+        .iter()
+        .map(|&id| child_elements(&document, id).join(" "))
+        .collect();
+    assert_eq!(content, ["style p", "tr", "tr", "li"]);
+    assert_eq!(find_all(&document, "td").len(), 3);
+    let head = find_one(&document, "head");
+    assert_eq!(child_elements(&document, head), ["template", "title"]);
+    let body = find_one(&document, "body");
+    assert_eq!(
+        child_elements(&document, body),
+        ["template", "table", "template"]
+    );
+    document.check_invariants().expect("DOM invariants");
+}

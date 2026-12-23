@@ -1,0 +1,506 @@
+//! The functions that the prelude calls. It knows nodes by number and brings
+//! all arguments into the expected types.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aegis_css::MediaQueryList;
+use aegis_dom::{NodeId, NodeKind};
+use aegis_ipc::{ConsoleLevel, ConsoleMessage};
+use aegis_js::{HostFn, HostValue, JsError};
+use url::{Url, form_urlencoded, quirks};
+
+use crate::state::{RootKind, TimerEntry, WebState};
+use crate::{markup, query};
+
+const MAX_CONSOLE_MESSAGES: usize = 4_096;
+
+type Outcome = Result<HostValue, JsError>;
+type Function = fn(&mut WebState, Args<'_>) -> Outcome;
+
+/// The arguments of a call.
+#[derive(Clone, Copy)]
+struct Args<'a>(&'a [HostValue]);
+
+impl<'a> Args<'a> {
+    fn text(self, index: usize) -> Result<&'a str, JsError> {
+        self.0
+            .get(index)
+            .and_then(HostValue::as_string)
+            .ok_or_else(|| JsError::host("expected a string"))
+    }
+
+    fn number(self, index: usize) -> Result<f64, JsError> {
+        self.0
+            .get(index)
+            .and_then(HostValue::as_number)
+            .ok_or_else(|| JsError::host("expected a number"))
+    }
+
+    fn flag(self, index: usize) -> bool {
+        self.0.get(index).and_then(HostValue::as_bool) == Some(true)
+    }
+
+    fn is_null(self, index: usize) -> bool {
+        matches!(self.0.get(index), None | Some(HostValue::Null))
+    }
+
+    fn node(self, state: &WebState, index: usize) -> Result<NodeId, JsError> {
+        state
+            .node(self.number(index)?)
+            .ok_or_else(|| JsError::host("unknown node"))
+    }
+}
+
+fn error(error: impl std::fmt::Display) -> JsError {
+    JsError::host(error.to_string())
+}
+
+fn expose(state: &mut WebState, node: impl Into<Option<NodeId>>) -> Outcome {
+    Ok(node.into().map(|node| f64::from(state.handle(node))).into())
+}
+
+fn expose_all(state: &mut WebState, nodes: impl IntoIterator<Item = NodeId>) -> Outcome {
+    let handles = nodes
+        .into_iter()
+        .map(|node| f64::from(state.handle(node)).into());
+    Ok(HostValue::List(handles.collect()))
+}
+
+/// All functions by the name under which the prelude finds them.
+pub(crate) fn functions(state: &Rc<RefCell<WebState>>) -> Vec<(&'static str, HostFn)> {
+    let bind = |(name, function): &(&'static str, Function)| {
+        let state = Rc::clone(state);
+        let function = *function;
+        let call: HostFn = Rc::new(move |args| function(&mut state.borrow_mut(), Args(args)));
+        (*name, call)
+    };
+    [NODES, ELEMENTS, PAGE]
+        .iter()
+        .flat_map(|functions| functions.iter())
+        .map(bind)
+        .collect()
+}
+
+/// Reading and changing the tree.
+const NODES: &[(&str, Function)] = &[
+    ("isConnected", |state, args| {
+        Ok(state.is_connected(args.node(state, 0)?).into())
+    }),
+    ("parent", |state, args| {
+        let node = args.node(state, 0)?;
+        let parent = state.document.node(node).map_err(error)?.parent();
+        expose(state, parent)
+    }),
+    ("firstChild", |state, args| {
+        let node = args.node(state, 0)?;
+        let child = state.document.node(node).map_err(error)?.first_child();
+        expose(state, child)
+    }),
+    ("lastChild", |state, args| {
+        let node = args.node(state, 0)?;
+        let child = state.document.node(node).map_err(error)?.last_child();
+        expose(state, child)
+    }),
+    ("nextSibling", |state, args| {
+        let node = args.node(state, 0)?;
+        let sibling = state.document.next_sibling(node).map_err(error)?;
+        expose(state, sibling)
+    }),
+    ("previousSibling", |state, args| {
+        let node = args.node(state, 0)?;
+        let sibling = state.document.previous_sibling(node).map_err(error)?;
+        expose(state, sibling)
+    }),
+    ("children", |state, args| {
+        let node = args.node(state, 0)?;
+        let children = state.document.node(node).map_err(error)?.children();
+        let children = children.to_vec();
+        expose_all(state, children)
+    }),
+    ("childElements", |state, args| {
+        let children = query::child_elements(&state.document, args.node(state, 0)?)?;
+        expose_all(state, children)
+    }),
+    ("siblingElement", |state, args| {
+        let step = if args.number(1)? < 0.0 { -1 } else { 1 };
+        let sibling = query::sibling_element(&state.document, args.node(state, 0)?, step)?;
+        expose(state, sibling)
+    }),
+    ("text", |state, args| {
+        let node = args.node(state, 0)?;
+        Ok(state.document.text_content(node).map_err(error)?.into())
+    }),
+    ("setText", |state, args| {
+        let node = args.node(state, 0)?;
+        state
+            .document
+            .set_text_content(node, args.text(1)?)
+            .map_err(error)?;
+        Ok(HostValue::Undefined)
+    }),
+    ("clone", |state, args| {
+        let node = args.node(state, 0)?;
+        let copy = markup::clone_node(state, node, args.flag(1))?;
+        expose(state, copy)
+    }),
+    ("contains", |state, args| {
+        let (node, other) = (args.node(state, 0)?, args.node(state, 1)?);
+        let mut ancestors = state.document.ancestors(other).map_err(error)?;
+        Ok((node == other || ancestors.any(|ancestor| ancestor == node)).into())
+    }),
+    ("compare", |state, args| {
+        compare(state, args.node(state, 0)?, args.node(state, 1)?)
+    }),
+    ("html", |state, args| {
+        let node = args.node(state, 0)?;
+        let is_outer = args.flag(1) && !state.roots.contains_key(&node);
+        Ok(markup::to_html(state, node, is_outer)?.into())
+    }),
+    ("describe", |state, args| {
+        describe(state, args.node(state, 0)?)
+    }),
+    ("insert", |state, args| {
+        let (parent, node) = (args.node(state, 0)?, args.node(state, 1)?);
+        let before = if args.is_null(2) {
+            None
+        } else {
+            Some(args.node(state, 2)?)
+        };
+        insert(state, parent, node, before)
+    }),
+    ("remove", |state, args| {
+        let (parent, node) = (args.node(state, 0)?, args.node(state, 1)?);
+        state.document.remove_child(parent, node).map_err(error)?;
+        Ok(HostValue::Undefined)
+    }),
+    ("setHtml", |state, args| {
+        let node = args.node(state, 0)?;
+        let nodes = markup::set_inner_html(state, node, args.text(1)?)?;
+        expose_all(state, nodes)
+    }),
+    ("insertHtml", |state, args| {
+        let node = args.node(state, 0)?;
+        let nodes = markup::insert_adjacent_html(state, node, args.text(1)?, args.text(2)?)?;
+        expose_all(state, nodes)
+    }),
+    ("createElement", |state, args| {
+        let node = state
+            .document
+            .create_element(args.text(0)?)
+            .map_err(error)?;
+        expose(state, node)
+    }),
+    ("createText", |state, args| {
+        let node = state.document.create_text(args.text(0)?);
+        expose(state, node)
+    }),
+    ("createComment", |state, args| {
+        let node = state.document.create_comment(args.text(0)?);
+        expose(state, node)
+    }),
+    ("createFragment", |state, _| {
+        let node = state.create_root(RootKind::Fragment)?;
+        expose(state, node)
+    }),
+    ("templateContent", |state, args| {
+        let node = args.node(state, 0)?;
+        let content = state.container_mut(node)?;
+        expose(state, content)
+    }),
+    ("parseDocument", |state, args| {
+        let page = markup::parse_page(state, args.text(0)?)?;
+        expose(state, page)
+    }),
+];
+
+/// Attributes and selectors.
+const ELEMENTS: &[(&str, Function)] = &[
+    ("localName", |state, args| {
+        let node = args.node(state, 0)?;
+        Ok(state.document.tag_name(node).map_err(error)?.into())
+    }),
+    ("getAttribute", |state, args| {
+        let node = args.node(state, 0)?;
+        let value = state.document.attribute(node, args.text(1)?);
+        Ok(value.map_err(error)?.into())
+    }),
+    ("setAttribute", |state, args| {
+        let node = args.node(state, 0)?;
+        let name = args.text(1)?;
+        state
+            .document
+            .set_attribute(node, name, args.text(2)?)
+            .map_err(error)?;
+        if name.eq_ignore_ascii_case("src")
+            && state.is_runnable_script(node)
+            && state.is_connected(node)
+        {
+            state.has_new_scripts = true;
+        }
+        Ok(HostValue::Undefined)
+    }),
+    ("removeAttribute", |state, args| {
+        let node = args.node(state, 0)?;
+        let was_present = state.document.remove_attribute(node, args.text(1)?);
+        Ok(was_present.map_err(error)?.into())
+    }),
+    ("attributeNames", |state, args| {
+        let node = args.node(state, 0)?;
+        let attributes = state.document.attributes(node).map_err(error)?;
+        let names = attributes.iter().map(|attribute| attribute.name.as_str());
+        Ok(HostValue::List(names.map(HostValue::from).collect()))
+    }),
+    ("selectFirst", |state, args| {
+        let node = query::select_first(state, args.node(state, 0)?, args.text(1)?)?;
+        expose(state, node)
+    }),
+    ("select", |state, args| {
+        let nodes = query::select(state, args.node(state, 0)?, args.text(1)?)?;
+        expose_all(state, nodes)
+    }),
+    ("byTagName", |state, args| {
+        let nodes = query::by_tag_name(state, args.node(state, 0)?, args.text(1)?)?;
+        expose_all(state, nodes)
+    }),
+    ("byClassName", |state, args| {
+        let nodes = query::by_class_name(state, args.node(state, 0)?, args.text(1)?)?;
+        expose_all(state, nodes)
+    }),
+    ("byId", |state, args| {
+        let node = query::by_id(state, args.node(state, 0)?, args.text(1)?)?;
+        expose(state, node)
+    }),
+    ("matches", |state, args| {
+        Ok(query::matches(state, args.node(state, 0)?, args.text(1)?)?.into())
+    }),
+    ("closest", |state, args| {
+        let node = query::closest(state, args.node(state, 0)?, args.text(1)?)?;
+        expose(state, node)
+    }),
+];
+
+/// Everything that is not about nodes.
+const PAGE: &[(&str, Function)] = &[
+    ("setHooks", |state, args| {
+        state.hooks = args.0.iter().filter_map(HostValue::as_function).collect();
+        Ok(HostValue::Undefined)
+    }),
+    ("reportError", |state, args| {
+        state.record_error(args.text(0)?.to_owned());
+        Ok(HostValue::Undefined)
+    }),
+    ("log", |state, args| {
+        let level = match args.text(0)? {
+            "debug" => ConsoleLevel::Debug,
+            "info" => ConsoleLevel::Info,
+            "warn" => ConsoleLevel::Warn,
+            "error" => ConsoleLevel::Error,
+            _ => ConsoleLevel::Log,
+        };
+        if state.console.len() >= MAX_CONSOLE_MESSAGES {
+            state.console.remove(0);
+        }
+        state.console.push(ConsoleMessage {
+            level,
+            text: args.text(1)?.to_owned(),
+        });
+        Ok(HostValue::Undefined)
+    }),
+    ("now", |state, _| Ok((state.now_ms as f64).into())),
+    ("startTimer", |state, args| {
+        start_timer(state, args.number(0)?, args.flag(1))
+    }),
+    ("stopTimer", |state, args| {
+        let id = args.number(0)?;
+        state.timers.retain(|timer| f64::from(timer.id) != id);
+        Ok(HostValue::Undefined)
+    }),
+    ("viewport", |state, _| {
+        let sides = [state.media.width, state.media.height];
+        let sides = sides.map(|side| f64::from(side).into());
+        Ok(HostValue::List(sides.into()))
+    }),
+    ("matchMedia", |state, args| {
+        let query = args.text(0)?;
+        let matches = query.trim().is_empty()
+            || MediaQueryList::parse_str(query).is_some_and(|list| list.matches(&state.media));
+        Ok(matches.into())
+    }),
+    ("supports", |_, args| {
+        Ok(aegis_style::supports(args.text(0)?, args.text(1)?).into())
+    }),
+    ("parseUrl", |_, args| {
+        let url = if args.is_null(1) {
+            Url::parse(args.text(0)?)
+        } else {
+            Url::parse(args.text(1)?).and_then(|base| base.join(args.text(0).unwrap_or_default()))
+        };
+        Ok(url.map_or(HostValue::Null, |url| url_parts(&url)))
+    }),
+    ("setUrlPart", |_, args| {
+        let mut url = Url::parse(args.text(0)?).map_err(error)?;
+        let value = args.text(2)?;
+        // A value that does not fit is ignored, as the standard asks for.
+        let _ = match args.text(1)? {
+            "href" => quirks::set_href(&mut url, value).map_err(drop),
+            "protocol" => quirks::set_protocol(&mut url, value),
+            "username" => quirks::set_username(&mut url, value),
+            "password" => quirks::set_password(&mut url, value),
+            "host" => quirks::set_host(&mut url, value),
+            "hostname" => quirks::set_hostname(&mut url, value),
+            "port" => quirks::set_port(&mut url, value),
+            part => {
+                match part {
+                    "pathname" => quirks::set_pathname(&mut url, value),
+                    "search" => quirks::set_search(&mut url, value),
+                    _ => quirks::set_hash(&mut url, value),
+                }
+                Ok(())
+            }
+        };
+        Ok(url_parts(&url))
+    }),
+    ("parseQuery", |_, args| {
+        let pairs = form_urlencoded::parse(args.text(0)?.as_bytes());
+        let texts = pairs.flat_map(|(name, value)| [name, value]);
+        Ok(HostValue::List(
+            texts.map(|text| text.into_owned().into()).collect(),
+        ))
+    }),
+    ("encodeQuery", |_, args| {
+        let text: String = form_urlencoded::byte_serialize(args.text(0)?.as_bytes()).collect();
+        Ok(text.into())
+    }),
+];
+
+/// In the order of `URL_PARTS` in the prelude.
+fn url_parts(url: &Url) -> HostValue {
+    let origin = quirks::origin(url);
+    let parts = [
+        quirks::href(url),
+        &origin,
+        quirks::protocol(url),
+        quirks::username(url),
+        quirks::password(url),
+        quirks::host(url),
+        quirks::hostname(url),
+        quirks::port(url),
+        quirks::pathname(url),
+        quirks::search(url),
+        quirks::hash(url),
+    ];
+    HostValue::List(parts.map(HostValue::from).into())
+}
+
+fn describe(state: &WebState, node: NodeId) -> Outcome {
+    let document = &state.document;
+    let node_ref = document.node(node).map_err(error)?;
+    let name = match (state.roots.get(&node), node_ref.kind()) {
+        (Some(RootKind::Fragment), _) => "#document-fragment",
+        (Some(RootKind::Document), _) | (_, NodeKind::Document) => "#document",
+        (_, NodeKind::Text(_)) => "#text",
+        (_, NodeKind::Comment(_)) => "#comment",
+        (_, NodeKind::Doctype(_)) => "!doctype",
+        (_, NodeKind::Element(element)) => {
+            let name = element.name();
+            let parent = node_ref.parent();
+            if name == "svg" || parent.is_some_and(|node| markup::is_inside_svg(document, node)) {
+                return Ok(format!("svg:{name}").into());
+            }
+            name
+        }
+    };
+    Ok(name.into())
+}
+
+/// The bits of `Node.compareDocumentPosition`.
+fn compare(state: &WebState, node: NodeId, other: NodeId) -> Outcome {
+    const DISCONNECTED: u8 = 1 | 32 | 4;
+    const PRECEDING: u8 = 2;
+    const FOLLOWING: u8 = 4;
+    const CONTAINS: u8 = 8;
+    const CONTAINED: u8 = 16;
+    let path = |node| -> Result<Vec<NodeId>, JsError> {
+        let mut path = vec![node];
+        path.extend(state.document.ancestors(node).map_err(error)?);
+        path.reverse();
+        Ok(path)
+    };
+    let (path, other_path) = (path(node)?, path(other)?);
+    let common = path
+        .iter()
+        .zip(&other_path)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let position = match (common, path.get(common), other_path.get(common)) {
+        (0, ..) => DISCONNECTED,
+        (_, None, None) => 0,
+        (_, None, Some(_)) => CONTAINED | FOLLOWING,
+        (_, Some(_), None) => CONTAINS | PRECEDING,
+        (_, Some(a), Some(b)) => {
+            let parent = state.document.node(path[common - 1]).map_err(error)?;
+            let first = parent
+                .children()
+                .iter()
+                .find(|&node| node == a || node == b);
+            if first == Some(a) {
+                FOLLOWING
+            } else {
+                PRECEDING
+            }
+        }
+    };
+    Ok(f64::from(position).into())
+}
+
+/// Returns the inline scripts that must run now.
+fn insert(state: &mut WebState, parent: NodeId, node: NodeId, before: Option<NodeId>) -> Outcome {
+    if state.roots.contains_key(&node) {
+        return Err(JsError::host("a document cannot be inserted"));
+    }
+    state
+        .document
+        .insert_before(parent, node, before)
+        .map_err(error)?;
+    if !state.is_connected(parent) {
+        return Ok(HostValue::List(Vec::new()));
+    }
+    let scripts: Vec<NodeId> = state
+        .document
+        .descendants(node)
+        .map_err(error)?
+        .filter(|&node| state.is_runnable_script(node))
+        .collect();
+    let mut inline = Vec::new();
+    for script in scripts {
+        if state.document.attribute(script, "src") != Ok(None) {
+            state.has_new_scripts = true;
+        } else if !state
+            .document
+            .text_content(script)
+            .map_err(error)?
+            .is_empty()
+        {
+            state.executed_scripts.insert(script);
+            inline.push(script);
+        }
+    }
+    expose_all(state, inline)
+}
+
+fn start_timer(state: &mut WebState, delay: f64, repeats: bool) -> Outcome {
+    if state.timers.len() >= state.max_timers {
+        return Err(JsError::host("too many active timers"));
+    }
+    // The conversion turns negative numbers into zero.
+    let delay = (delay as u64).max(u64::from(repeats));
+    let id = state.next_timer_id;
+    state.next_timer_id = id.wrapping_add(1).max(1);
+    state.timers.push(TimerEntry {
+        id,
+        due_ms: state.now_ms.saturating_add(delay),
+        interval_ms: repeats.then_some(delay),
+    });
+    Ok(f64::from(id).into())
+}

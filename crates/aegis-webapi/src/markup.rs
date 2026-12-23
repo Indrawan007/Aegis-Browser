@@ -1,11 +1,11 @@
 //! HTML text to nodes and back: `innerHTML`, `outerHTML`, and
-//! `insertAdjacentHTML`.
+//! `insertAdjacentHTML`. Also copies of nodes.
 
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_html::parse_document;
 use aegis_js::JsError;
 
-use crate::state::WebState;
+use crate::state::{RootKind, WebState};
 
 const VOID_ELEMENTS: [&str; 13] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
@@ -28,13 +28,15 @@ pub(crate) fn set_inner_html(
     state: &mut WebState,
     element: NodeId,
     html: &str,
-) -> Result<(), JsError> {
+) -> Result<Vec<NodeId>, JsError> {
     let nodes = parse_fragment(state, element, html)?;
+    let container = state.container_mut(element)?;
     state
         .document
-        .set_text_content(element, "")
+        .set_text_content(container, "")
         .map_err(error)?;
-    insert(state, element, &nodes, None)
+    insert(state, container, &nodes, None)?;
+    Ok(nodes)
 }
 
 pub(crate) fn insert_adjacent_html(
@@ -42,7 +44,7 @@ pub(crate) fn insert_adjacent_html(
     element: NodeId,
     position: &str,
     html: &str,
-) -> Result<(), JsError> {
+) -> Result<Vec<NodeId>, JsError> {
     let document = &state.document;
     let node = document.node(element).map_err(error)?;
     let (parent, before) = match position.to_ascii_lowercase().as_str() {
@@ -59,7 +61,8 @@ pub(crate) fn insert_adjacent_html(
         .filter(|&parent| parent != document.root())
         .ok_or_else(|| JsError::host("the element has no parent element"))?;
     let nodes = parse_fragment(state, parent, html)?;
-    insert(state, parent, &nodes, before)
+    insert(state, parent, &nodes, before)?;
+    Ok(nodes)
 }
 
 fn insert(
@@ -77,7 +80,7 @@ fn insert(
     Ok(())
 }
 
-fn is_inside_svg(document: &Document, element: NodeId) -> bool {
+pub(crate) fn is_inside_svg(document: &Document, element: NodeId) -> bool {
     std::iter::successors(Some(element), |&node| document.node(node).ok()?.parent())
         .filter_map(|node| document.tag_name(node).ok())
         .find(|name| matches!(*name, "svg" | "foreignobject"))
@@ -103,6 +106,7 @@ fn parse_fragment(
         "thead" | "tbody" | "tfoot" => &["table", "tbody"],
         "tr" => &["table", "tbody", "tr"],
         "select" => &["select"],
+        "template" => &["template"],
         _ if is_inside_svg(&state.document, context) => &["svg"],
         _ => &[],
     };
@@ -122,34 +126,97 @@ fn parse_fragment(
     let container = container.ok_or_else(|| JsError::host("the HTML could not be parsed"))?;
 
     let mut roots = Vec::new();
-    let mut pending = Vec::new();
     for &node in fragment.node(container).map_err(error)?.children() {
-        if let Some(copy) = import(state, &fragment, node)? {
-            roots.push(copy);
-            pending.push((node, copy));
+        roots.extend(import(state, &fragment, node)?);
+    }
+    Ok(roots)
+}
+
+/// Parse HTML as a page of its own. Returns the node that stands for it.
+pub(crate) fn parse_page(state: &mut WebState, html: &str) -> Result<NodeId, JsError> {
+    let page = parse_document(html).map_err(error)?;
+    let root = state.create_root(RootKind::Document)?;
+    for &node in page.node(page.root()).map_err(error)?.children() {
+        if let Some(copy) = import(state, &page, node)? {
+            state.document.append_child(root, copy).map_err(error)?;
         }
     }
+    Ok(root)
+}
+
+/// Copy a node with everything below it into the page's document.
+fn import(
+    state: &mut WebState,
+    source: &Document,
+    node: NodeId,
+) -> Result<Option<NodeId>, JsError> {
+    let node = source.node(node).map_err(error)?;
+    let Some(root) = copy_node(state, node.kind(), true)? else {
+        return Ok(None);
+    };
+    let mut pending = vec![(node, root)];
     while let Some((node, copy)) = pending.pop() {
-        for &child in fragment.node(node).map_err(error)?.children() {
-            if let Some(child_copy) = import(state, &fragment, child)? {
+        let container = state.container_mut(copy)?;
+        for &child in node.children() {
+            let child = source.node(child).map_err(error)?;
+            if let Some(child_copy) = copy_node(state, child.kind(), true)? {
                 state
                     .document
-                    .append_child(copy, child_copy)
+                    .append_child(container, child_copy)
                     .map_err(error)?;
                 pending.push((child, child_copy));
             }
         }
     }
-    Ok(roots)
+    Ok(Some(root))
 }
 
-/// Copy a node, without its children, into the page's document.
-fn import(
+/// Copy a node of the page.
+pub(crate) fn clone_node(
     state: &mut WebState,
-    fragment: &Document,
     node: NodeId,
+    deep: bool,
+) -> Result<NodeId, JsError> {
+    let root = match state.roots.get(&node) {
+        Some(&kind) => state.create_root(kind)?,
+        None => clone_one(state, node)?
+            .ok_or_else(|| JsError::host("this kind of node cannot be copied"))?,
+    };
+    let mut pending = vec![(node, root)];
+    while let Some((node, copy)) = pending.pop() {
+        if !deep {
+            break;
+        }
+        let container = state.container_mut(copy)?;
+        let source = state.document.node(state.container(node));
+        let children = source.map_err(error)?.children().to_vec();
+        for child in children {
+            if let Some(child_copy) = clone_one(state, child)? {
+                state
+                    .document
+                    .append_child(container, child_copy)
+                    .map_err(error)?;
+                pending.push((child, child_copy));
+            }
+        }
+    }
+    Ok(root)
+}
+
+fn clone_one(state: &mut WebState, node: NodeId) -> Result<Option<NodeId>, JsError> {
+    let kind = state.document.node(node).map_err(error)?.kind().clone();
+    let is_done = state.executed_scripts.contains(&node);
+    copy_node(state, &kind, is_done)
+}
+
+/// Create a node like another one, without its children. If it is a script,
+/// `is_done` tells that it must not run.
+fn copy_node(
+    state: &mut WebState,
+    kind: &NodeKind,
+    is_done: bool,
 ) -> Result<Option<NodeId>, JsError> {
-    Ok(match fragment.node(node).map_err(error)?.kind() {
+    Ok(match kind {
         NodeKind::Element(element) => {
             let copy = state
                 .document
@@ -161,8 +228,7 @@ fn import(
                     .set_attribute(copy, &attribute.name, &attribute.value)
                     .map_err(error)?;
             }
-            if element.name() == "script" {
-                // Scripts inserted as text never run.
+            if element.name() == "script" && is_done {
                 state.executed_scripts.insert(copy);
             }
             Some(copy)
@@ -174,14 +240,16 @@ fn import(
 }
 
 /// Write the children of a node as HTML, or the node itself if `outer` is set.
-pub(crate) fn to_html(document: &Document, node: NodeId, outer: bool) -> Result<String, JsError> {
+pub(crate) fn to_html(state: &WebState, node: NodeId, outer: bool) -> Result<String, JsError> {
+    let document = &state.document;
     enum Step<'a> {
         Node(NodeId),
         End(&'a str),
     }
     let children = |node: NodeId| -> Result<Vec<Step<'_>>, JsError> {
-        let children = document.node(node).map_err(error)?.children();
-        Ok(children
+        let container = document.node(state.container(node)).map_err(error)?;
+        Ok(container
+            .children()
             .iter()
             .rev()
             .map(|&child| Step::Node(child))
