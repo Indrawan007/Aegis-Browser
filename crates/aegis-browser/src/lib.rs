@@ -252,7 +252,9 @@ impl BrowserNetwork {
             // issued for. The per-hop policy cannot catch this for top-level
             // navigations because each hop becomes its own first party.
             if redirect.cross_origin {
-                request.headers.retain(|(name, _)| !is_credential_header(name));
+                request
+                    .headers
+                    .retain(|(name, _)| !is_credential_header(name));
             }
             // For top-level navigation, update top-level site/origin to the redirected destination.
             if request.is_top_level_navigation {
