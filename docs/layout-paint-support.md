@@ -94,15 +94,18 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ### Box model (FR-LAYOUT-001)
 
-- `width`/`height` dengan `auto`, `px`, dan persen; `margin` dan `padding`
-  dengan `auto`/`px`/persen; border per sisi. Persentase margin/padding
+- `width`/`height` dengan `auto`, `px`, persen, dan `calc()`; `margin` dan `padding`
+  dengan `auto`/`px`/persen/`calc()`; border per sisi. Persentase margin/padding
   dihitung terhadap lebar containing block.
 - `rect` adalah border box; `content_rect` sudah dikurangi border dan padding.
-  `box-sizing: border-box` belum didukung, sehingga ukuran eksplisit berarti
-  content box (perilaku `content-box`).
+  `box-sizing: border-box` berlaku untuk semua ukuran eksplisit, batasnya, dan
+  `flex-basis`; tabel memakainya secara bawaan.
 - Margin horizontal `auto` pada block dengan lebar eksplisit membagi ruang
   tersisa dan mendukung centering, begitu juga block yang dipersempit
   `max-width` (`px`, persen, atau `none`). `min-width` mengalahkan `max-width`.
+- `min-height`/`max-height` berlaku untuk block, flex, grid, tabel (hanya minimum), dan
+  gambar. Nilai persen hanya berlaku bila tinggi induknya pasti. Gambar yang dibatasi
+  tingginya tetap menjaga rasio.
 - Elemen `img` dan `svg` adalah replaced element. Rasio `svg` diambil dari
   `viewBox`; tanpa ukuran sama sekali, `svg` mengisi lebar induknya. Atribut `width`/`height` setara dengan
   CSS yang paling lemah; sisi yang tidak ditentukan mengikuti rasio aspek gambar,
@@ -135,6 +138,10 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ### Inline formatting (FR-LAYOUT-003)
 
 - Text dipecah menjadi kata; spasi beruntun/leading/trailing di-collapse.
+  `white-space` mendukung `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`, dan
+  `break-spaces` (sama dengan `pre-wrap`). Tab berhenti tiap 8 karakter spasi.
+  `<wbr>` dan `<nobr>` didukung. Potongan kata di dalam elemen berbeda tanpa spasi di
+  antaranya berpindah baris bersama-sama.
   Teks Mandarin, Jepang, dan Korea serta emoji boleh terpotong di antara karakter,
   tetapi tanda baca tidak berpindah sendirian ke baris lain (sebagian dari UAX #14;
   `word-break` dan `line-break` belum didukung).
@@ -169,26 +176,29 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 - `flex-direction` row/row-reverse/column/column-reverse, `flex-wrap`
   nowrap/wrap/wrap-reverse, `order`, `flex-grow`, `flex-shrink`,
-  `flex-basis` (`auto`, `content`, `px`, persen), `justify-content`
+  `flex-basis` (`auto`, `content`, `px`, persen, `calc()`), `justify-content`
   (flex-start/end/center/space-between/space-around/space-evenly, left/right),
   `align-items`/`align-self` (stretch/flex-start/end/center, plus start),
   serta `row-gap`/`column-gap`.
 - Anak teks langsung (bukan whitespace) menjadi anonymous flex item.
-- Grow/shrink memakai distribusi proporsional sederhana terhadap free space.
-  Shrink tidak melakukan clamping bertahap terhadap min-content, dan belum ada
-  `min-height`/`max-height`, `align-content`, atau
-  `flex` basis intrinsic yang sepenuhnya sesuai spesifikasi.
+- Grow/shrink mengikuti spesifikasi: item yang mencapai batasnya (`min-*`/`max-*`)
+  menyerahkan sisa ruang ke item lain, dan item tanpa `min-width` tidak menyusut di
+  bawah lebar isinya (kecuali `overflow` bukan `visible`).
+- Tinggi item berasal dari layout sungguhan yang hasilnya dibuang, bukan perkiraan.
+  Jumlah box untuk pengukuran dibatasi 32 kali `max_boxes`.
+- `align-content` belum ada.
 
 ### Grid dasar (FR-LAYOUT-005)
 
 - `display: grid`/`inline-grid` dengan `grid-template-columns` dan
-  `grid-template-rows` berisi track `px`, persen, `fr`, `auto`,
+  `grid-template-rows` berisi track `px`, persen, `calc()`, `fr`, `auto`,
   `min-content`, dan `max-content`; `grid-auto-flow: row|column` (varian
   dense diperlakukan seperti non-dense), `row-gap`/`column-gap`,
   `align-items`/`align-self` untuk arah block, serta auto-stretch item.
-- Penempatan item otomatis berurutan sesuai `grid-auto-flow`. Track `auto`
-  mengambil ukuran intrinsik item; saat container punya tinggi definite, sisa
-  ruang dibagi ke track auto. Anak teks langsung menjadi anonymous grid item.
+- Penempatan item otomatis berurutan sesuai `grid-auto-flow`. Kolom `auto`
+  berada di antara lebar minimum dan lebar ideal isinya, dan kolom `fr` tidak lebih
+  sempit dari isinya. Saat container punya tinggi definite, sisa
+  ruang dibagi ke baris auto. Anak teks langsung menjadi anonymous grid item.
 - Belum ada penempatan eksplisit (`grid-row`/`grid-column`), named lines,
   `grid-template-areas`, `repeat()`, `minmax()`, `justify-items`, atau
   `align-content`/`justify-content` grid.
@@ -309,7 +319,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ## 4. Batasan dan deviasi yang diketahui
 
-- Belum ada `box-sizing`, `min/max-height`, `object-fit`, `float`/`clear`, `white-space: pre`,
+- Belum ada `object-fit`, `float`/`clear`, `tab-size`, `overflow-wrap`, `text-overflow`,
   `vertical-align` di luar tabel, `z-index`, `transform` CSS,
   pseudo-element, atau animasi/transition.
 - Static position untuk absolute/fixed dengan inset `auto` belum menghitung
@@ -331,7 +341,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ## 5. Verifikasi
 
 - `crates/aegis-layout/tests/layout.rs`: box model, auto margin centering,
-  margin collapse, `max-width`, tabel, penanda daftar, ukuran gambar dan SVG, box elemen inline, inline wrapping/overlong split, `<br>` dan `text-align`,
+  margin collapse, `max-width`, `min-height`/`max-height`, `box-sizing`, `calc()`,
+  `white-space`, tabel, penanda daftar, ukuran gambar dan SVG, box elemen inline, inline wrapping/overlong split, `<br>` dan `text-align`,
   inline-block flow, flex grow/column/wrap/anonymous text, grid px/fr/auto/
   gap/align, positioning relatif/absolute/fixed, overflow dan scroll clamp,
   viewport scroll, text metrics, resource limit, malformed HTML/CSS smoke,

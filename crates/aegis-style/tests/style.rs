@@ -1024,3 +1024,21 @@ fn math_functions_and_box_model_properties() {
     assert_eq!(bold.box_sizing, BoxSizing::ContentBox);
     assert_eq!(computed(html, "", "y").white_space, WhiteSpace::NoWrap);
 }
+
+#[test]
+fn math_functions_work_with_custom_properties() {
+    let css = ":root { --gap: 10px; --side: calc(var(--gap) * 2 + 5%) }
+        #x { width: calc(100% - var(--side)); height: calc(-1 * (var(--gap) - 30px));
+             margin-left: var(--side); padding-left: calc(var(--none, 3px) + 1px) }";
+    let style = computed("<p id=x>", css, "x");
+    let Size::Calc(width) = &style.width else {
+        panic!("{:?}", style.width);
+    };
+    assert_eq!(width.resolve(200.0), 170.0);
+    assert_eq!(style.height, Size::Px(20.0));
+    let MarginValue::Calc(margin) = &style.margin_left else {
+        panic!("{:?}", style.margin_left);
+    };
+    assert_eq!(margin.resolve(200.0), 30.0);
+    assert_eq!(style.padding_left, PaddingValue::Px(4.0));
+}
