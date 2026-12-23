@@ -592,7 +592,8 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
          <img id=attributes width=400 height=100 style='max-width:100px;height:auto'>\
          <img id=stretched width=10 height=80>\
          <img id=missing><img id=pending width=40 height=20 style='width:80px;height:auto'>\
-         <div id=row style='display:flex;width:200px'><img id=shrunk></div>\
+         <div id=row style='display:flex;width:200px'><img id=shrunk style='min-width:0'></div>\
+         <div style='display:flex;width:200px'><img id=kept></div>\
          <div style='display:flex;flex-direction:column;width:80px'><img id=column></div>\
          <div style='display:grid;width:300px'><img id=cell style='max-width:100%'></div></body>",
         "",
@@ -606,6 +607,7 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
         "attributes",
         "stretched",
         "shrunk",
+        "kept",
         "column",
         "cell",
     ] {
@@ -630,6 +632,7 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
         ("pending", 80.0, 40.0),
         ("shrunk", 200.0, 50.0),
         ("row", 200.0, 50.0),
+        ("kept", 400.0, 100.0),
         ("column", 80.0, 20.0),
         ("cell", 300.0, 75.0),
     ] {
@@ -1114,4 +1117,225 @@ fn collapsed_borders_follow_mirrored_columns() {
     };
     assert!(border("a").right > 0.0 && border("a").left == 0.0);
     assert!(border("b").left > 0.0 && border("b").right == 0.0);
+}
+
+/// The text of each line, in order.
+fn lines(tree: &LayoutTree) -> Vec<String> {
+    let mut lines: Vec<(f32, String)> = Vec::new();
+    for text_box in tree.boxes().iter().filter(|b| b.kind == BoxKind::Text) {
+        let text = text_box.text.as_deref().unwrap_or_default();
+        match lines.last_mut() {
+            Some((y, line)) if *y == text_box.rect.y => {
+                line.push('|');
+                line.push_str(text);
+            }
+            _ => lines.push((text_box.rect.y, text.to_owned())),
+        }
+    }
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+#[test]
+fn white_space_decides_on_spaces_and_wrapping() {
+    // Every character is 6px wide.
+    let css = "body { margin: 0; font-size: 10px } #x { width: 40px }";
+    let text = "ab  cd\n  ef gh";
+    for (white_space, expected) in [
+        ("normal", vec!["ab|cd", "ef|gh"]),
+        ("nowrap", vec!["ab cd ef gh"]),
+        ("pre", vec!["ab  cd", "  ef gh"]),
+        ("pre-wrap", vec!["ab  cd", "  ef ", "gh"]),
+        ("pre-line", vec!["ab|cd", "ef|gh"]),
+    ] {
+        let html = format!("<div id=x style='white-space: {white_space}'>{text}</div>");
+        let (_, _, tree) = layout(&html, css);
+        assert_eq!(lines(&tree), expected, "{white_space}");
+    }
+
+    // The first line feed in `<pre>` is dropped, and the last one adds no line.
+    let html = "<pre id=x>\na\n\n\tb\n</pre><p id=y>c</p>";
+    let (document, _, tree) = layout(html, "pre, p { margin: 0; font-size: 10px }");
+    assert_eq!(lines(&tree), ["a", "        b", "c"]);
+    let line_height = rect_for(&document, &tree, "y").height;
+    assert_close(rect_for(&document, &tree, "x").height, 3.0 * line_height);
+}
+
+#[test]
+fn text_only_wraps_where_it_can() {
+    let css = "body { margin: 0; font-size: 10px } #x { width: 60px }";
+    for (html, expected) in [
+        // What is not separated by a space moves to the next line together.
+        ("aaaa bbb<b>ccc</b>", vec!["aaaa", "bbb|ccc"]),
+        ("aaaa bbb<i>ccc</i>.", vec!["aaaa", "bbb|ccc|."]),
+        (
+            "aaaa <nobr>b b <b>c c</b></nobr> d",
+            vec!["aaaa", "b b|c c|d"],
+        ),
+        ("aaaaaaa<wbr>bbbbbb", vec!["aaaaaaa", "bbbbbb"]),
+        ("aaaaaa <b>中</b>中中中", vec!["aaaaaa|中", "中中中"]),
+        // Too long for any line.
+        ("aaaaaaaa<b>bbbbb</b>", vec!["aaaaaaaa", "bbbbb"]),
+        ("<nobr>aaaaaaaa<b>bbbbb</b></nobr>", vec!["aaaaaaaa|bbbbb"]),
+    ] {
+        let (_, _, tree) = layout(&format!("<div id=x>{html}</div>"), css);
+        assert_eq!(lines(&tree), expected, "{html}");
+    }
+
+    // The narrowest width of a cell is that of its longest unbreakable part.
+    let html = "<table style='width: 1px' cellspacing=0 cellpadding=0>
+        <tr><td id=a>aa bbb<b>ccc</b><td id=b nowrap>aa bb<tr><td><td><pre>a\nbbb b</pre></table>";
+    let (document, _, tree) = layout(html, "table { font-size: 10px } pre { font-size: 10px }");
+    assert_close(rect_for(&document, &tree, "a").width, 36.0);
+    assert_close(rect_for(&document, &tree, "b").width, 30.0);
+}
+
+#[test]
+fn box_sizing_includes_padding_and_border() {
+    let css = "body { margin: 0 } * { box-sizing: border-box }
+        #a { width: 100px; height: 50px; padding: 10px; border: 2px solid }
+        #b { width: 20px; height: 10px; padding: 15px }
+        #c { width: 50%; min-width: 90px; max-height: 40px; padding: 5px }
+        #d { height: 100px }
+        #row { display: flex; width: 300px }
+        #row div { flex: 0 0 100px; padding: 10px }";
+    let html = "<div id=a></div><div id=b></div><div id=c><div id=d></div></div>
+        <div id=row><div id=e></div></div>
+        <table cellspacing=0 cellpadding=0><tr><td id=f style='width: 60px; padding: 10px'></table>";
+    let (document, _styles, tree) = layout_with(html, css, 160.0, 400.0);
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_rect(rect("a"), Rect::new(0.0, 0.0, 100.0, 50.0));
+    // Padding and border are always there.
+    assert_rect(rect("b"), Rect::new(0.0, 50.0, 30.0, 30.0));
+    assert_rect(rect("c"), Rect::new(0.0, 80.0, 90.0, 40.0));
+    assert_close(rect("d").width, 80.0);
+    assert_close(rect("e").width, 100.0);
+    assert_close(rect("f").width, 60.0);
+}
+
+#[test]
+fn calculated_sizes_follow_their_container() {
+    let css = "body { margin: 0; font-size: 10px }
+        #a { width: calc(100% - 40px); margin-left: calc(10% + 5px); height: 10px }
+        #b { width: min(100%, 120px); height: 10px }
+        #c { position: absolute; left: calc(50% - 20px); top: 0; width: 40px; height: 5px }
+        #grid { display: grid; grid-template-columns: calc(25% + 10px) 1fr }";
+    let html = "<div id=a></div><div id=b></div><div id=c></div>
+        <div id=grid><div id=d></div><div id=e></div></div>";
+    let (document, _styles, tree) = layout_with(html, css, 200.0, 300.0);
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_rect(rect("a"), Rect::new(25.0, 0.0, 160.0, 10.0));
+    assert_close(rect("b").width, 120.0);
+    assert_close(rect("c").x, 80.0);
+    assert_close(rect("d").width, 60.0);
+    assert_close(rect("e").width, 140.0);
+}
+
+#[test]
+fn heights_are_limited() {
+    // The page is as high as the window, and the footer is at its end.
+    let css = "body { margin: 0; min-height: 300px; display: flex; flex-direction: column }
+        main { flex: 1 } header, footer { height: 20px }
+        #center { min-height: 60px; display: flex; align-items: center; justify-content: center }
+        #small { width: 10px; height: 10px }
+        #grid { display: grid; min-height: 50px }";
+    let html = "<body><header></header><main id=main>
+        <div id=center><div id=small></div></div><div id=grid><div id=cell></div></div>
+        </main><footer id=footer></footer>";
+    let (document, _styles, tree) = layout_with(html, css, 100.0, 300.0);
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_rect(rect("main"), Rect::new(0.0, 20.0, 100.0, 260.0));
+    assert_close(rect("footer").y, 280.0);
+    assert_rect(rect("small"), Rect::new(45.0, 45.0, 10.0, 10.0));
+    assert_close(rect("cell").height, 50.0);
+
+    // Images that are too high keep their shape.
+    let html =
+        "<img id=x width=200 height=100 style='width: auto; height: auto; max-height: 20px'>";
+    let (document, _, tree) = layout(html, "img { display: block }");
+    let image = rect_for(&document, &tree, "x");
+    assert_close(image.height, 20.0);
+}
+
+#[test]
+fn flex_items_respect_their_limits() {
+    let css = "body { margin: 0; font-size: 10px } .row { display: flex; width: 200px }
+        .row div { flex: 1 1 0 } #b { max-width: 30px } #c { min-width: 100px }
+        #cards { flex-wrap: wrap } #cards div { min-width: 90px }
+        #d { white-space: nowrap }";
+    let html = "<div class=row><div id=a></div><div id=b></div><div id=c></div></div>
+        <div class=row><div id=d>123456 890</div><div id=e></div></div>
+        <div class=row id=cards><div id=f>x</div><div id=g></div><div id=h>x</div></div>";
+    let (document, _, tree) = layout(html, css);
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_close(rect("a").width, 70.0);
+    assert_close(rect("b").width, 30.0);
+    assert_close(rect("c").width, 100.0);
+    assert_close(rect("d").width, 100.0);
+    // Cards that no longer fit wrap instead of getting narrower.
+    assert_close(rect("f").width, 100.0);
+    assert_close(rect("h").width, 200.0);
+    assert!(rect("h").y > rect("g").y);
+
+    // Text that nobody can shorten is not squeezed.
+    let html = "<div class=row><p id=x>1234567890123456789012345</p><p id=y>ab ab ab</p></div>";
+    let (document, _, tree) = layout(html, css);
+    assert_close(rect_for(&document, &tree, "x").width, 150.0);
+    assert_close(rect_for(&document, &tree, "y").width, 48.0);
+}
+
+#[test]
+fn flex_and_grid_heights_come_from_the_real_layout() {
+    // Words of different lengths leave gaps at the end of the lines, so that
+    // the height does not follow from the total width of the text.
+    let text = "aaaaaa bbbbbb cccccc dddddd";
+    let css = "body { margin: 0; font-size: 10px } p { margin: 0 }
+        .row { display: flex; width: 60px } .grid { display: grid; width: 60px }
+        .column { display: flex; flex-direction: column; width: 60px }";
+    for class in ["row", "grid", "column"] {
+        let html = format!(
+            "<div class={class} id=x><p id=p>{text}</p></div><div id=y>x</div>
+             <div style='width: 60px' id=z>{text}</div>"
+        );
+        let (document, _, tree) = layout(&html, css);
+        let rect = |id| rect_for(&document, &tree, id);
+        assert_close(rect("p").height, rect("z").height);
+        assert_close(rect("y").y, rect("z").height);
+    }
+
+    // Deeply nested containers do not take exponential time.
+    let depth = 20;
+    let html = format!(
+        "{}{text}{}",
+        "<div class=row><div class=grid><div class=column>".repeat(depth),
+        "</div></div></div>".repeat(depth)
+    );
+    let (_, _, tree) = layout(
+        &html,
+        "div { flex: 1 } .row { display: flex }
+        .grid { display: grid } .column { display: flex; flex-direction: column }",
+    );
+    assert_eq!(lines(&tree).len(), 1);
+}
+
+#[test]
+fn grid_columns_adapt_to_their_content() {
+    let css = "body { margin: 0; font-size: 10px } #x { display: grid; width: 120px }";
+    let widths = |columns: &str, a: &str, b: &str| {
+        let html = format!(
+            "<div id=x style='grid-template-columns: {columns}'><div id=a>{a}</div>
+             <div id=b>{b}</div></div>"
+        );
+        let (document, _, tree) = layout(&html, css);
+        ["a", "b"].map(|id| rect_for(&document, &tree, id).width.round())
+    };
+    let long = "aaaaa aaaaa aaaaa aaaaa aaaaa aaaaa";
+    // Text wraps instead of making the grid too wide.
+    assert_eq!(widths("auto auto", long, "bb"), [108.0, 12.0]);
+    assert_eq!(widths("auto auto", "aa", "bb"), [60.0, 60.0]);
+    assert_eq!(widths("auto 1fr", "aa", long), [12.0, 108.0]);
+    assert_eq!(widths("1fr 1fr", long, "bb"), [60.0, 60.0]);
+    // Words that are too long still get the space they need.
+    assert_eq!(widths("1fr 1fr", "aaaaaaaaaaaaaaa", "bb"), [90.0, 30.0]);
+    assert_eq!(widths("min-content 1fr", long, "bb"), [30.0, 90.0]);
+    assert_eq!(widths("1fr 3fr", "", ""), [30.0, 90.0]);
 }

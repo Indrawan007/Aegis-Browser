@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use aegis_css::Color;
+use aegis_css::{Calc, Color};
 use aegis_dom::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,26 +84,52 @@ impl Position {
 }
 
 /// Computed width/height value. Percentages are preserved until layout.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Size {
     Auto,
     Px(f32),
     Percent(f32),
+    /// Contains a percentage.
+    Calc(Calc),
+}
+
+/// What `width`, `height`, and their limits refer to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    /// The content alone.
+    ContentBox,
+    /// The content together with padding and border.
+    BorderBox,
+}
+
+impl BoxSizing {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "content-box" => Self::ContentBox,
+            "border-box" => Self::BorderBox,
+            _ => return None,
+        })
+    }
 }
 
 /// Computed margin value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MarginValue {
     Auto,
     Px(f32),
     Percent(f32),
+    /// Contains a percentage.
+    Calc(Calc),
 }
 
 /// Computed padding/gap value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PaddingValue {
     Px(f32),
     Percent(f32),
+    /// Contains a percentage.
+    Calc(Calc),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,6 +318,49 @@ impl Overflow {
     }
 }
 
+/// How white space in text is shown, and whether lines wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhiteSpace {
+    Normal,
+    NoWrap,
+    Pre,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "normal" => Self::Normal,
+            "nowrap" => Self::NoWrap,
+            "pre" => Self::Pre,
+            // The difference is where spaces at the end of a line go.
+            "pre-wrap" | "break-spaces" | "-moz-pre-wrap" => Self::PreWrap,
+            "pre-line" => Self::PreLine,
+            _ => return None,
+        })
+    }
+
+    /// Whether lines wrap when they are too long.
+    #[must_use]
+    pub const fn wraps(self) -> bool {
+        !matches!(self, Self::NoWrap | Self::Pre)
+    }
+
+    /// Whether spaces and tabs are kept.
+    #[must_use]
+    pub const fn keeps_spaces(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap)
+    }
+
+    /// Whether a line feed ends the line.
+    #[must_use]
+    pub const fn keeps_line_feeds(self) -> bool {
+        !matches!(self, Self::Normal | Self::NoWrap)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexDirection {
     Row,
@@ -425,19 +494,23 @@ impl AlignSelf {
 }
 
 /// Computed flex-basis.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FlexBasis {
     Auto,
     Content,
     Px(f32),
     Percent(f32),
+    /// Contains a percentage.
+    Calc(Calc),
 }
 
 /// A single grid track size.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TrackSize {
     Px(f32),
     Percent(f32),
+    /// Contains a percentage.
+    Calc(Calc),
     Fr(f32),
     Auto,
     MinContent,
@@ -480,6 +553,11 @@ pub struct ComputedStyle {
     pub min_width: Size,
     /// `Size::Auto` stands for `none`.
     pub max_width: Size,
+    /// `Size::Auto` is treated as zero.
+    pub min_height: Size,
+    /// `Size::Auto` stands for `none`.
+    pub max_height: Size,
+    pub box_sizing: BoxSizing,
     pub margin_top: MarginValue,
     pub margin_right: MarginValue,
     pub margin_bottom: MarginValue,
@@ -506,6 +584,7 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    pub white_space: WhiteSpace,
     pub direction: Direction,
     pub unicode_bidi: UnicodeBidi,
     pub vertical_align: VerticalAlign,
@@ -559,6 +638,9 @@ impl ComputedStyle {
             height: Size::Auto,
             min_width: Size::Auto,
             max_width: Size::Auto,
+            min_height: Size::Auto,
+            max_height: Size::Auto,
+            box_sizing: BoxSizing::ContentBox,
             margin_top: MarginValue::Px(0.0),
             margin_right: MarginValue::Px(0.0),
             margin_bottom: MarginValue::Px(0.0),
@@ -585,6 +667,7 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            white_space: WhiteSpace::Normal,
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
             vertical_align: VerticalAlign::Baseline,

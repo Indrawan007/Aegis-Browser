@@ -7,12 +7,14 @@
 //!
 //! All parsers are error-recovering and never panic on malformed input.
 
+pub mod calc;
 pub mod media;
 pub mod parser;
 pub mod selectors;
 pub mod tokenizer;
 pub mod values;
 
+pub use calc::Calc;
 pub use media::{
     ColorScheme, LengthComparison, MediaContext, MediaFeature, MediaQuery, MediaQueryList,
     MediaType, Orientation,

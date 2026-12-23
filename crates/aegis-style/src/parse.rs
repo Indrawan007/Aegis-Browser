@@ -2,14 +2,14 @@
 
 use aegis_css::parser::trim_whitespace as trim;
 use aegis_css::{
-    Color, ComponentValue, Length, LengthPercentage, Token, parse_ident, parse_integer,
-    parse_number,
+    Color, ComponentValue, LengthPercentage, Token, parse_ident, parse_integer, parse_number,
+    parse_percentage,
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, Direction, Display, FlexDirection,
-    FlexWrap, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow, Position,
-    TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Direction, Display,
+    FlexDirection, FlexWrap, FontStyle, GridAutoFlow, JustifyContent, ListStyleType, Overflow,
+    Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +27,9 @@ pub enum Longhand {
     Height,
     MinWidth,
     MaxWidth,
+    MinHeight,
+    MaxHeight,
+    BoxSizing,
     MarginTop,
     MarginRight,
     MarginBottom,
@@ -53,6 +56,7 @@ pub enum Longhand {
     FontStyle,
     LineHeight,
     TextAlign,
+    WhiteSpace,
     Direction,
     UnicodeBidi,
     VerticalAlign,
@@ -92,6 +96,9 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Height,
     Longhand::MinWidth,
     Longhand::MaxWidth,
+    Longhand::MinHeight,
+    Longhand::MaxHeight,
+    Longhand::BoxSizing,
     Longhand::MarginTop,
     Longhand::MarginRight,
     Longhand::MarginBottom,
@@ -118,6 +125,7 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::FontStyle,
     Longhand::LineHeight,
     Longhand::TextAlign,
+    Longhand::WhiteSpace,
     Longhand::Direction,
     Longhand::UnicodeBidi,
     Longhand::VerticalAlign,
@@ -160,6 +168,9 @@ impl Longhand {
             "opacity" => Self::Opacity,
             "min-width" => Self::MinWidth,
             "max-width" => Self::MaxWidth,
+            "min-height" => Self::MinHeight,
+            "max-height" => Self::MaxHeight,
+            "box-sizing" | "-webkit-box-sizing" | "-moz-box-sizing" => Self::BoxSizing,
             "margin-top" => Self::MarginTop,
             "margin-right" => Self::MarginRight,
             "margin-bottom" => Self::MarginBottom,
@@ -186,6 +197,7 @@ impl Longhand {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "white-space" => Self::WhiteSpace,
             "direction" => Self::Direction,
             "unicode-bidi" => Self::UnicodeBidi,
             "vertical-align" => Self::VerticalAlign,
@@ -224,6 +236,7 @@ impl Longhand {
                 | Self::FontStyle
                 | Self::LineHeight
                 | Self::TextAlign
+                | Self::WhiteSpace
                 | Self::Direction
                 | Self::BorderCollapse
                 | Self::BorderSpacing
@@ -271,7 +284,7 @@ pub enum FontSizeKeyword {
     XxLarge,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedFontSize {
     Keyword(FontSizeKeyword),
     Length(LengthPercentage),
@@ -286,41 +299,42 @@ pub enum SpecifiedFontWeight {
     Lighter,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedLineHeight {
     Normal,
     Number(f32),
     Length(LengthPercentage),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedSize {
     Auto,
     Length(LengthPercentage),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedMargin {
     Auto,
     Length(LengthPercentage),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedBorderWidth {
     Thin,
     Medium,
     Thick,
-    Length(Length),
+    /// Without a percentage.
+    Length(LengthPercentage),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedFlexBasis {
     Auto,
     Content,
     Length(LengthPercentage),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedTrackSize {
     Length(LengthPercentage),
     Fr(f32),
@@ -344,6 +358,7 @@ pub enum SpecifiedValue {
     Display(Display),
     Position(Position),
     Size(SpecifiedSize),
+    BoxSizing(BoxSizing),
     Margin(SpecifiedMargin),
     Padding(LengthPercentage),
     BorderWidth(SpecifiedBorderWidth),
@@ -354,13 +369,14 @@ pub enum SpecifiedValue {
     FontStyle(FontStyle),
     LineHeight(SpecifiedLineHeight),
     TextAlign(TextAlign),
+    WhiteSpace(WhiteSpace),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
     VerticalAlign(VerticalAlign),
     BorderCollapse(BorderCollapse),
     BorderSpacing {
-        horizontal: Length,
-        vertical: Length,
+        horizontal: LengthPercentage,
+        vertical: LengthPercentage,
     },
     ListStyleType(ListStyleType),
     TextDecorationLine(TextDecorationLine),
@@ -381,15 +397,11 @@ pub enum SpecifiedValue {
 
 /// A number or percentage, clamped to what makes sense.
 fn parse_opacity(values: &[ComponentValue]) -> Option<f32> {
-    let value = match values {
-        [value] => match value.as_token()? {
-            Token::Number { value, .. } => *value,
-            Token::Percentage(value) => *value / 100.0,
-            _ => return None,
-        },
-        _ => return None,
+    let value = match parse_number(values) {
+        Some(value) => value,
+        None => f64::from(parse_percentage(values)?) / 100.0,
     };
-    value.is_finite().then(|| value.clamp(0.0, 1.0) as f32)
+    Some(value.clamp(0.0, 1.0) as f32)
 }
 
 fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
@@ -451,13 +463,15 @@ fn parse_border_collapse(values: &[ComponentValue]) -> Option<BorderCollapse> {
 }
 
 fn parse_border_spacing(values: &[ComponentValue]) -> Option<SpecifiedValue> {
-    let length = |part: &[ComponentValue]| match parse_non_negative_length_percentage(part)? {
-        LengthPercentage::Length(length) => Some(length),
-        LengthPercentage::Percent(_) => None,
-    };
     let (horizontal, vertical) = match whitespace_parts(values).as_slice() {
-        [both] => (length(both)?, length(both)?),
-        [horizontal, vertical] => (length(horizontal)?, length(vertical)?),
+        [both] => (
+            parse_non_negative_length(both)?,
+            parse_non_negative_length(both)?,
+        ),
+        [horizontal, vertical] => (
+            parse_non_negative_length(horizontal)?,
+            parse_non_negative_length(vertical)?,
+        ),
         _ => return None,
     };
     Some(SpecifiedValue::BorderSpacing {
@@ -515,6 +529,11 @@ pub(crate) fn whitespace_parts(values: &[ComponentValue]) -> Vec<&[ComponentValu
     parts
 }
 
+fn parse_non_negative_length(values: &[ComponentValue]) -> Option<LengthPercentage> {
+    parse_non_negative_length_percentage(values).filter(|value| !value.has_percentage())
+}
+
+/// Calculated values are limited when they are used.
 fn parse_non_negative_length_percentage(values: &[ComponentValue]) -> Option<LengthPercentage> {
     let value = LengthPercentage::parse(values)?;
     match value {
@@ -543,7 +562,7 @@ fn parse_size_spec(values: &[ComponentValue]) -> Option<SpecifiedSize> {
     parse_non_negative_length_percentage(values).map(SpecifiedSize::Length)
 }
 
-/// `max-width`: `none` is represented as `Auto`.
+/// `max-width` and `max-height`: `none` is represented as `Auto`.
 fn parse_max_size_spec(values: &[ComponentValue]) -> Option<SpecifiedSize> {
     if parse_ident(values).is_some_and(|name| name.eq_ignore_ascii_case("none")) {
         return Some(SpecifiedSize::Auto);
@@ -615,11 +634,7 @@ fn parse_border_width_spec(values: &[ComponentValue]) -> Option<SpecifiedBorderW
             _ => {}
         }
     }
-    let length = Length::parse(values)?;
-    if length.value < 0.0 {
-        return None;
-    }
-    Some(SpecifiedBorderWidth::Length(length))
+    parse_non_negative_length(values).map(SpecifiedBorderWidth::Length)
 }
 
 fn parse_font_family(values: &[ComponentValue]) -> Option<Vec<String>> {
@@ -830,10 +845,13 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::Top | Longhand::Right | Longhand::Bottom | Longhand::Left => {
             SpecifiedValue::Margin(parse_margin_spec(values)?)
         }
-        Longhand::Width | Longhand::Height | Longhand::MinWidth => {
+        Longhand::Width | Longhand::Height | Longhand::MinWidth | Longhand::MinHeight => {
             SpecifiedValue::Size(parse_size_spec(values)?)
         }
-        Longhand::MaxWidth => SpecifiedValue::Size(parse_max_size_spec(values)?),
+        Longhand::MaxWidth | Longhand::MaxHeight => {
+            SpecifiedValue::Size(parse_max_size_spec(values)?)
+        }
+        Longhand::BoxSizing => SpecifiedValue::BoxSizing(BoxSizing::parse(parse_ident(values)?)?),
         Longhand::MarginTop
         | Longhand::MarginRight
         | Longhand::MarginBottom
@@ -877,6 +895,9 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         }
         Longhand::LineHeight => SpecifiedValue::LineHeight(parse_line_height_spec(values)?),
         Longhand::TextAlign => SpecifiedValue::TextAlign(parse_text_align(values)?),
+        Longhand::WhiteSpace => {
+            SpecifiedValue::WhiteSpace(WhiteSpace::parse(parse_ident(values)?)?)
+        }
         Longhand::Direction => SpecifiedValue::Direction(parse_direction(values)?),
         Longhand::UnicodeBidi => SpecifiedValue::UnicodeBidi(parse_unicode_bidi(values)?),
         Longhand::VerticalAlign => SpecifiedValue::VerticalAlign(parse_vertical_align(values)?),
@@ -1125,7 +1146,7 @@ fn border_entries(
             Longhand::BorderTopWidth
             | Longhand::BorderRightWidth
             | Longhand::BorderBottomWidth
-            | Longhand::BorderLeftWidth => SpecifiedValue::BorderWidth(parts.width),
+            | Longhand::BorderLeftWidth => SpecifiedValue::BorderWidth(parts.width.clone()),
             Longhand::BorderTopStyle
             | Longhand::BorderRightStyle
             | Longhand::BorderBottomStyle

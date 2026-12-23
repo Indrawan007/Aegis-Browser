@@ -5,8 +5,12 @@ use aegis_style::{
     ComputedStyle, Display, FlexDirection, FlexWrap, GridTemplate, Position, Size, TrackSize,
 };
 
-use super::breaks::segments;
-use super::{Builder, finite_nonneg, is_css_space, is_inline_display, resolve_padding_value};
+use super::breaks::{BreakState, OBJECT};
+use super::inline::ends;
+use super::white_space::{Piece, expand_tabs, lines, pieces};
+use super::{
+    Builder, content_width, finite_nonneg, is_inline_display, resolve_edges, resolve_padding_value,
+};
 use crate::error::LayoutError;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,21 +42,44 @@ struct FlowMeasure {
     collapsed: bool,
     /// Edges of inline elements that start at the next item.
     opening: f32,
-    /// Width of the last item with the edges attached to it.
-    last_item: f32,
+    /// Width of the items since the last place where a line can end.
+    unit: f32,
+    breaks: BreakState,
+    /// Number of characters on the line.
+    column: usize,
 }
 
 impl FlowMeasure {
-    fn add_space(&mut self, width: f32) {
+    fn add_space(&mut self, width: f32, wraps: bool) {
         if self.has_items && !self.collapsed && self.space.is_none() {
             self.space = Some(width);
         }
+        self.breaks.add_space(wraps);
     }
 
-    fn push(&mut self, item: ContentWidths) {
-        self.line += self.space.take().unwrap_or_default() + self.opening + item.max;
-        self.last_item = self.opening + item.min;
-        self.widths.min = self.widths.min.max(self.last_item);
+    /// Add text or a box that starts and ends with the given characters.
+    fn push(&mut self, item: ContentWidths, (first, last): (char, char), wraps: bool) {
+        let space = self.space.take().unwrap_or_default();
+        if self.breaks.allows(first, wraps) {
+            self.unit = 0.0;
+        } else {
+            self.unit += space;
+        }
+        self.unit += self.opening + item.min;
+        self.widths.min = self.widths.min.max(self.unit);
+        self.line += space + self.opening + item.max;
+        self.breaks.add_text(last, wraps);
+        self.opening = 0.0;
+        self.collapsed = false;
+        self.has_items = true;
+    }
+
+    /// Add white space that is kept. It can stick out at the end of a line.
+    fn push_kept_space(&mut self, width: f32) {
+        self.line += self.space.take().unwrap_or_default() + self.opening + width;
+        self.unit += self.opening;
+        self.widths.min = self.widths.min.max(self.unit);
+        self.breaks.add_space(true);
         self.opening = 0.0;
         self.collapsed = false;
         self.has_items = true;
@@ -61,6 +88,7 @@ impl FlowMeasure {
     fn start_element(&mut self, left: f32) {
         if let Some(space) = self.space.take() {
             self.line += space;
+            self.unit += space;
             self.collapsed = true;
         }
         self.opening += left;
@@ -68,8 +96,8 @@ impl FlowMeasure {
 
     fn end_element(&mut self, right: f32) {
         self.line += self.opening + right;
-        self.last_item += self.opening + right;
-        self.widths.min = self.widths.min.max(self.last_item);
+        self.unit += self.opening + right;
+        self.widths.min = self.widths.min.max(self.unit);
         self.opening = 0.0;
     }
 
@@ -137,26 +165,31 @@ impl Builder<'_> {
         }
         let style = self.element_style(parent)?;
         let space = self.measure(" ", &style).width;
+        let white_space = style.white_space;
         for &child in children {
             match self.document.node(child)?.kind() {
                 NodeKind::Text(text) => {
-                    let mut rest = text.as_str();
-                    while !rest.is_empty() {
-                        let word = rest.trim_start_matches(is_css_space);
-                        if word.len() < rest.len() {
-                            measure.add_space(space);
+                    for (index, line) in lines(text, white_space).iter().enumerate() {
+                        if index > 0 {
+                            measure.end_line();
                         }
-                        let end = word.find(is_css_space).unwrap_or(word.len());
-                        if end > 0 {
-                            let mut widths = ContentWidths::default();
-                            for part in segments(&word[..end]) {
-                                let width = self.measure(part, &style).width;
-                                widths.min = widths.min.max(width);
-                                widths.max += width;
+                        let line = expand_tabs(line, white_space, &mut measure.column);
+                        for (_, piece) in pieces(&line, white_space) {
+                            match piece {
+                                Piece::Space => measure.add_space(space, white_space.wraps()),
+                                Piece::KeptSpace(text) => {
+                                    measure.push_kept_space(self.measure(text, &style).width);
+                                }
+                                Piece::Word(text) => {
+                                    let width = self.measure(text, &style).width;
+                                    let widths = ContentWidths {
+                                        min: width,
+                                        max: width,
+                                    };
+                                    measure.push(widths, ends(text), white_space.wraps());
+                                }
                             }
-                            measure.push(widths);
                         }
-                        rest = &word[end..];
                     }
                 }
                 NodeKind::Element(_) => {
@@ -166,9 +199,16 @@ impl Builder<'_> {
                     {
                         continue;
                     }
-                    if self.tag_name(child)? == "br" {
-                        measure.end_line();
-                        continue;
+                    match self.tag_name(child)? {
+                        "br" => {
+                            measure.end_line();
+                            continue;
+                        }
+                        "wbr" => {
+                            measure.breaks.add_space(true);
+                            continue;
+                        }
+                        _ => {}
                     }
                     let replaced = self.is_replaced(&child_style, child)?;
                     let is_inline = child_style.display == Display::Inline && !replaced;
@@ -176,7 +216,7 @@ impl Builder<'_> {
                         let children = self.document.node(child)?.children();
                         let inside_inline = inside_inline || is_inline;
                         let has_edges = is_inline && self.has_inline_edges(&child_style);
-                        let edges = self.resolve_edges(&child_style, 0.0);
+                        let edges = resolve_edges(&child_style, 0.0);
                         if has_edges {
                             measure.start_element(edges.left_outer());
                         }
@@ -188,7 +228,7 @@ impl Builder<'_> {
                     }
                     let widths = self.outer_widths(child, depth + 1)?;
                     if inside_inline || is_inline_display(child_style.display) {
-                        measure.push(widths);
+                        measure.push(widths, (OBJECT, OBJECT), white_space.wraps());
                     } else {
                         measure.end_line();
                         measure.widths.include(widths);
@@ -234,7 +274,7 @@ impl Builder<'_> {
             total.min += widths.min;
             total.max += widths.max;
         }
-        let gap = resolve_padding_value(style.column_gap, 0.0);
+        let gap = resolve_padding_value(&style.column_gap, 0.0);
         let gaps = |count: usize| gap * count.saturating_sub(1) as f32;
         if matches!(style.display, Display::Grid | Display::InlineGrid) {
             let GridTemplate::Tracks(tracks) = &style.grid_template_columns else {
@@ -278,13 +318,13 @@ impl Builder<'_> {
         depth: usize,
     ) -> Result<ContentWidths, LayoutError> {
         let mut style = self.element_style(element)?;
-        let edges = self.resolve_edges(&style, 0.0);
+        let edges = resolve_edges(&style, 0.0);
         let extra = edges.horizontal_outer();
         let mut widths = if self.is_replaced(&style, element)? {
             // An image sized in percent can shrink to nothing.
             let mut shrinks = false;
             for size in [&mut style.width, &mut style.max_width, &mut style.min_width] {
-                if matches!(size, Size::Percent(_)) {
+                if matches!(size, Size::Percent(_) | Size::Calc(_)) {
                     *size = Size::Auto;
                     shrinks = true;
                 }
@@ -297,9 +337,7 @@ impl Builder<'_> {
         } else {
             let is_table = matches!(style.display, Display::Table | Display::InlineTable);
             if matches!(style.width, Size::Px(_)) {
-                let mut width = self
-                    .specified_width(element, &style, 0.0)?
-                    .unwrap_or_default();
+                let mut width = content_width(&style, &style.width, 0.0).unwrap_or_default();
                 if is_table {
                     width = width.max(self.content_widths(element, depth)?.min);
                 }
@@ -311,11 +349,15 @@ impl Builder<'_> {
                 self.content_widths(element, depth)?
             }
         };
-        if let Size::Px(limit) = style.max_width {
+        let limit = |size: &Size| {
+            let is_fixed = matches!(size, Size::Px(_));
+            is_fixed.then(|| content_width(&style, size, 0.0)).flatten()
+        };
+        if let Some(limit) = limit(&style.max_width) {
             widths.min = widths.min.min(limit);
             widths.max = widths.max.min(limit);
         }
-        if let Size::Px(limit) = style.min_width {
+        if let Some(limit) = limit(&style.min_width) {
             widths.min = widths.min.max(limit);
             widths.max = widths.max.max(limit);
         }

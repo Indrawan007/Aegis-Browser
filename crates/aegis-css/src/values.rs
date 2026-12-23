@@ -1,5 +1,6 @@
 //! Typed CSS value primitives: colors, lengths, percentages, and numbers.
 
+use crate::calc::{Calc, MathValue, parse_math};
 use crate::parser::{ComponentValue, trim_whitespace};
 use crate::tokenizer::Token;
 
@@ -404,10 +405,11 @@ pub struct LengthContext {
 }
 
 /// A length or percentage value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LengthPercentage {
     Length(Length),
     Percent(f32),
+    Calc(Calc),
 }
 
 impl LengthPercentage {
@@ -423,28 +425,58 @@ impl LengthPercentage {
             }
             return Some(Self::Percent(*value as f32));
         }
+        if let Some(MathValue::Length(calc)) = parse_math(values) {
+            return Some(Self::Calc(calc));
+        }
         Length::parse(values).map(Self::Length)
+    }
+
+    /// Whether the value contains a percentage.
+    #[must_use]
+    pub fn has_percentage(&self) -> bool {
+        match self {
+            Self::Length(_) => false,
+            Self::Percent(_) => true,
+            Self::Calc(calc) => calc.has_percentage(),
+        }
+    }
+
+    /// Convert to pixels, except for percentages.
+    #[must_use]
+    pub fn compute(&self, context: &LengthContext) -> Self {
+        match self {
+            Self::Length(length) => {
+                let px = length.to_px(context).unwrap_or(0.0);
+                Self::Length(Length::new(px, LengthUnit::Px))
+            }
+            Self::Percent(percent) => Self::Percent(*percent),
+            Self::Calc(calc) => calc.compute(context),
+        }
     }
 
     /// Resolve to pixels, resolving percentages against `percent_basis`.
     #[must_use]
-    pub fn resolve(self, context: &LengthContext, percent_basis: f32) -> Option<f32> {
+    pub fn resolve(&self, context: &LengthContext, percent_basis: f32) -> Option<f32> {
         match self {
+            Self::Calc(calc) => Some(calc.to_px(context, percent_basis)),
             Self::Length(length) => length.to_px(context),
             Self::Percent(value) => {
-                let resolved = value * percent_basis / 100.0;
+                let resolved = *value * percent_basis / 100.0;
                 resolved.is_finite().then_some(resolved)
             }
         }
     }
 }
 
-/// Parse a single number component value.
+/// Parse a single number, which can be the result of a math function.
 #[must_use]
 pub fn parse_number(values: &[ComponentValue]) -> Option<f64> {
     let values = trim_whitespace(values);
     if values.len() != 1 {
         return None;
+    }
+    if let Some(MathValue::Number(number)) = parse_math(values) {
+        return Some(number);
     }
     match values[0].as_token()? {
         Token::Number { value, .. } if value.is_finite() => Some(*value),
@@ -452,12 +484,16 @@ pub fn parse_number(values: &[ComponentValue]) -> Option<f64> {
     }
 }
 
-/// Parse an integer component value.
+/// Parse an integer. The result of a math function is rounded.
 #[must_use]
 pub fn parse_integer(values: &[ComponentValue]) -> Option<i32> {
     let values = trim_whitespace(values);
     if values.len() != 1 {
         return None;
+    }
+    if let Some(MathValue::Number(number)) = parse_math(values) {
+        #[allow(clippy::cast_possible_truncation)]
+        return Some((number + 0.5).floor() as i32);
     }
     match values[0].as_token()? {
         Token::Number {

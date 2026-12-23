@@ -3,6 +3,7 @@ mod breaks;
 mod inline;
 mod lists;
 mod table;
+mod white_space;
 mod widths;
 
 use std::collections::HashMap;
@@ -10,9 +11,9 @@ use std::collections::HashMap;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, BorderCollapse, ComputedStyle, Direction, Display, FlexBasis,
+    AlignItems, AlignSelf, BorderCollapse, BoxSizing, ComputedStyle, Direction, Display, FlexBasis,
     FlexDirection, FlexWrap, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
+    PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi, WhiteSpace,
 };
 
 use crate::ImageSizes;
@@ -22,6 +23,7 @@ use crate::limits::LayoutLimits;
 use crate::text::{TextMetrics, TextShaper};
 use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 
+use white_space::{is_visible, push_text};
 use widths::ContentWidths;
 
 const EPSILON: f32 = 0.01;
@@ -32,6 +34,9 @@ struct ContainingBlock {
     /// percentage resolution; `definite_height` carries that explicitly.
     rect: Rect,
     definite_height: Option<f32>,
+    /// Limits of the content height for flex and grid containers.
+    min_height: f32,
+    max_height: Option<f32>,
 }
 
 impl ContainingBlock {
@@ -39,6 +44,8 @@ impl ContainingBlock {
         Self {
             rect,
             definite_height,
+            min_height: 0.0,
+            max_height: None,
         }
     }
 }
@@ -48,11 +55,14 @@ enum FlowItem {
     Text {
         owner: NodeId,
         text: String,
+        white_space: WhiteSpace,
     },
     Atomic {
         element: NodeId,
     },
     Break,
+    /// A place where a line can end.
+    WordBreak,
     Element {
         element: NodeId,
     },
@@ -114,7 +124,10 @@ struct FlexItem {
     /// DOM order used as a stable tiebreaker after `order`.
     dom_order: usize,
     style: ComputedStyle,
+    /// Size along the main axis before it grows, shrinks, or is limited.
     base_main: f32,
+    min_main: f32,
+    max_main: f32,
     final_main: f32,
     grow: f32,
     shrink: f32,
@@ -123,6 +136,21 @@ struct FlexItem {
     main_edges: f32,
     cross_edges: f32,
     estimated_cross: f32,
+}
+
+impl FlexItem {
+    /// Size within its limits, before growing or shrinking.
+    fn hypothetical_main(&self) -> f32 {
+        self.limit_main(self.base_main)
+    }
+
+    fn hypothetical_outer(&self) -> f32 {
+        self.hypothetical_main() + self.main_edges
+    }
+
+    fn limit_main(&self, main: f32) -> f32 {
+        finite_extent(main.min(self.max_main).max(self.min_main))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -162,8 +190,10 @@ pub(crate) struct Builder<'a> {
     node_boxes: HashMap<NodeId, LayoutBoxId>,
     collapsed_margins: HashMap<NodeId, CollapsedMargins>,
     content_widths: HashMap<NodeId, ContentWidths>,
-    /// Heights of tables, by the available width.
-    measured_heights: HashMap<(NodeId, u32), f32>,
+    /// Content heights, by the width of the container and a forced width.
+    measured_heights: HashMap<(NodeId, u32, Option<u32>), f32>,
+    /// Number of boxes that were only created to measure them.
+    measured_boxes: usize,
     /// Numbers of list items.
     ordinals: HashMap<NodeId, i32>,
     pending_out_of_flow: Vec<NodeId>,
@@ -194,6 +224,7 @@ impl<'a> Builder<'a> {
             collapsed_margins: HashMap::new(),
             content_widths: HashMap::new(),
             measured_heights: HashMap::new(),
+            measured_boxes: 0,
             ordinals: HashMap::new(),
             pending_out_of_flow: Vec::new(),
             relative_offsets: Vec::new(),
@@ -335,7 +366,7 @@ impl<'a> Builder<'a> {
             return Ok(id);
         }
         let replaced = self.is_replaced(&style, element)?;
-        let edges = self.resolve_edges(&style, containing.rect.width);
+        let edges = resolve_edges(&style, containing.rect.width);
         let mut margin = edges.margin;
 
         let replaced_size = replaced.then(|| {
@@ -344,8 +375,14 @@ impl<'a> Builder<'a> {
                 &style,
                 containing.rect.width,
                 forced_content_width,
-                forced_content_height
-                    .or_else(|| resolve_size_height(style.height, containing.definite_height)),
+                forced_content_height.or_else(|| {
+                    content_height(
+                        &style,
+                        &style.height,
+                        containing.definite_height,
+                        containing.rect.width,
+                    )
+                }),
             )
         });
         let table = if !replaced && matches!(style.display, Display::Table | Display::InlineTable) {
@@ -360,7 +397,7 @@ impl<'a> Builder<'a> {
             (containing.rect.width - edges.horizontal_outer()).max(0.0)
         } else if let Some(width) = forced_content_width {
             finite_extent(width)
-        } else if let Some(width) = resolve_size_width(style.width, containing.rect.width) {
+        } else if let Some(width) = content_width(&style, &style.width, containing.rect.width) {
             finite_extent(width)
         } else if is_block_level_display(style.display) {
             (containing.rect.width
@@ -373,10 +410,8 @@ impl<'a> Builder<'a> {
                 .max(0.0)
         };
         let content_width = finite_extent(if let Some(table) = &table {
-            let width = match forced_content_width {
-                Some(width) => Some(width),
-                None => self.specified_width(element, &style, containing.rect.width)?,
-            };
+            let width = forced_content_width
+                .or_else(|| content_width(&style, &style.width, containing.rect.width));
             self.table_width(
                 table,
                 &style,
@@ -449,12 +484,39 @@ impl<'a> Builder<'a> {
         let id = self.alloc_box(kind, Some(element))?;
         self.node_boxes.entry(element).or_insert(id);
 
+        let [min_height, max_height] = [&style.min_height, &style.max_height].map(|limit| {
+            content_height(
+                &style,
+                limit,
+                containing.definite_height,
+                containing.rect.width,
+            )
+        });
+        let min_height = min_height.unwrap_or(0.0);
+        let limit = |height: f32| {
+            max_height
+                .map_or(height, |max_height| height.min(max_height))
+                .max(min_height)
+        };
         let mut specified_height = forced_content_height
-            .or_else(|| resolve_size_height(style.height, containing.definite_height));
-        let child_content = ContainingBlock::new(
-            Rect::new(content_x, content_y, content_width, 0.0),
-            specified_height.map(finite_extent),
-        );
+            .or_else(|| {
+                content_height(
+                    &style,
+                    &style.height,
+                    containing.definite_height,
+                    containing.rect.width,
+                )
+            })
+            .map(|height| finite_extent(limit(height)));
+        let child_content = ContainingBlock {
+            rect: Rect::new(content_x, content_y, content_width, 0.0),
+            definite_height: match kind {
+                BoxKind::Table if min_height > 0.0 => Some(specified_height.unwrap_or(min_height)),
+                _ => specified_height,
+            },
+            min_height,
+            max_height,
+        };
 
         let mut layout_height = match kind {
             BoxKind::Replaced => replaced_size.map_or(0.0, |(_, height)| finite_extent(height)),
@@ -479,9 +541,12 @@ impl<'a> Builder<'a> {
             let content = child_content.rect;
             layout_height = self.add_list_marker(id, element, &style, content, layout_height)?;
         }
-        let content_height = specified_height
-            .map(finite_extent)
-            .unwrap_or_else(|| finite_extent(layout_height));
+        let content_height = specified_height.unwrap_or_else(|| match kind {
+            // Its height is limited together with its width.
+            BoxKind::Replaced => layout_height,
+            BoxKind::Table => finite_extent(layout_height),
+            _ => finite_extent(limit(layout_height)),
+        });
 
         let rect = Rect::new(
             border_x,
@@ -601,7 +666,7 @@ impl<'a> Builder<'a> {
             };
             // `layout_element` adds the element's own margin.
             let own_top =
-                resolve_margin_value(self.element_style(element)?.margin_top, content.rect.width);
+                resolve_margin_value(&self.element_style(element)?.margin_top, content.rect.width);
             let child = self.layout_element(
                 element,
                 content,
@@ -669,12 +734,8 @@ impl<'a> Builder<'a> {
             let node = self.document.node(child)?;
             match node.kind() {
                 NodeKind::Text(text) => {
-                    if !text.is_empty() {
-                        out.push(FlowItem::Text {
-                            owner: parent,
-                            text: text.clone(),
-                        });
-                    }
+                    let white_space = self.element_style(parent)?.white_space;
+                    push_text(&mut out, parent, text, white_space);
                 }
                 NodeKind::Element(_) => {
                     let style = self.element_style(child)?;
@@ -685,9 +746,16 @@ impl<'a> Builder<'a> {
                         self.pending_out_of_flow.push(child);
                         continue;
                     }
-                    if self.tag_name(child)? == "br" {
-                        out.push(FlowItem::Break);
-                        continue;
+                    match self.tag_name(child)? {
+                        "br" => {
+                            out.push(FlowItem::Break);
+                            continue;
+                        }
+                        "wbr" => {
+                            out.push(FlowItem::WordBreak);
+                            continue;
+                        }
+                        _ => {}
                     }
                     let replaced = self.is_replaced(&style, child)?;
                     match style.display {
@@ -741,12 +809,8 @@ impl<'a> Builder<'a> {
             let node = self.document.node(child)?;
             match node.kind() {
                 NodeKind::Text(text) => {
-                    if !text.is_empty() {
-                        out.push(FlowItem::Text {
-                            owner: element,
-                            text: text.clone(),
-                        });
-                    }
+                    let white_space = self.element_style(element)?.white_space;
+                    push_text(&mut out, element, text, white_space);
                 }
                 NodeKind::Element(_) => {
                     let style = self.element_style(child)?;
@@ -757,9 +821,16 @@ impl<'a> Builder<'a> {
                         self.pending_out_of_flow.push(child);
                         continue;
                     }
-                    if self.tag_name(child)? == "br" {
-                        out.push(FlowItem::Break);
-                        continue;
+                    match self.tag_name(child)? {
+                        "br" => {
+                            out.push(FlowItem::Break);
+                            continue;
+                        }
+                        "wbr" => {
+                            out.push(FlowItem::WordBreak);
+                            continue;
+                        }
+                        _ => {}
                     }
                     let replaced = self.is_replaced(&style, child)?;
                     match style.display {
@@ -806,10 +877,8 @@ impl<'a> Builder<'a> {
         let width = finite_nonneg(width);
         let id = self.alloc_box(BoxKind::AnonymousBlock, None)?;
         let content = ContainingBlock::new(Rect::new(0.0, 0.0, width, 0.0), None);
-        let items = [FlowItem::Text {
-            owner,
-            text: text.to_owned(),
-        }];
+        let mut items = Vec::new();
+        push_text(&mut items, owner, text, style.white_space);
         let height = self.layout_inline_run(id, content, style, 0.0, &items, depth + 1)?;
         let rect = Rect::new(0.0, 0.0, width, finite_nonneg(height));
         let anonymous = self.box_mut(id)?;
@@ -843,20 +912,20 @@ impl<'a> Builder<'a> {
         ) != (row && rtl);
         let cross_reverse = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
         let wrap = style.flex_wrap != FlexWrap::NoWrap;
-        let available_main = if row {
+        let mut available_main = if row {
             Some(content.rect.width)
         } else {
             content.definite_height
         };
         let main_gap = if row {
-            resolve_padding_value(style.column_gap, content.rect.width)
+            resolve_padding_value(&style.column_gap, content.rect.width)
         } else {
-            resolve_padding_value(style.row_gap, content.definite_height.unwrap_or(0.0))
+            resolve_padding_value(&style.row_gap, content.definite_height.unwrap_or(0.0))
         };
         let cross_gap = if row {
-            resolve_padding_value(style.row_gap, content.definite_height.unwrap_or(0.0))
+            resolve_padding_value(&style.row_gap, content.definite_height.unwrap_or(0.0))
         } else {
-            resolve_padding_value(style.column_gap, content.rect.width)
+            resolve_padding_value(&style.column_gap, content.rect.width)
         };
 
         let mut items = self.collect_flex_items(parent_element, style, content, row, depth + 1)?;
@@ -864,12 +933,22 @@ impl<'a> Builder<'a> {
             return Ok(0.0);
         }
         items.sort_by_key(|item| (item.order, item.dom_order));
+        if available_main.is_none() {
+            // The items decide on the height unless it is limited.
+            let natural = items.iter().map(FlexItem::hypothetical_outer).sum::<f32>()
+                + main_gap * (items.len() - 1) as f32;
+            let limited = content
+                .max_height
+                .map_or(natural, |max_height| natural.min(max_height))
+                .max(content.min_height);
+            available_main = (limited != natural).then_some(limited);
+        }
 
         let mut lines: Vec<Vec<usize>> = Vec::new();
         let mut current = Vec::new();
         let mut used = 0.0_f32;
         for (index, item) in items.iter().enumerate() {
-            let outer = item.base_main + item.main_edges;
+            let outer = item.hypothetical_outer();
             if wrap && !current.is_empty() {
                 if let Some(available) = available_main {
                     if used + main_gap + outer > available + EPSILON {
@@ -890,47 +969,12 @@ impl<'a> Builder<'a> {
         }
 
         for line in &lines {
-            let count = line.len();
-            let gaps = main_gap * count.saturating_sub(1) as f32;
-            let sum_base: f32 = line
-                .iter()
-                .map(|&index| items[index].base_main + items[index].main_edges)
-                .sum();
-            let free = available_main.map_or(0.0, |available| available - gaps - sum_base);
-            let grow_sum: f32 = line.iter().map(|&index| items[index].grow).sum();
-            let shrink_sum: f32 = line
-                .iter()
-                .map(|&index| items[index].shrink * items[index].base_main)
-                .sum();
-            for &index in line {
-                let item = &mut items[index];
-                let mut main = item.base_main;
-                if free > 0.0 && grow_sum > 0.0 {
-                    main += free * item.grow / grow_sum;
-                } else if free < 0.0 && shrink_sum > 0.0 {
-                    main += free * item.shrink * item.base_main / shrink_sum;
-                }
-                if row {
-                    main = limit_width(main, &item.style, content.rect.width);
-                }
-                item.final_main = finite_extent(main.max(0.0));
-            }
+            let gaps = main_gap * line.len().saturating_sub(1) as f32;
+            resolve_flexible_lengths(&mut items, line, available_main.map(|main| main - gaps));
         }
-
-        // An image that grew or shrank changes its height as well.
-        for item in &mut items {
-            let ItemSource::Element(element) = &item.source else {
-                continue;
-            };
-            if row && item.style.height == Size::Auto && self.is_replaced(&item.style, *element)? {
-                let (_, height) = self.replaced_size(
-                    *element,
-                    &item.style,
-                    content.rect.width,
-                    Some(item.final_main),
-                    None,
-                );
-                item.estimated_cross = height + item.cross_edges;
+        if row {
+            for item in &mut items {
+                item.estimated_cross = self.flex_item_height(item, content, depth + 1)?;
             }
         }
 
@@ -942,15 +986,23 @@ impl<'a> Builder<'a> {
                     .fold(0.0_f32, f32::max)
             })
             .collect();
+        let cross_gap_total = cross_gap * lines.len().saturating_sub(1) as f32;
+        let natural_cross: f32 = line_cross.iter().sum::<f32>() + cross_gap_total;
         let cross_available = if row {
-            content.definite_height
+            content.definite_height.or_else(|| {
+                let limited = content
+                    .max_height
+                    .map_or(natural_cross, |max_height| natural_cross.min(max_height));
+                Some(limited.max(content.min_height))
+            })
         } else {
             Some(content.rect.width)
         };
-        let cross_gap_total = cross_gap * lines.len().saturating_sub(1) as f32;
-        let natural_cross: f32 = line_cross.iter().sum::<f32>() + cross_gap_total;
         if let Some(available) = cross_available {
-            if natural_cross < available && !line_cross.is_empty() {
+            if let ([cross], false) = (line_cross.as_mut_slice(), wrap) {
+                // A single line is as large as the container.
+                *cross = available;
+            } else if natural_cross < available && !line_cross.is_empty() {
                 let share = (available - natural_cross) / line_cross.len() as f32;
                 for cross in &mut line_cross {
                     *cross += share;
@@ -1037,15 +1089,15 @@ impl<'a> Builder<'a> {
                     };
                     let forced_width = if row {
                         Some(item.final_main)
-                    } else if stretch {
-                        Some((line_cross_size - item.cross_edges).max(0.0))
-                    } else if cross_is_auto {
-                        Some(
-                            self.intrinsic_width(*element, content.rect.width, depth + 1)?
-                                .min((line_cross_size - item.cross_edges).max(0.0)),
-                        )
                     } else {
-                        None
+                        self.column_item_width(
+                            *element,
+                            &item.style,
+                            style,
+                            (line_cross_size - item.cross_edges).max(0.0),
+                            content.rect.width,
+                            depth + 1,
+                        )?
                     };
                     let forced_height = if row {
                         if stretch {
@@ -1122,6 +1174,7 @@ impl<'a> Builder<'a> {
             return Err(LayoutError::LimitExceeded("flex collection depth"));
         }
         let children: Vec<NodeId> = self.document.node(parent_element)?.children().to_vec();
+        let available_width = content.rect.width;
         let mut out = Vec::new();
         let mut dom_order = 0_usize;
         for child in children {
@@ -1130,25 +1183,33 @@ impl<'a> Builder<'a> {
                 if text.chars().all(is_css_space) {
                     continue;
                 }
-                let text_metrics = self.measure(text, container_style);
-                let line_height = text_metrics
-                    .line_height
-                    .max(text_metrics.ascent + text_metrics.descent)
-                    .max(container_style.font_size.max(0.0));
-                let (base_main, estimated_cross) = if row {
-                    (text_metrics.width, line_height)
+                let widths =
+                    self.flow_widths(parent_element, std::slice::from_ref(&child), depth + 1)?;
+                let source = ItemSource::Text {
+                    owner: parent_element,
+                    text: text.clone(),
+                };
+                let (base_main, min_main, estimated_cross) = if row {
+                    (widths.max, widths.min, 0.0)
                 } else {
-                    (line_height, text_metrics.width)
+                    let stretches = container_style.align_items == AlignItems::Stretch;
+                    let width = if stretches {
+                        available_width
+                    } else {
+                        widths.max.min(available_width)
+                    };
+                    let height =
+                        self.text_height(parent_element, text, width, container_style, depth + 1)?;
+                    (height, height, widths.max)
                 };
                 out.push(FlexItem {
-                    source: ItemSource::Text {
-                        owner: parent_element,
-                        text: text.clone(),
-                    },
+                    source,
                     dom_order,
                     style: container_style.clone(),
                     base_main: finite_extent(base_main),
-                    final_main: finite_extent(base_main),
+                    min_main: finite_extent(min_main),
+                    max_main: f32::INFINITY,
+                    final_main: 0.0,
                     grow: 0.0,
                     shrink: 1.0,
                     order: 0,
@@ -1171,7 +1232,7 @@ impl<'a> Builder<'a> {
                 self.pending_out_of_flow.push(child);
                 continue;
             }
-            let edges = self.resolve_edges(&style, content.rect.width);
+            let edges = resolve_edges(&style, content.rect.width);
             let main_edges = if row {
                 edges.horizontal_outer()
             } else {
@@ -1182,88 +1243,109 @@ impl<'a> Builder<'a> {
             } else {
                 edges.horizontal_outer()
             };
-            let replaced = self.is_replaced(&style, child)?;
-            let base_main = match style.flex_basis {
-                FlexBasis::Px(value) => finite_extent(value),
-                FlexBasis::Percent(percent) => finite_extent(if row {
-                    content.rect.width * percent / 100.0
-                } else {
-                    content.definite_height.unwrap_or(0.0) * percent / 100.0
-                }),
-                FlexBasis::Content => {
-                    if row {
-                        self.intrinsic_width(child, content.rect.width, depth + 1)?
-                    } else {
-                        self.intrinsic_height(child, content.rect.width, depth + 1)?
-                    }
-                }
-                FlexBasis::Auto => {
-                    if row {
-                        if let Some(width) = resolve_size_width(style.width, content.rect.width) {
-                            finite_extent(width)
-                        } else {
-                            self.intrinsic_width(child, content.rect.width, depth + 1)?
-                        }
-                    } else if let Some(height) =
-                        resolve_size_height(style.height, content.definite_height)
-                    {
-                        finite_extent(height)
-                    } else if replaced
-                        && style.width == Size::Auto
-                        && resolve_align(style.align_self, container_style.align_items)
-                            == AlignItems::Stretch
-                    {
-                        // The width will be stretched; keep the aspect ratio.
-                        let width = (content.rect.width - cross_edges).max(0.0);
-                        self.replaced_size(child, &style, content.rect.width, Some(width), None)
-                            .1
-                    } else {
-                        self.intrinsic_height(child, content.rect.width, depth + 1)?
-                    }
-                }
-            };
-            let estimated_cross = if row {
-                if let Some(height) = resolve_size_height(style.height, content.definite_height) {
-                    finite_nonneg(height) + cross_edges
-                } else if replaced {
-                    self.replaced_size(child, &style, content.rect.width, Some(base_main), None)
-                        .1
-                        + cross_edges
-                } else {
-                    let width_basis = if base_main > EPSILON {
-                        base_main
-                    } else {
-                        let intrinsic =
-                            self.intrinsic_width(child, content.rect.width, depth + 1)?;
-                        if intrinsic > EPSILON {
-                            finite_nonneg(intrinsic).min(finite_nonneg(content.rect.width))
-                        } else {
-                            0.0
-                        }
-                    };
-                    finite_nonneg(self.intrinsic_height(child, width_basis, depth + 1)?)
-                        + cross_edges
-                }
-            } else if let Some(width) = resolve_size_width(style.width, content.rect.width) {
-                finite_nonneg(width) + cross_edges
-            } else if replaced {
-                self.replaced_size(child, &style, content.rect.width, None, Some(base_main))
-                    .0
-                    + cross_edges
+            let (specified_main, min_size, max_size) = if row {
+                let width = |size| content_width(&style, size, available_width);
+                (
+                    width(&style.width),
+                    width(&style.min_width),
+                    width(&style.max_width),
+                )
             } else {
-                finite_nonneg(self.intrinsic_width(child, content.rect.width, depth + 1)?)
-                    + cross_edges
+                let height =
+                    |size| content_height(&style, size, content.definite_height, available_width);
+                (
+                    height(&style.height),
+                    height(&style.min_height),
+                    height(&style.max_height),
+                )
+            };
+            let extra = box_sizing_extra(&style, available_width);
+            let basis = |size: f32| {
+                let extra = if row {
+                    extra.horizontal()
+                } else {
+                    extra.vertical()
+                };
+                Some(finite_nonneg(size - extra))
+            };
+            let container_main = if row {
+                Some(available_width)
+            } else {
+                content.definite_height
+            };
+            let basis = match &style.flex_basis {
+                FlexBasis::Px(value) => basis(*value),
+                FlexBasis::Percent(percent) => {
+                    container_main.and_then(|main| basis(main * percent / 100.0))
+                }
+                FlexBasis::Calc(calc) => container_main.and_then(|main| basis(calc.resolve(main))),
+                FlexBasis::Content => None,
+                FlexBasis::Auto => specified_main,
+            };
+            // Unless it is told otherwise, an item is no smaller than its content.
+            let needs_minimum = min_size.is_none()
+                && if row {
+                    style.overflow_x == Overflow::Visible
+                } else {
+                    style.overflow_y == Overflow::Visible
+                };
+            let content_main = if row {
+                match basis {
+                    Some(_) => None,
+                    None => Some(self.intrinsic_width(child, available_width, depth + 1)?),
+                }
+            } else if basis.is_none() || needs_minimum && specified_main.is_none() {
+                let width = self.column_item_width(
+                    child,
+                    &style,
+                    container_style,
+                    (available_width - cross_edges).max(0.0),
+                    available_width,
+                    depth + 1,
+                )?;
+                Some(if self.is_replaced(&style, child)? {
+                    self.replaced_size(child, &style, available_width, width, None)
+                        .1
+                } else {
+                    self.measured_height(child, available_width, width, depth + 1)?
+                })
+            } else {
+                None
+            };
+            let min_main = if let Some(size) = min_size {
+                size
+            } else if !needs_minimum {
+                0.0
+            } else if row {
+                self.smallest_width(child, depth + 1)?
+                    .min(specified_main.unwrap_or(f32::INFINITY))
+            } else {
+                content_main
+                    .filter(|_| specified_main.is_none())
+                    .unwrap_or(0.0)
+            };
+            let max_main = max_size.unwrap_or(f32::INFINITY);
+            let estimated_cross = if row {
+                0.0
+            } else {
+                self.intrinsic_width(child, available_width, depth + 1)? + cross_edges
             };
             out.push(FlexItem {
                 source: ItemSource::Element(child),
                 dom_order,
-                base_main: finite_extent(base_main),
-                final_main: finite_extent(base_main),
+                base_main: finite_extent(basis.or(content_main).unwrap_or(0.0)),
+                min_main: if min_size.is_some() {
+                    min_main
+                } else {
+                    min_main.min(max_main)
+                },
+                max_main,
+                final_main: 0.0,
                 grow: style.flex_grow.max(0.0),
                 shrink: style.flex_shrink.max(0.0),
                 order: style.order,
                 align_self: style.align_self,
-                style: style.clone(),
+                style,
                 main_edges,
                 cross_edges,
                 estimated_cross: finite_nonneg(estimated_cross),
@@ -1271,6 +1353,68 @@ impl<'a> Builder<'a> {
             dom_order += 1;
         }
         Ok(out)
+    }
+
+    /// Smallest content width of a flex item that does not shrink further.
+    fn smallest_width(&mut self, element: NodeId, depth: usize) -> Result<f32, LayoutError> {
+        let style = self.element_style(element)?;
+        if self.is_replaced(&style, element)? {
+            let edges = resolve_edges(&style, 0.0).horizontal_outer();
+            return Ok((self.outer_widths(element, depth)?.min - edges).max(0.0));
+        }
+        Ok(self.content_widths(element, depth)?.min)
+    }
+
+    /// Content width of an item in a column, or `None` if its own `width` counts.
+    /// `space` is the width it has without its edges.
+    fn column_item_width(
+        &mut self,
+        element: NodeId,
+        style: &ComputedStyle,
+        container_style: &ComputedStyle,
+        space: f32,
+        container_width: f32,
+        depth: usize,
+    ) -> Result<Option<f32>, LayoutError> {
+        if style.width != Size::Auto {
+            return Ok(None);
+        }
+        if resolve_align(style.align_self, container_style.align_items) == AlignItems::Stretch {
+            return Ok(Some(space));
+        }
+        let width = self.intrinsic_width(element, container_width, depth)?;
+        Ok(Some(width.min(space)))
+    }
+
+    /// Height of an item in a row, including its edges.
+    fn flex_item_height(
+        &mut self,
+        item: &FlexItem,
+        content: ContainingBlock,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
+        let style = &item.style;
+        let width = item.final_main;
+        let element = match &item.source {
+            ItemSource::Element(element) => *element,
+            ItemSource::Text { owner, text } => {
+                return self.text_height(*owner, text, width, style, depth);
+            }
+        };
+        let basis = content.definite_height;
+        let container_width = content.rect.width;
+        let height =
+            if let Some(height) = content_height(style, &style.height, basis, container_width) {
+                height
+            } else if self.is_replaced(style, element)? {
+                // An image that grew or shrank changes its height as well.
+                self.replaced_size(element, style, container_width, Some(width), None)
+                    .1
+            } else {
+                self.measured_height(element, container_width, Some(width), depth)?
+            };
+        let height = limit_height(height, style, basis, container_width);
+        Ok(finite_nonneg(height + item.cross_edges))
     }
 
     fn layout_grid_children(
@@ -1285,20 +1429,20 @@ impl<'a> Builder<'a> {
             return Err(LayoutError::LimitExceeded("grid layout depth"));
         }
         let children: Vec<NodeId> = self.document.node(parent_element)?.children().to_vec();
-        let mut elements: Vec<(ItemSource, ComputedStyle)> = Vec::new();
+        let mut elements: Vec<(ItemSource, ComputedStyle, ContentWidths)> = Vec::new();
         for child in children {
             let node = self.document.node(child)?;
             if let NodeKind::Text(text) = node.kind() {
                 if text.chars().all(is_css_space) {
                     continue;
                 }
-                elements.push((
-                    ItemSource::Text {
-                        owner: parent_element,
-                        text: text.clone(),
-                    },
-                    style.clone(),
-                ));
+                let source = ItemSource::Text {
+                    owner: parent_element,
+                    text: text.clone(),
+                };
+                let widths =
+                    self.flow_widths(parent_element, std::slice::from_ref(&child), depth + 1)?;
+                elements.push((source, style.clone(), widths));
                 continue;
             }
             if !node.kind().is_element() {
@@ -1312,7 +1456,19 @@ impl<'a> Builder<'a> {
                 self.pending_out_of_flow.push(child);
                 continue;
             }
-            elements.push((ItemSource::Element(child), child_style));
+            let edges = resolve_edges(&child_style, content.rect.width);
+            let max = self.intrinsic_width(child, content.rect.width, depth + 1)?
+                + edges.horizontal_outer();
+            let min = if child_style.overflow_x == Overflow::Visible {
+                self.outer_widths(child, depth + 1)?.min.min(max)
+            } else {
+                0.0
+            };
+            elements.push((
+                ItemSource::Element(child),
+                child_style,
+                ContentWidths { min, max },
+            ));
         }
         if elements.is_empty() {
             return Ok(0.0);
@@ -1343,12 +1499,17 @@ impl<'a> Builder<'a> {
         };
 
         let mut items = Vec::with_capacity(count);
-        for (index, (source, child_style)) in elements.into_iter().enumerate() {
+        let mut intrinsic_columns = vec![ContentWidths::default(); column_count];
+        for (index, (source, child_style, widths)) in elements.into_iter().enumerate() {
             let (row, column) = if column_flow {
                 (index % row_count, index / row_count)
             } else {
                 (index / column_count, index % column_count)
             };
+            if let Some(column) = intrinsic_columns.get_mut(column) {
+                column.min = column.min.max(finite_nonneg(widths.min));
+                column.max = column.max.max(finite_nonneg(widths.max));
+            }
             items.push(GridItem {
                 source,
                 style: child_style,
@@ -1357,31 +1518,9 @@ impl<'a> Builder<'a> {
             });
         }
 
-        let column_gap = resolve_padding_value(style.column_gap, content.rect.width);
-        let row_gap = resolve_padding_value(style.row_gap, content.definite_height.unwrap_or(0.0));
+        let column_gap = resolve_padding_value(&style.column_gap, content.rect.width);
+        let row_gap = resolve_padding_value(&style.row_gap, content.definite_height.unwrap_or(0.0));
 
-        let mut intrinsic_columns = vec![0.0_f32; column_count];
-        for item in &items {
-            let (intrinsic, edges) = match &item.source {
-                ItemSource::Text { text, .. } => (
-                    self.measure(text, &item.style).width,
-                    ResolvedEdges {
-                        margin: Edges::default(),
-                        border: Edges::default(),
-                        padding: Edges::default(),
-                    },
-                ),
-                ItemSource::Element(element) => (
-                    self.intrinsic_width(*element, content.rect.width, depth + 1)?,
-                    self.resolve_edges(&item.style, content.rect.width),
-                ),
-            };
-            let outer = intrinsic + edges.horizontal_outer();
-            if item.column < column_count {
-                intrinsic_columns[item.column] =
-                    intrinsic_columns[item.column].max(finite_nonneg(outer));
-            }
-        }
         let columns = resolve_grid_tracks(
             &template_columns,
             column_count,
@@ -1393,65 +1532,45 @@ impl<'a> Builder<'a> {
         let mut intrinsic_rows = vec![0.0_f32; row_count];
         for item in &items {
             let column_width = columns.get(item.column).copied().unwrap_or(0.0);
-            let (inner_height, edges) = match &item.source {
-                ItemSource::Text { text, .. } => {
-                    let metrics = self.measure(text, &item.style);
-                    let line_height = metrics
-                        .line_height
-                        .max(metrics.ascent + metrics.descent)
-                        .max(item.style.font_size.max(0.0));
-                    let lines = if column_width > EPSILON {
-                        (metrics.width / column_width).ceil().max(1.0)
-                    } else {
-                        1.0
-                    };
-                    (
-                        finite_nonneg(lines * line_height),
-                        ResolvedEdges {
-                            margin: Edges::default(),
-                            border: Edges::default(),
-                            padding: Edges::default(),
-                        },
-                    )
+            let outer = match &item.source {
+                ItemSource::Text { owner, text } => {
+                    self.text_height(*owner, text, column_width, &item.style, depth + 1)?
                 }
                 ItemSource::Element(element) => {
-                    let edges = self.resolve_edges(&item.style, column_width);
-                    let content_width = if item.style.width == Size::Auto {
-                        (column_width - edges.horizontal_outer()).max(0.0)
-                    } else if let Some(width) = resolve_size_width(item.style.width, column_width) {
-                        finite_extent(width)
-                    } else {
-                        self.intrinsic_width(*element, column_width, depth + 1)?
-                    };
-                    let replaced = self.is_replaced(&item.style, *element)?;
-                    let inner_height = if let Some(height) =
-                        resolve_size_height(item.style.height, content.definite_height)
+                    let (element, style) = (*element, &item.style);
+                    let edges = resolve_edges(style, column_width);
+                    let space = (column_width - edges.horizontal_outer()).max(0.0);
+                    let basis = content.definite_height;
+                    let height = if let Some(height) =
+                        content_height(style, &style.height, basis, column_width)
                     {
-                        finite_nonneg(height)
-                    } else if replaced {
+                        height
+                    } else if self.is_replaced(style, element)? {
                         let width = self
-                            .intrinsic_width(*element, column_width, depth + 1)?
-                            .min(content_width);
-                        self.replaced_size(*element, &item.style, column_width, Some(width), None)
+                            .intrinsic_width(element, column_width, depth + 1)?
+                            .min(space);
+                        self.replaced_size(element, style, column_width, Some(width), None)
                             .1
                     } else {
-                        finite_nonneg(self.intrinsic_height(*element, content_width, depth + 1)?)
+                        let width = (style.width == Size::Auto).then_some(space);
+                        self.measured_height(element, column_width, width, depth + 1)?
                     };
-                    (inner_height, edges)
+                    limit_height(height, style, basis, column_width) + edges.vertical_outer()
                 }
             };
-            let outer = inner_height + edges.vertical_outer();
             if item.row < row_count {
                 intrinsic_rows[item.row] = intrinsic_rows[item.row].max(finite_nonneg(outer));
             }
         }
-        let rows = resolve_grid_rows(
-            &template_rows,
-            row_count,
-            &intrinsic_rows,
-            content.definite_height,
-            row_gap,
-        );
+        let resolve_rows =
+            |height| resolve_grid_rows(&template_rows, row_count, &intrinsic_rows, height, row_gap);
+        let mut rows = resolve_rows(content.definite_height);
+        if content.definite_height.is_none() {
+            let gaps = row_gap * row_count.saturating_sub(1) as f32;
+            if rows.iter().sum::<f32>() + gaps < content.min_height {
+                rows = resolve_rows(Some(content.min_height));
+            }
+        }
 
         let rtl = style.direction.is_rtl();
         let mut row_y = content.rect.y;
@@ -1470,7 +1589,7 @@ impl<'a> Builder<'a> {
                             padding: Edges::default(),
                         }
                     } else {
-                        self.resolve_edges(&item.style, column_width)
+                        resolve_edges(&item.style, column_width)
                     };
                     let align = if anonymous_text {
                         resolve_align(AlignSelf::Auto, style.align_items)
@@ -1614,11 +1733,11 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            let edges = self.resolve_edges(&style, containing_block.width);
-            let left = resolve_inset(style.left, Some(containing_block.width));
-            let right = resolve_inset(style.right, Some(containing_block.width));
-            let top = resolve_inset(style.top, Some(containing_block.height));
-            let bottom = resolve_inset(style.bottom, Some(containing_block.height));
+            let edges = resolve_edges(&style, containing_block.width);
+            let left = resolve_inset(&style.left, Some(containing_block.width));
+            let right = resolve_inset(&style.right, Some(containing_block.width));
+            let top = resolve_inset(&style.top, Some(containing_block.height));
+            let bottom = resolve_inset(&style.bottom, Some(containing_block.height));
 
             let forced_width = if style.width == Size::Auto {
                 if let (Some(left), Some(right)) = (left, right) {
@@ -1705,10 +1824,10 @@ impl<'a> Builder<'a> {
     }
 
     fn relative_offset(&self, style: &ComputedStyle, containing: ContainingBlock) -> (f32, f32) {
-        let left = resolve_inset(style.left, Some(containing.rect.width));
-        let right = resolve_inset(style.right, Some(containing.rect.width));
-        let top = resolve_inset(style.top, containing.definite_height);
-        let bottom = resolve_inset(style.bottom, containing.definite_height);
+        let left = resolve_inset(&style.left, Some(containing.rect.width));
+        let right = resolve_inset(&style.right, Some(containing.rect.width));
+        let top = resolve_inset(&style.top, containing.definite_height);
+        let bottom = resolve_inset(&style.bottom, containing.definite_height);
         let dx = match (left, right) {
             (Some(_), Some(right)) if style.direction.is_rtl() => -right,
             (Some(left), _) => left,
@@ -1836,318 +1955,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn intrinsic_text_width(&self, text: &str, style: &ComputedStyle) -> f32 {
-        let mut normalized = String::new();
-        let mut pending_space = false;
-        let mut started = false;
-        for ch in text.chars() {
-            if is_css_space(ch) {
-                if started {
-                    pending_space = true;
-                }
-            } else {
-                if pending_space {
-                    normalized.push(' ');
-                    pending_space = false;
-                }
-                normalized.push(ch);
-                started = true;
-            }
-        }
-        self.measure(&normalized, style).width
-    }
-
-    fn collect_intrinsic_items(
-        &mut self,
-        element: NodeId,
-        container_style: &ComputedStyle,
-    ) -> Result<Vec<(ItemSource, ComputedStyle)>, LayoutError> {
-        let children: Vec<NodeId> = self.document.node(element)?.children().to_vec();
-        let mut items = Vec::new();
-        for child in children {
-            let node = self.document.node(child)?;
-            match node.kind() {
-                NodeKind::Text(text) => {
-                    if self.intrinsic_text_width(text, container_style) > 0.0 {
-                        items.push((
-                            ItemSource::Text {
-                                owner: element,
-                                text: text.clone(),
-                            },
-                            container_style.clone(),
-                        ));
-                    }
-                }
-                NodeKind::Element(_) => {
-                    let child_style = self.element_style(child)?;
-                    if child_style.display == Display::None {
-                        continue;
-                    }
-                    if matches!(child_style.position, Position::Absolute | Position::Fixed) {
-                        continue;
-                    }
-                    items.push((ItemSource::Element(child), child_style));
-                }
-                _ => {}
-            }
-        }
-        Ok(items)
-    }
-
-    fn intrinsic_flex_height(
-        &mut self,
-        element: NodeId,
-        style: &ComputedStyle,
-        available_width: f32,
-        depth: usize,
-    ) -> Result<f32, LayoutError> {
-        let items = self.collect_intrinsic_items(element, style)?;
-        if items.is_empty() {
-            return Ok(0.0);
-        }
-        let row = matches!(
-            style.flex_direction,
-            FlexDirection::Row | FlexDirection::RowReverse
-        );
-        let main_gap = if row {
-            resolve_padding_value(style.column_gap, available_width)
-        } else {
-            resolve_padding_value(style.row_gap, 0.0)
-        };
-        let cross_gap = if row {
-            resolve_padding_value(style.row_gap, 0.0)
-        } else {
-            resolve_padding_value(style.column_gap, available_width)
-        };
-        let mut sizes: Vec<(f32, f32)> = Vec::with_capacity(items.len());
-        for (source, item_style) in &items {
-            let (inner_main, inner_cross, edges) = match source {
-                ItemSource::Text { text, .. } => {
-                    let metrics = self.measure(text, item_style);
-                    let line_height = metrics
-                        .line_height
-                        .max(metrics.ascent + metrics.descent)
-                        .max(item_style.font_size.max(0.0));
-                    (
-                        self.intrinsic_text_width(text, item_style),
-                        line_height,
-                        ResolvedEdges {
-                            margin: Edges::default(),
-                            border: Edges::default(),
-                            padding: Edges::default(),
-                        },
-                    )
-                }
-                ItemSource::Element(child) => {
-                    let edges = self.resolve_edges(item_style, available_width);
-                    let inner_width = if let Some(width) =
-                        resolve_size_width(item_style.width, available_width)
-                    {
-                        finite_nonneg(width)
-                    } else if self.is_replaced(item_style, *child)? {
-                        self.replaced_size(*child, item_style, available_width, None, None)
-                            .0
-                    } else {
-                        self.intrinsic_width(*child, available_width, depth + 1)?
-                    };
-                    let inner_height =
-                        if let Some(height) = resolve_size_height(item_style.height, None) {
-                            finite_nonneg(height)
-                        } else if self.is_replaced(item_style, *child)? {
-                            self.replaced_size(*child, item_style, available_width, None, None)
-                                .1
-                        } else {
-                            self.intrinsic_height(*child, inner_width, depth + 1)?
-                        };
-                    (inner_width, inner_height, edges)
-                }
-            };
-            let (outer_main, outer_cross) = if row {
-                (
-                    inner_main + edges.horizontal_outer(),
-                    inner_cross + edges.vertical_outer(),
-                )
-            } else {
-                (
-                    inner_cross + edges.vertical_outer(),
-                    inner_main + edges.horizontal_outer(),
-                )
-            };
-            sizes.push((outer_main, outer_cross));
-        }
-        if !row {
-            let total: f32 = sizes.iter().map(|(main, _)| *main).sum();
-            return Ok(finite_nonneg(
-                total + main_gap * sizes.len().saturating_sub(1) as f32,
-            ));
-        }
-        if style.flex_wrap == FlexWrap::NoWrap {
-            return Ok(finite_nonneg(
-                sizes
-                    .iter()
-                    .map(|(_, cross)| *cross)
-                    .fold(0.0_f32, f32::max),
-            ));
-        }
-        let available = finite_nonneg(available_width);
-        let mut line_heights: Vec<f32> = Vec::new();
-        let mut current_height = 0.0_f32;
-        let mut used = 0.0_f32;
-        let mut has_item = false;
-        for (outer_main, outer_cross) in sizes {
-            if has_item && used + main_gap + outer_main > available + EPSILON {
-                line_heights.push(current_height);
-                used = 0.0;
-                current_height = 0.0;
-            }
-            used += if has_item {
-                main_gap + outer_main
-            } else {
-                outer_main
-            };
-            current_height = current_height.max(outer_cross);
-            has_item = true;
-        }
-        if has_item {
-            line_heights.push(current_height);
-        }
-        let total: f32 = line_heights.iter().sum();
-        Ok(finite_nonneg(
-            total + cross_gap * line_heights.len().saturating_sub(1) as f32,
-        ))
-    }
-
-    fn intrinsic_grid_height(
-        &mut self,
-        element: NodeId,
-        style: &ComputedStyle,
-        available_width: f32,
-        depth: usize,
-    ) -> Result<f32, LayoutError> {
-        let items = self.collect_intrinsic_items(element, style)?;
-        if items.is_empty() {
-            return Ok(0.0);
-        }
-        let template_columns = match &style.grid_template_columns {
-            GridTemplate::None => Vec::new(),
-            GridTemplate::Tracks(tracks) => tracks.clone(),
-        };
-        let template_rows = match &style.grid_template_rows {
-            GridTemplate::None => Vec::new(),
-            GridTemplate::Tracks(tracks) => tracks.clone(),
-        };
-        let column_flow = matches!(
-            style.grid_auto_flow,
-            GridAutoFlow::Column | GridAutoFlow::ColumnDense
-        );
-        let count = items.len();
-        let (row_count, column_count) = if column_flow {
-            let rows = template_rows.len().max(1);
-            let cols = template_columns.len().max(count.div_ceil(rows)).max(1);
-            let rows = rows.max(count.div_ceil(cols));
-            (rows, cols)
-        } else {
-            let cols = template_columns.len().max(1);
-            let rows = count.div_ceil(cols).max(template_rows.len()).max(1);
-            (rows, cols)
-        };
-        let column_gap = resolve_padding_value(style.column_gap, available_width);
-        let row_gap = resolve_padding_value(style.row_gap, 0.0);
-        let mut intrinsic_columns = vec![0.0_f32; column_count];
-        for (index, (source, item_style)) in items.iter().enumerate() {
-            let (_, column) = if column_flow {
-                (index % row_count, index / row_count)
-            } else {
-                (index / column_count, index % column_count)
-            };
-            let (intrinsic, edges) = match source {
-                ItemSource::Text { text, .. } => (
-                    self.intrinsic_text_width(text, item_style),
-                    ResolvedEdges {
-                        margin: Edges::default(),
-                        border: Edges::default(),
-                        padding: Edges::default(),
-                    },
-                ),
-                ItemSource::Element(child) => (
-                    self.intrinsic_width(*child, available_width, depth + 1)?,
-                    self.resolve_edges(item_style, available_width),
-                ),
-            };
-            if column < column_count {
-                intrinsic_columns[column] =
-                    intrinsic_columns[column].max(intrinsic + edges.horizontal_outer());
-            }
-        }
-        let columns = resolve_grid_tracks(
-            &template_columns,
-            column_count,
-            &intrinsic_columns,
-            finite_nonneg(available_width),
-            column_gap,
-        );
-        let mut row_heights = vec![0.0_f32; row_count];
-        for (index, (source, item_style)) in items.iter().enumerate() {
-            let (row, column) = if column_flow {
-                (index % row_count, index / row_count)
-            } else {
-                (index / column_count, index % column_count)
-            };
-            let column_width = columns.get(column).copied().unwrap_or(0.0);
-            let (inner_height, edges) = match source {
-                ItemSource::Text { text, .. } => {
-                    let metrics = self.measure(text, item_style);
-                    let line_height = metrics
-                        .line_height
-                        .max(metrics.ascent + metrics.descent)
-                        .max(item_style.font_size.max(0.0));
-                    let text_width = self.intrinsic_text_width(text, item_style);
-                    let lines = if column_width > EPSILON {
-                        (text_width / column_width).ceil().max(1.0)
-                    } else {
-                        1.0
-                    };
-                    (
-                        finite_nonneg(lines * line_height),
-                        ResolvedEdges {
-                            margin: Edges::default(),
-                            border: Edges::default(),
-                            padding: Edges::default(),
-                        },
-                    )
-                }
-                ItemSource::Element(child) => {
-                    let edges = self.resolve_edges(item_style, column_width);
-                    let content_width = if item_style.width == Size::Auto {
-                        (column_width - edges.horizontal_outer()).max(0.0)
-                    } else if let Some(width) = resolve_size_width(item_style.width, column_width) {
-                        finite_extent(width)
-                    } else {
-                        self.intrinsic_width(*child, column_width, depth + 1)?
-                    };
-                    let inner_height =
-                        if let Some(height) = resolve_size_height(item_style.height, None) {
-                            finite_extent(height)
-                        } else if self.is_replaced(item_style, *child)? {
-                            self.replaced_size(*child, item_style, column_width, None, None)
-                                .1
-                        } else {
-                            self.intrinsic_height(*child, content_width, depth + 1)?
-                        };
-                    (inner_height, edges)
-                }
-            };
-            if row < row_count {
-                row_heights[row] =
-                    row_heights[row].max(finite_nonneg(inner_height + edges.vertical_outer()));
-            }
-        }
-        let total: f32 = row_heights.iter().sum();
-        Ok(finite_nonneg(
-            total + row_gap * row_count.saturating_sub(1) as f32,
-        ))
-    }
-
     fn intrinsic_width(
         &mut self,
         element: NodeId,
@@ -2162,10 +1969,7 @@ impl<'a> Builder<'a> {
             return Ok(0.0);
         }
         let is_table = matches!(style.display, Display::Table | Display::InlineTable);
-        if let Some(width) = self
-            .specified_width(element, &style, available)?
-            .filter(|_| !is_table)
-        {
+        if let Some(width) = content_width(&style, &style.width, available).filter(|_| !is_table) {
             return Ok(limit_width(width, &style, available));
         }
         if self.is_replaced(&style, element)? {
@@ -2175,54 +1979,75 @@ impl<'a> Builder<'a> {
         Ok(limit_width(widths.max, &style, available))
     }
 
-    /// The `width` property as a content width. Like in other browsers, it
-    /// includes padding and border for `<table>`.
-    fn specified_width(
-        &self,
-        element: NodeId,
-        style: &ComputedStyle,
-        basis: f32,
-    ) -> Result<Option<f32>, LayoutError> {
-        let Some(width) = resolve_size_width(style.width, basis) else {
-            return Ok(None);
-        };
-        let border_box = matches!(style.display, Display::Table | Display::InlineTable)
-            && self.tag_name(element)? == "table";
-        Ok(Some(if border_box {
-            let edges = self.resolve_edges(style, basis);
-            finite_nonneg(width - edges.border.horizontal() - edges.padding.horizontal())
-        } else {
-            width
-        }))
-    }
-
-    /// The height of a table, found by laying it out and discarding the result.
+    /// The content height of an element, found by laying it out and discarding
+    /// the result.
     fn measured_height(
         &mut self,
         element: NodeId,
-        style: &ComputedStyle,
-        available_width: f32,
+        container_width: f32,
+        forced_width: Option<f32>,
         depth: usize,
     ) -> Result<f32, LayoutError> {
-        let key = (element, available_width.to_bits());
+        let key = (
+            element,
+            container_width.to_bits(),
+            forced_width.map(f32::to_bits),
+        );
         if let Some(height) = self.measured_heights.get(&key) {
             return Ok(*height);
         }
+        let height = self.measure_layout(|builder| {
+            let id = builder.layout_element(
+                element,
+                ContainingBlock::new(Rect::new(0.0, 0.0, container_width, 0.0), None),
+                Point::default(),
+                forced_width,
+                None,
+                depth + 1,
+            )?;
+            let style = builder.element_style(element)?;
+            let edges = resolve_edges(&style, container_width);
+            Ok(builder.box_ref(id)?.rect.height
+                - edges.border.vertical()
+                - edges.padding.vertical())
+        })?;
+        self.measured_heights.insert(key, height);
+        Ok(height)
+    }
+
+    /// The height of bare text in a flex or grid container.
+    fn text_height(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        width: f32,
+        style: &ComputedStyle,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
+        self.measure_layout(|builder| {
+            let id = builder.layout_anonymous_text(owner, text, width, style, depth + 1)?;
+            Ok(builder.box_ref(id)?.rect.height)
+        })
+    }
+
+    /// Run a part of the layout for its height and undo its effects.
+    fn measure_layout(
+        &mut self,
+        layout: impl FnOnce(&mut Self) -> Result<f32, LayoutError>,
+    ) -> Result<f32, LayoutError> {
+        // Every level of nested containers measures the content once more.
+        const MAX_ROUNDS: usize = 32;
         let box_count = self.boxes.len();
         let out_of_flow_count = self.pending_out_of_flow.len();
         let relative_count = self.relative_offsets.len();
-        let id = self.layout_element(
-            element,
-            ContainingBlock::new(Rect::new(0.0, 0.0, available_width, 0.0), None),
-            Point::default(),
-            None,
-            None,
-            depth + 1,
-        )?;
-        let edges = self.resolve_edges(style, available_width);
-        let height = finite_nonneg(
-            self.box_ref(id)?.rect.height - edges.border.vertical() - edges.padding.vertical(),
-        );
+        let text_fragments = self.text_fragments;
+        let inline_items = self.inline_items;
+        let height = finite_nonneg(layout(self)?);
+
+        self.measured_boxes += self.boxes.len() - box_count;
+        if self.measured_boxes > self.limits.max_boxes.saturating_mul(MAX_ROUNDS) {
+            return Err(LayoutError::LimitExceeded("measured box count"));
+        }
         for discarded in self.boxes.drain(box_count..) {
             if let Some(node) = discarded.node
                 && self
@@ -2235,121 +2060,9 @@ impl<'a> Builder<'a> {
         }
         self.pending_out_of_flow.truncate(out_of_flow_count);
         self.relative_offsets.truncate(relative_count);
-        self.measured_heights.insert(key, height);
+        self.text_fragments = text_fragments;
+        self.inline_items = inline_items;
         Ok(height)
-    }
-
-    fn intrinsic_height(
-        &mut self,
-        element: NodeId,
-        available_width: f32,
-        depth: usize,
-    ) -> Result<f32, LayoutError> {
-        if depth > self.limits.max_depth {
-            return Err(LayoutError::LimitExceeded("intrinsic height depth"));
-        }
-        let style = self.element_style(element)?;
-        if style.display == Display::None {
-            return Ok(0.0);
-        }
-        if let Some(height) = resolve_size_height(style.height, None) {
-            return Ok(finite_extent(height));
-        }
-        if self.is_replaced(&style, element)? {
-            return Ok(self
-                .replaced_size(element, &style, available_width, None, None)
-                .1);
-        }
-        match style.display {
-            Display::Flex | Display::InlineFlex => {
-                return self.intrinsic_flex_height(element, &style, available_width, depth + 1);
-            }
-            Display::Grid | Display::InlineGrid => {
-                return self.intrinsic_grid_height(element, &style, available_width, depth + 1);
-            }
-            Display::Table | Display::InlineTable => {
-                return self.measured_height(element, &style, available_width, depth + 1);
-            }
-            _ => {}
-        }
-        let base_line = self
-            .measure("", &style)
-            .line_height
-            .max(style.font_size.max(0.0));
-        let children: Vec<NodeId> = self.document.node(element)?.children().to_vec();
-        let (top_open, bottom_open) = self.open_edges(element, &style, available_width)?;
-        let mut height = 0.0_f32;
-        let mut pending_margin = 0.0_f32;
-        let mut at_open_top = top_open;
-        let mut inline_width = 0.0_f32;
-        let mut inline_height = base_line;
-        let line_width = available_width.max(1.0);
-        for child in children {
-            let node = self.document.node(child)?;
-            match node.kind() {
-                NodeKind::Text(text) => {
-                    inline_width += self.intrinsic_text_width(text, &style);
-                }
-                NodeKind::Element(_) => {
-                    let child_style = self.element_style(child)?;
-                    if child_style.display == Display::None {
-                        continue;
-                    }
-                    let edges = self.resolve_edges(&child_style, available_width);
-                    if is_inline_display(child_style.display)
-                        || self.is_replaced(&child_style, child)?
-                    {
-                        let child_width =
-                            self.intrinsic_width(child, available_width, depth + 1)?;
-                        let child_height =
-                            self.intrinsic_height(child, available_width, depth + 1)?;
-                        inline_width += child_width + edges.horizontal_outer();
-                        // The vertical edges of plain inline elements overlap other lines.
-                        let vertical = if child_style.display == Display::Inline
-                            && !self.is_replaced(&child_style, child)?
-                        {
-                            0.0
-                        } else {
-                            edges.vertical_outer()
-                        };
-                        inline_height = inline_height.max(child_height + vertical);
-                    } else {
-                        if inline_width > 0.0 {
-                            let lines = (inline_width / line_width).ceil().max(1.0);
-                            height += pending_margin + lines * inline_height;
-                            pending_margin = 0.0;
-                            at_open_top = false;
-                            inline_width = 0.0;
-                            inline_height = base_line;
-                        }
-                        let margins = self.collapsed_margins(child, available_width, depth + 1)?;
-                        let gap = if at_open_top {
-                            0.0
-                        } else {
-                            collapse_margins(pending_margin, margins.top)
-                        };
-                        if margins.through {
-                            pending_margin = gap;
-                            continue;
-                        }
-                        let child_height =
-                            self.intrinsic_height(child, available_width, depth + 1)?;
-                        height +=
-                            gap + child_height + edges.border.vertical() + edges.padding.vertical();
-                        pending_margin = margins.bottom;
-                        at_open_top = false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if inline_width > 0.0 {
-            let lines = (inline_width / line_width).ceil().max(1.0);
-            height += pending_margin + lines * inline_height;
-        } else if !bottom_open {
-            height += pending_margin;
-        }
-        Ok(finite_nonneg(height))
     }
 
     fn is_replaced(&self, style: &ComputedStyle, element: NodeId) -> Result<bool, LayoutError> {
@@ -2394,27 +2107,35 @@ impl<'a> Builder<'a> {
             .map(|(width, height)| width / height);
         let (natural_width, natural_height) = natural.unwrap_or(DEFAULT);
 
-        let width = width.or_else(|| resolve_size_width(style.width, container_width));
-        let height = height.or_else(|| resolve_size_height(style.height, None));
+        let width = width.or_else(|| content_width(style, &style.width, container_width));
+        let height = height.or_else(|| content_height(style, &style.height, None, container_width));
+        let limit_height = |height| limit_height(height, style, None, container_width);
         let used_width = width.unwrap_or(match (height, ratio) {
-            (Some(height), Some(ratio)) => height * ratio,
+            (Some(height), Some(ratio)) => limit_height(height) * ratio,
             // A drawing with a shape but no size fills its container.
             (None, Some(_)) if container_width > 0.0 && self.view_box_size(element).is_some() => {
                 container_width
             }
             _ => natural_width,
         });
-        let used_width = limit_width(used_width, style, container_width);
-        let used_height = height.unwrap_or_else(|| match ratio {
-            Some(ratio)
-                if natural.is_some()
-                    || width.is_some()
-                    || self.view_box_size(element).is_some() =>
-            {
-                used_width / ratio
-            }
-            _ => natural_height,
+        let mut used_width = limit_width(used_width, style, container_width);
+        let ratio = ratio.filter(|_| {
+            natural.is_some() || width.is_some() || self.view_box_size(element).is_some()
         });
+        let used_height = if let Some(height) = height {
+            limit_height(height)
+        } else {
+            let natural_height = ratio.map_or(natural_height, |ratio| used_width / ratio);
+            let limited = limit_height(natural_height);
+            if let Some(ratio) = ratio
+                && width.is_none()
+                && limited != natural_height
+            {
+                // Keep the shape of an image that is too high.
+                used_width = limit_width(limited * ratio, style, container_width);
+            }
+            limited
+        };
         (finite_nonneg(used_width), finite_nonneg(used_height))
     }
 
@@ -2477,10 +2198,12 @@ impl<'a> Builder<'a> {
         if !in_block_flow || isolated {
             return Ok((false, false));
         }
-        let edges = self.resolve_edges(style, width_basis);
+        let edges = resolve_edges(style, width_basis);
         Ok((
             edges.border.top + edges.padding.top == 0.0,
-            edges.border.bottom + edges.padding.bottom == 0.0 && style.height == Size::Auto,
+            edges.border.bottom + edges.padding.bottom == 0.0
+                && style.height == Size::Auto
+                && matches!(style.min_height, Size::Auto | Size::Px(0.0)),
         ))
     }
 
@@ -2500,8 +2223,8 @@ impl<'a> Builder<'a> {
         }
         let style = self.element_style(element)?;
         let mut margins = CollapsedMargins {
-            top: resolve_margin_value(style.margin_top, width_basis),
-            bottom: resolve_margin_value(style.margin_bottom, width_basis),
+            top: resolve_margin_value(&style.margin_top, width_basis),
+            bottom: resolve_margin_value(&style.margin_bottom, width_basis),
             through: false,
         };
         let (top_open, bottom_open) = self.open_edges(element, &style, width_basis)?;
@@ -2558,7 +2281,11 @@ impl<'a> Builder<'a> {
         }
         for &child in self.document.node(parent)?.children() {
             let found = match self.document.node(child)?.kind() {
-                NodeKind::Text(text) if !is_blank(text) => FlowChild::Inline,
+                NodeKind::Text(text)
+                    if is_visible(text, self.element_style(parent)?.white_space) =>
+                {
+                    FlowChild::Inline
+                }
                 NodeKind::Element(_) => {
                     let style = self.element_style(child)?;
                     if style.display == Display::None
@@ -2596,42 +2323,79 @@ impl<'a> Builder<'a> {
     /// Whether an inline element takes up horizontal space of its own.
     fn has_inline_edges(&self, style: &ComputedStyle) -> bool {
         // Any width other than zero reveals percentages.
-        let edges = self.resolve_edges(style, 1.0);
+        let edges = resolve_edges(style, 1.0);
         [edges.margin, edges.border, edges.padding]
             .iter()
             .any(|sides| sides.left != 0.0 || sides.right != 0.0)
     }
+}
 
-    fn resolve_edges(&self, style: &ComputedStyle, width_basis: f32) -> ResolvedEdges {
-        // Cells draw the collapsed borders of their table.
-        let collapsed = style.border_collapse == BorderCollapse::Collapse
-            && matches!(style.display, Display::Table | Display::InlineTable);
-        let mut edges = ResolvedEdges {
-            margin: Edges::new(
-                resolve_margin_value(style.margin_top, width_basis),
-                resolve_margin_value(style.margin_right, width_basis),
-                resolve_margin_value(style.margin_bottom, width_basis),
-                resolve_margin_value(style.margin_left, width_basis),
-            ),
-            border: Edges::new(
-                finite_nonneg(style.border_top_width),
-                finite_nonneg(style.border_right_width),
-                finite_nonneg(style.border_bottom_width),
-                finite_nonneg(style.border_left_width),
-            ),
-            padding: Edges::new(
-                resolve_padding_value(style.padding_top, width_basis),
-                resolve_padding_value(style.padding_right, width_basis),
-                resolve_padding_value(style.padding_bottom, width_basis),
-                resolve_padding_value(style.padding_left, width_basis),
-            ),
-        };
-        if collapsed {
-            edges.border = Edges::default();
-            edges.padding = Edges::default();
-        }
-        edges
+fn resolve_edges(style: &ComputedStyle, width_basis: f32) -> ResolvedEdges {
+    // Cells draw the collapsed borders of their table.
+    let collapsed = style.border_collapse == BorderCollapse::Collapse
+        && matches!(style.display, Display::Table | Display::InlineTable);
+    let mut edges = ResolvedEdges {
+        margin: Edges::new(
+            resolve_margin_value(&style.margin_top, width_basis),
+            resolve_margin_value(&style.margin_right, width_basis),
+            resolve_margin_value(&style.margin_bottom, width_basis),
+            resolve_margin_value(&style.margin_left, width_basis),
+        ),
+        border: Edges::new(
+            finite_nonneg(style.border_top_width),
+            finite_nonneg(style.border_right_width),
+            finite_nonneg(style.border_bottom_width),
+            finite_nonneg(style.border_left_width),
+        ),
+        padding: Edges::new(
+            resolve_padding_value(&style.padding_top, width_basis),
+            resolve_padding_value(&style.padding_right, width_basis),
+            resolve_padding_value(&style.padding_bottom, width_basis),
+            resolve_padding_value(&style.padding_left, width_basis),
+        ),
+    };
+    if collapsed {
+        edges.border = Edges::default();
+        edges.padding = Edges::default();
     }
+    edges
+}
+
+/// The part of a size that `box-sizing` gives to padding and border.
+fn box_sizing_extra(style: &ComputedStyle, width_basis: f32) -> Edges<f32> {
+    if style.box_sizing == BoxSizing::ContentBox {
+        return Edges::default();
+    }
+    let ResolvedEdges {
+        border, padding, ..
+    } = resolve_edges(style, width_basis);
+    Edges::new(
+        border.top + padding.top,
+        border.right + padding.right,
+        border.bottom + padding.bottom,
+        border.left + padding.left,
+    )
+}
+
+/// The content width that `size`, one of the widths in `style`, stands for.
+fn content_width(style: &ComputedStyle, size: &Size, basis: f32) -> Option<f32> {
+    let width = resolve_size_width(size, basis)?;
+    Some(finite_nonneg(
+        width - box_sizing_extra(style, basis).horizontal(),
+    ))
+}
+
+/// The content height that `size`, one of the heights in `style`, stands for.
+fn content_height(
+    style: &ComputedStyle,
+    size: &Size,
+    basis: Option<f32>,
+    width_basis: f32,
+) -> Option<f32> {
+    let height = resolve_size_height(size, basis)?;
+    Some(finite_nonneg(
+        height - box_sizing_extra(style, width_basis).vertical(),
+    ))
 }
 
 trait RectAxis {
@@ -2660,24 +2424,30 @@ fn finite_nonneg(value: f32) -> f32 {
     }
 }
 
-fn resolve_size_width(size: Size, basis: f32) -> Option<f32> {
+fn resolve_size_width(size: &Size, basis: f32) -> Option<f32> {
     match size {
         Size::Auto => None,
-        Size::Px(value) => Some(finite_extent(value)),
-        Size::Percent(percent) => {
-            if percent.is_finite() {
-                Some(finite_extent(basis * percent / 100.0))
-            } else {
-                None
-            }
+        Size::Px(value) => Some(finite_extent(*value)),
+        Size::Percent(percent) if percent.is_finite() => {
+            Some(finite_extent(basis * percent / 100.0))
         }
+        Size::Percent(_) => None,
+        Size::Calc(calc) => Some(finite_extent(calc.resolve(basis))),
     }
 }
 
 /// Apply `max-width` and `min-width`; the latter wins.
 fn limit_width(width: f32, style: &ComputedStyle, basis: f32) -> f32 {
-    let width = resolve_size_width(style.max_width, basis).map_or(width, |limit| width.min(limit));
-    resolve_size_width(style.min_width, basis).map_or(width, |limit| width.max(limit))
+    let limit = |size| content_width(style, size, basis);
+    let width = limit(&style.max_width).map_or(width, |limit| width.min(limit));
+    limit(&style.min_width).map_or(width, |limit| width.max(limit))
+}
+
+/// Apply `max-height` and `min-height`; the latter wins.
+fn limit_height(height: f32, style: &ComputedStyle, basis: Option<f32>, width_basis: f32) -> f32 {
+    let limit = |size| content_height(style, size, basis, width_basis);
+    let height = limit(&style.max_height).map_or(height, |limit| height.min(limit));
+    limit(&style.min_height).map_or(height, |limit| height.max(limit))
 }
 
 /// White space that collapses and allows a line break, unlike `&nbsp;`.
@@ -2688,7 +2458,10 @@ const fn is_css_space(ch: char) -> bool {
 /// Whether an inline run is only the whitespace between two blocks.
 fn is_blank_run(items: &[FlowItem]) -> bool {
     items.iter().all(|item| match item {
-        FlowItem::Text { text, .. } => is_blank(text),
+        FlowItem::Text {
+            text, white_space, ..
+        } => !is_visible(text, *white_space),
+        FlowItem::WordBreak => true,
         FlowItem::InlineStart { has_edges, .. } | FlowItem::InlineEnd { has_edges } => !has_edges,
         _ => false,
     })
@@ -2708,62 +2481,35 @@ fn is_blank(text: &str) -> bool {
     text.chars().all(is_css_space)
 }
 
-fn resolve_size_height(size: Size, basis: Option<f32>) -> Option<f32> {
+fn resolve_size_height(size: &Size, basis: Option<f32>) -> Option<f32> {
     match size {
-        Size::Auto => None,
-        Size::Px(value) => Some(finite_extent(value)),
-        Size::Percent(percent) => basis.and_then(|basis| {
-            if percent.is_finite() && basis.is_finite() {
-                Some(finite_extent(basis * percent / 100.0))
-            } else {
-                None
-            }
-        }),
+        Size::Percent(_) | Size::Calc(_) => {
+            resolve_size_width(size, basis.filter(|basis| basis.is_finite())?)
+        }
+        _ => resolve_size_width(size, 0.0),
     }
 }
 
-fn resolve_margin_value(value: MarginValue, basis: f32) -> f32 {
-    match value {
-        MarginValue::Auto => 0.0,
-        MarginValue::Px(value) => {
-            if value.is_finite() {
-                value
-            } else {
-                0.0
-            }
-        }
-        MarginValue::Percent(percent) => {
-            if percent.is_finite() {
-                basis * percent / 100.0
-            } else {
-                0.0
-            }
-        }
-    }
+fn resolve_margin_value(value: &MarginValue, basis: f32) -> f32 {
+    resolve_inset(value, Some(basis)).unwrap_or(0.0)
 }
 
-fn resolve_padding_value(value: PaddingValue, basis: f32) -> f32 {
-    match value {
-        PaddingValue::Px(value) => finite_nonneg(value),
-        PaddingValue::Percent(percent) => {
-            if percent.is_finite() {
-                finite_nonneg(basis * percent / 100.0)
-            } else {
-                0.0
-            }
-        }
-    }
+fn resolve_padding_value(value: &PaddingValue, basis: f32) -> f32 {
+    finite_nonneg(match value {
+        PaddingValue::Px(value) => *value,
+        PaddingValue::Percent(percent) => basis * percent / 100.0,
+        PaddingValue::Calc(calc) => calc.resolve(basis),
+    })
 }
 
-fn resolve_inset(value: MarginValue, basis: Option<f32>) -> Option<f32> {
-    match value {
-        MarginValue::Auto => None,
-        MarginValue::Px(value) if value.is_finite() => Some(value),
-        MarginValue::Percent(percent) if percent.is_finite() => {
-            basis.map(|basis| basis * percent / 100.0)
-        }
-        _ => None,
-    }
+fn resolve_inset(value: &MarginValue, basis: Option<f32>) -> Option<f32> {
+    let value = match value {
+        MarginValue::Auto => return None,
+        MarginValue::Px(value) => *value,
+        MarginValue::Percent(percent) => basis? * percent / 100.0,
+        MarginValue::Calc(calc) => calc.resolve(basis?),
+    };
+    value.is_finite().then_some(value)
 }
 
 fn is_inline_display(display: Display) -> bool {
@@ -2827,6 +2573,94 @@ fn resolve_align(self_align: AlignSelf, container: AlignItems) -> AlignItems {
     }
 }
 
+/// Share the free space of a line among its items, or shrink them if it is too
+/// short. Items that reach a limit leave the rest to the others.
+fn resolve_flexible_lengths(items: &mut [FlexItem], line: &[usize], available: Option<f32>) {
+    // Every round but the last fixes the size of an item.
+    const MAX_ROUNDS: usize = 64;
+    let outer: f32 = line
+        .iter()
+        .map(|&index| items[index].hypothetical_outer())
+        .sum();
+    let available = available.unwrap_or(outer);
+    let grows = outer < available;
+    let factor = |item: &FlexItem| if grows { item.grow } else { item.shrink };
+
+    // The size that an item gets, unless its limits forbid it.
+    let mut targets: Vec<Option<f32>> = Vec::with_capacity(line.len());
+    for &index in line {
+        let item = &mut items[index];
+        item.final_main = item.hypothetical_main();
+        let is_limited = if grows {
+            item.base_main > item.final_main
+        } else {
+            item.base_main < item.final_main
+        };
+        targets.push((factor(item) > 0.0 && !is_limited).then_some(item.base_main));
+    }
+
+    let mut initial_free = None;
+    for _ in 0..MAX_ROUNDS {
+        let mut free = available;
+        let mut factors = 0.0;
+        let mut weights = 0.0;
+        // Large items shrink more than small ones.
+        let weight = |item: &FlexItem| {
+            if grows {
+                item.grow
+            } else {
+                item.shrink * item.base_main
+            }
+        };
+        for (&index, target) in line.iter().zip(&targets) {
+            let item = &items[index];
+            free -= item.main_edges;
+            if target.is_some() {
+                free -= item.base_main;
+                factors += factor(item);
+                weights += weight(item);
+            } else {
+                free -= item.final_main;
+            }
+        }
+        if factors <= 0.0 {
+            break;
+        }
+        let initial_free: f32 = *initial_free.get_or_insert(free);
+        if factors < 1.0 && (initial_free * factors).abs() < free.abs() {
+            free = initial_free * factors;
+        }
+
+        let mut violation = 0.0;
+        for (&index, target) in line.iter().zip(&mut targets) {
+            let Some(target) = target else {
+                continue;
+            };
+            let item = &mut items[index];
+            *target = item.base_main;
+            if weights > 0.0 && grows == (free > 0.0) {
+                *target = (item.base_main + free * weight(item) / weights).max(0.0);
+            }
+            item.final_main = item.limit_main(*target);
+            violation += item.final_main - *target;
+        }
+        for (&index, target) in line.iter().zip(&mut targets) {
+            let difference = target.map_or(0.0, |target| items[index].final_main - target);
+            // Go on with those that were not limited in the prevailing direction.
+            let is_done = if violation > 0.0 {
+                difference > 0.0
+            } else if violation < 0.0 {
+                difference < 0.0
+            } else {
+                true
+            };
+            if is_done {
+                *target = None;
+            }
+        }
+    }
+}
+
 fn justify_offsets(justify: JustifyContent, leftover: f32, count: usize) -> (f32, f32) {
     match justify {
         JustifyContent::FlexEnd | JustifyContent::End | JustifyContent::Right => (leftover, 0.0),
@@ -2844,53 +2678,67 @@ fn justify_offsets(justify: JustifyContent, leftover: f32, count: usize) -> (f32
     }
 }
 
+/// Widths of the columns of a grid, from the widths of their content.
 fn resolve_grid_tracks(
     template: &[TrackSize],
     count: usize,
-    intrinsic: &[f32],
+    intrinsic: &[ContentWidths],
     available: f32,
     gap: f32,
 ) -> Vec<f32> {
-    let mut sizes = vec![0.0_f32; count];
-    let mut fr_total = 0.0_f32;
-    let mut fixed_total = 0.0_f32;
-    let mut auto_indices = Vec::new();
-    for (index, size) in sizes.iter_mut().enumerate().take(count) {
-        let track = template.get(index).copied().unwrap_or(TrackSize::Auto);
-        match track {
-            TrackSize::Px(value) => {
-                *size = finite_extent(value);
-                fixed_total += *size;
+    let mut free = available - gap * count.saturating_sub(1) as f32;
+    // How much each `auto` column still grows, and the share of each `fr` column.
+    let mut growing = Vec::new();
+    let mut flexible = Vec::new();
+    let mut sizes = Vec::with_capacity(count);
+    for index in 0..count {
+        let content = intrinsic.get(index).copied().unwrap_or_default();
+        let size = match template.get(index).unwrap_or(&TrackSize::Auto) {
+            TrackSize::Px(value) => *value,
+            TrackSize::Percent(percent) => available * percent / 100.0,
+            TrackSize::Calc(calc) => calc.resolve(available),
+            TrackSize::MinContent => content.min,
+            TrackSize::MaxContent => content.max,
+            TrackSize::Auto => {
+                growing.push((content.max - content.min, index));
+                content.min
             }
-            TrackSize::Percent(percent) => {
-                *size = finite_extent(available * percent / 100.0);
-                fixed_total += *size;
+            TrackSize::Fr(value) if *value > 0.0 => {
+                flexible.push((content.min / value, *value, index));
+                0.0
             }
-            TrackSize::Fr(value) => {
-                if value > 0.0 {
-                    fr_total += value;
-                }
-            }
-            TrackSize::Auto | TrackSize::MinContent | TrackSize::MaxContent => {
-                *size = finite_nonneg(intrinsic.get(index).copied().unwrap_or(0.0));
-                fixed_total += *size;
-                auto_indices.push(index);
-            }
-        }
+            TrackSize::Fr(_) => content.min,
+        };
+        let size = finite_extent(size);
+        free -= size;
+        sizes.push(size);
     }
-    let gaps = gap * count.saturating_sub(1) as f32;
-    let remaining = (available - gaps - fixed_total).max(0.0);
-    if fr_total > 0.0 {
-        for (index, size) in sizes.iter_mut().enumerate().take(count) {
-            if let Some(TrackSize::Fr(value)) = template.get(index).copied() {
-                *size = finite_extent(remaining * value.max(0.0) / fr_total);
-            }
+    let mut free = free.max(0.0);
+
+    // Columns that need little leave the rest to the others.
+    growing.sort_by(|left, right| left.0.total_cmp(&right.0));
+    for (position, (growth, index)) in growing.iter().enumerate() {
+        let share = free / (growing.len() - position) as f32;
+        let growth = growth.min(share).max(0.0);
+        sizes[*index] += growth;
+        free -= growth;
+    }
+    if flexible.is_empty() {
+        let share = free / growing.len().max(1) as f32;
+        for (_, index) in growing {
+            sizes[index] = finite_extent(sizes[index] + share);
         }
-    } else if !auto_indices.is_empty() && remaining > 0.0 {
-        let share = remaining / auto_indices.len() as f32;
-        for index in auto_indices {
-            sizes[index] += share;
-        }
+        return sizes;
+    }
+
+    // A column is no narrower than its content, even if that exceeds its share.
+    flexible.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let mut factors: f32 = flexible.iter().map(|(_, factor, _)| factor).sum();
+    for (smallest, factor, index) in flexible {
+        let unit = (free / factors.max(factor).max(1.0)).max(smallest);
+        sizes[index] = finite_extent(unit * factor);
+        free = (free - sizes[index]).max(0.0);
+        factors -= factor;
     }
     sizes
 }
@@ -2907,21 +2755,24 @@ fn resolve_grid_rows(
     let mut fixed_total = 0.0_f32;
     let mut auto_indices = Vec::new();
     for (index, size) in sizes.iter_mut().enumerate().take(count) {
-        let track = template.get(index).copied().unwrap_or(TrackSize::Auto);
+        let track = template.get(index).unwrap_or(&TrackSize::Auto);
         match track {
             TrackSize::Px(value) => {
-                *size = finite_extent(value);
+                *size = finite_extent(*value);
                 fixed_total += *size;
             }
-            TrackSize::Percent(percent) => {
-                *size = available.map_or(
-                    finite_nonneg(intrinsic.get(index).copied().unwrap_or(0.0)),
-                    |height| finite_extent(height * percent / 100.0),
-                );
+            TrackSize::Percent(_) | TrackSize::Calc(_) => {
+                *size = match (track, available) {
+                    (TrackSize::Percent(percent), Some(height)) => {
+                        finite_extent(height * percent / 100.0)
+                    }
+                    (TrackSize::Calc(calc), Some(height)) => finite_extent(calc.resolve(height)),
+                    _ => finite_nonneg(intrinsic.get(index).copied().unwrap_or(0.0)),
+                };
                 fixed_total += *size;
             }
             TrackSize::Fr(value) => {
-                if value > 0.0 {
+                if *value > 0.0 {
                     fr_total += value;
                 }
                 if available.is_none() {
@@ -2941,8 +2792,8 @@ fn resolve_grid_rows(
         let remaining = (height - gaps - fixed_total).max(0.0);
         if fr_total > 0.0 {
             for (index, size) in sizes.iter_mut().enumerate().take(count) {
-                if let Some(TrackSize::Fr(value)) = template.get(index).copied() {
-                    if value > 0.0 {
+                if let Some(TrackSize::Fr(value)) = template.get(index) {
+                    if *value > 0.0 {
                         *size = finite_extent(remaining * value / fr_total);
                     }
                 }

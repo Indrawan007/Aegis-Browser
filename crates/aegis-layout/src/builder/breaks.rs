@@ -4,6 +4,49 @@
 //! most characters. The exceptions keep punctuation next to what it belongs to.
 //! This covers the part of UAX #14 that matters for text without spaces.
 
+/// Stands for an atomic inline box.
+pub(super) const OBJECT: char = '\u{fffc}';
+
+/// Decides whether a line can end between two parts of inline content.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BreakState {
+    /// The last character, and whether its text wraps.
+    last: Option<(char, bool)>,
+    /// White space after it, and whether a line can end there.
+    space: Option<bool>,
+}
+
+impl BreakState {
+    /// Add white space, or another place where a line can end if `wraps`.
+    pub(super) fn add_space(&mut self, wraps: bool) {
+        self.space = Some(self.space.unwrap_or(false) || wraps);
+    }
+
+    pub(super) fn add_text(&mut self, last: char, wraps: bool) {
+        *self = Self {
+            last: Some((last, wraps)),
+            space: None,
+        };
+    }
+
+    /// Whether a line can end in front of text that starts with `first`.
+    pub(super) fn allows(&self, first: char, wraps: bool) -> bool {
+        if let Some(breaks) = self.space {
+            return breaks;
+        }
+        self.last.is_none_or(|(last, last_wraps)| {
+            let is_object = last == OBJECT || first == OBJECT;
+            last_wraps
+                && wraps
+                && if is_object {
+                    !is_joiner(last) && !is_joiner(first)
+                } else {
+                    can_break(last, first)
+                }
+        })
+    }
+}
+
 /// Split a word, which contains no white space, where a line can end.
 pub(super) fn segments(word: &str) -> impl Iterator<Item = &str> {
     let mut rest = word;

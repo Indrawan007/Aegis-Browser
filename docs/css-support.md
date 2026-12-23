@@ -131,11 +131,12 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 - Color: `color`, `background-color`, `background` (color + keyword/URL
   gambar yang dikenali); hanya warna yang masuk ke computed style.
 - Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `width`,
-  `height`, `min-width`, `max-width`, `margin` (+ longhand), `padding` (+ longhand), `border`,
+  `height`, `min-width`, `max-width`, `min-height`, `max-height`, `box-sizing`,
+  `margin` (+ longhand), `padding` (+ longhand), `border`,
   `border-top/right/bottom/left`,
   `border-width`, `border-style`, `border-color` (+ longhand per sisi).
 - Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
-  `line-height`, `font` shorthand, `text-align`, `direction`, `unicode-bidi`,
+  `line-height`, `font` shorthand, `white-space`, `text-align`, `direction`, `unicode-bidi`,
   `text-decoration`/
   `text-decoration-line` (`underline`, `line-through`, `none`; nilai lain yang sah
   diterima tanpa efek).
@@ -150,7 +151,9 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
   `align-self`, `order`.
 - Grid dasar: `grid-template-columns`, `grid-template-rows`,
   `grid-auto-flow`, `gap`/`grid-gap`, `row-gap`, `column-gap`, track size
-  (`px`/persen/`fr`/`auto`/`min-content`/`max-content`).
+  (`px`/persen/`calc()`/`fr`/`auto`/`min-content`/`max-content`).
+- Fungsi `calc()`, `min()`, `max()`, dan `clamp()` pada semua panjang, persentase, dan
+  angka, termasuk di dalam `var()`. Kedalaman dibatasi 32 dan jumlah operan 256.
 - CSS-wide keywords: `initial`, `inherit`, `unset`.
 - Properti lain (termasuk vendor prefix/unknown) diabaikan dengan aman.
 
@@ -166,6 +169,7 @@ Atribut tampilan HTML menjadi declaration author berspesifisitas nol sebelum
 stylesheet mana pun, sehingga CSS halaman selalu mengalahkannya:
 
 - `width`/`height` pada `img`, `svg`, tabel, sel, `col`, dan `tr` (hanya yang berlaku).
+- `nowrap` pada `td` dan `th`.
 - `bgcolor` pada `body`, tabel, dan bagiannya; `align` dan `valign`.
 - `cellpadding`, `cellspacing`, dan `border` pada `table`.
 - `type` pada `ol`, `ul`, dan `li`.
@@ -214,7 +218,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   setelah resolusi.
 - **`revert-layer`/`@layer`**, `@import`, `@supports`, `@font-face`, `@keyframes`
   tidak diimplementasikan; at-rule tak dikenal diabaikan.
-- **Nilai:** `calc()`, `min()`, `max()`, `clamp()`, `env()`, warna modern
+- **Nilai:** `env()`, fungsi matematika lain (`round()`, `abs()`, dll.), warna modern
   (`oklch`, `lab`, `color-mix`), dan fungsi gambar tidak menghasilkan computed
   value (sebagian diterima sebagai token untuk shorthand background tanpa
   disimpan). `currentColor` didukung terbatas pada properti warna.
@@ -239,10 +243,10 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   bukan token stream asli; cycle/kedalaman dibatasi 32 dan variabel yang gagal
   di-resolve dianggap invalid. Custom property inheritance mengikuti parent,
   tetapi `var()` di dalam nama property atau media/selector tidak didukung.
-- **Computed style:** `opacity` didukung; belum ada penanganan `box-sizing`, `z-index`,
-  `transform`, `float`/`clear`, `white-space`, `cursor`, unit
+- **Computed style:** `opacity` didukung; belum ada penanganan `z-index`,
+  `transform`, `float`/`clear`, `cursor`, unit
   viewport dinamis (`dvh`/`svh`/`lvh`), atau `@media` container queries.
 - **Layout:** M3 sudah memiliki box tree, line breaking, text measurement,
-  flex/grid, scroll, dan paint; properti M2 yang belum ada (`box-sizing`,
-  `white-space`, `z-index`, `transform`, dll.) belum dipakai layout/paint.
+  flex/grid, scroll, dan paint; properti M2 yang belum ada (`z-index`,
+  `transform`, dll.) belum dipakai layout/paint.
   Lihat `docs/layout-paint-support.md` untuk detail dan aproksimasi.
