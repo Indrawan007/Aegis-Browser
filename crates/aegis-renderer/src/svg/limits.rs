@@ -83,11 +83,7 @@ impl Budget {
             .iter()
             .map(|filter| filter.nodes().len())
             .sum();
-        let largest = if steps > 0 {
-            self.filtered
-        } else {
-            canvas
-        };
+        let largest = if steps > 0 { self.filtered } else { canvas };
         let (scale_x, scale_y) = transform.get_scale();
         let layer = group.layer_bounding_box().map_or(0.0, |bounds| {
             // Without filters the layer also covers the margins of what is turned.

@@ -13,7 +13,7 @@ ber-policy, JavaScript, dan renderer.
    1 detik waktu virtual.
 3. `<link rel="stylesheet">` yang berlaku diganti dengan elemen `<style>` di
    posisi yang sama, sehingga urutan cascade tetap benar.
-4. Gambar PNG dan JPEG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
+4. Gambar PNG, JPEG, dan SVG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
    diambil sekali; yang gagal dilaporkan dan diganti kotak placeholder.
 5. Style, layout, paint, rasterisasi, lalu encoding PNG.
 
@@ -31,12 +31,13 @@ ber-policy, JavaScript, dan renderer.
 
 - 64 skrip/stylesheet per halaman dan 60 detik total waktu jaringan.
 - 128 gambar berbeda per halaman, 10 MB per file, dan 32 juta pixel untuk semua
-  gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan.
+  gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan. SVG
+  punya batas sendiri; lihat `docs/layout-paint-support.md`.
 - PNG hasil maksimum 8192 px per sisi.
 
 ## Belum didukung
 
-- Gambar GIF, WebP, SVG, `data:`, `srcset`, `<picture>`, dan `background-image`.
+- Gambar GIF, WebP, `data:`, `srcset`, `<picture>`, dan `background-image`.
 - Aksara di luar Latin, Yunani, dan Sirilik, serta emoji (tampil sebagai kotak), dan
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.

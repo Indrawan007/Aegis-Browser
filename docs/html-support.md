@@ -135,8 +135,11 @@ Insertion mode: `Initial`, `BeforeHtml`, `BeforeHead`, `InHead`, `AfterHead`,
 
 Ini bukan implementasi WHATWG HTML5 penuh; belum diklaim lulus html5lib.
 
-- **Foreign content**: SVG/MathML tidak memakai namespace asing; diparsing
-  sebagai elemen HTML lowercase biasa. Tidak ada integrasi SVG/MathML.
+- **Foreign content**: elemen di dalam `<svg>`/`<math>` dapat menutup dirinya sendiri
+  (`<path/>`), dan elemen HTML seperti `<p>` atau `<div>` mengakhirinya. Isi
+  `foreignObject`, `desc`, dan `title` memakai aturan HTML. Namespace tidak
+  disimpan dan nama tetap lowercase; penggambar SVG memulihkan nama seperti
+  `linearGradient`. MathML tidak ditata khusus.
 - **Active formatting elements / adoption agency**: tidak ada rekonstruksi
   formatting (`b`, `i`, `a`, dll.); misnested formatting tidak diadopsi.
   `<a>`/`<button>`/`<nobr>` tidak memiliki pointer formatting khusus.
