@@ -4,8 +4,9 @@
 //! `aegis-webapi` connects the DOM-agnostic [`aegis_js`] runtime to
 //! [`aegis_dom::Document`]. It exposes a deliberately small allowlisted surface:
 //!
-//! - `document`, `window`/`self`/`globalThis`, and `console`
-//! - DOM node creation, tree mutation, attributes, and `textContent`
+//! - `document`, `window`/`self`/`globalThis`, `navigator`, and `console`
+//! - DOM node creation, tree mutation, attributes, `textContent`, and HTML text
+//! - element lookups with CSS selectors
 //! - `addEventListener`/`removeEventListener`/`dispatchEvent` with capture and
 //!   bubble phases
 //! - `setTimeout`/`clearTimeout`/`setInterval`/`clearInterval`
@@ -19,6 +20,8 @@
 mod bindings;
 mod error;
 mod events;
+mod markup;
+mod query;
 mod state;
 
 pub use error::WebError;

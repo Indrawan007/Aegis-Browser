@@ -49,6 +49,9 @@ pub enum HostValue {
     String(String),
     Function(FunctionId),
     Object(HostObjectRef),
+    /// Passed to JavaScript as a new array. Arrays from JavaScript arrive as
+    /// strings instead.
+    List(Vec<HostValue>),
 }
 
 impl HostValue {

@@ -179,6 +179,7 @@ pub(crate) fn stringify(value: &HostValue) -> String {
         HostValue::String(value) => value.clone(),
         HostValue::Function(_) => "function () { [native code] }".into(),
         HostValue::Object(reference) => format!("[object {}]", reference.type_name),
+        HostValue::List(values) => values.iter().map(stringify).collect::<Vec<_>>().join(","),
     }
 }
 

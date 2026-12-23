@@ -3,8 +3,8 @@ use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_style::{
     AlignItems, AlignSelf, BorderStyle, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
-    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, MarginValue, Overflow,
-    PaddingValue, Size, StyleEngine, TextAlign, TrackSize,
+    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
+    Overflow, PaddingValue, Size, StyleEngine, TextAlign, TrackSize, VerticalAlign,
 };
 
 fn parse(html: &str) -> Document {
@@ -842,4 +842,41 @@ fn image_size_attributes_are_weaker_than_author_css() {
     }
     let div = computed("<div id=x width=40></div>", "", "x");
     assert_eq!(div.width, Size::Auto);
+}
+
+#[test]
+fn table_attributes_and_list_styles_map_to_css() {
+    let html = "<!doctype html><body><center id=center><table id=t cellspacing=4 cellpadding=7 \
+                border=1 width='85%' bgcolor='#f60'><tr height=9><td id=c align=right valign=top \
+                bgcolor='#FF6600'></table></center><ol id=o type=i><li></ol>";
+    let table = computed(html, "", "t");
+    assert_eq!(table.display, Display::Table);
+    assert_eq!(table.width, Size::Percent(85.0));
+    assert_eq!(table.background_color, Color::rgb(255, 102, 0));
+    assert_eq!(table.border_spacing.horizontal, 4.0);
+    assert_eq!(table.border_top_width, 1.0);
+    assert_eq!(table.text_align, TextAlign::Start);
+    assert_eq!(
+        computed(html, "", "center").text_align,
+        TextAlign::LegacyCenter
+    );
+
+    let cell = computed(html, "", "c");
+    assert_eq!(cell.padding_left, PaddingValue::Px(7.0));
+    assert_eq!(cell.text_align, TextAlign::LegacyRight);
+    assert_eq!(cell.vertical_align, VerticalAlign::Top);
+    assert_eq!(cell.background_color, Color::rgb(255, 102, 0));
+    // Style sheets are stronger than attributes.
+    let cell = computed(html, "td { padding: 1px; text-align: left }", "c");
+    assert_eq!(cell.padding_left, PaddingValue::Px(1.0));
+    assert_eq!(cell.text_align, TextAlign::Left);
+
+    assert_eq!(
+        computed(html, "", "o").list_style_type,
+        ListStyleType::LowerRoman
+    );
+    let list = computed(html, "ol { list-style: square inside }", "o");
+    assert_eq!(list.list_style_type, ListStyleType::Square);
+    let light = computed(html, "ol { color: light-dark(#eee, #222) }", "o");
+    assert_eq!(light.color, Color::rgb(238, 238, 238));
 }

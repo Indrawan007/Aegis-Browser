@@ -15,6 +15,10 @@ pub enum BoxKind {
     InlineBlock,
     Flex,
     Grid,
+    Table,
+    TableRowGroup,
+    TableRow,
+    TableCell,
     Line,
     Text,
     Replaced,
@@ -26,7 +30,7 @@ impl BoxKind {
     pub const fn is_block_level(self) -> bool {
         matches!(
             self,
-            Self::Block | Self::Flex | Self::Grid | Self::AnonymousBlock
+            Self::Block | Self::Flex | Self::Grid | Self::Table | Self::AnonymousBlock
         )
     }
 
@@ -34,6 +38,21 @@ impl BoxKind {
     pub const fn is_text(self) -> bool {
         matches!(self, Self::Text)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// Where the style and color of a collapsed table border come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BorderSource {
+    pub node: NodeId,
+    pub side: Side,
 }
 
 /// A layout box. `rect` is the border box; `content_rect` excludes border and
@@ -55,6 +74,9 @@ pub struct LayoutBox {
     pub scroll_height: f32,
     pub scrollable_x: bool,
     pub scrollable_y: bool,
+    /// Set for cells of a table with collapsed borders: the elements that define
+    /// the top, right, bottom, and left border instead of `node`.
+    pub border_sources: Option<Box<[BorderSource; 4]>>,
 }
 
 impl LayoutBox {

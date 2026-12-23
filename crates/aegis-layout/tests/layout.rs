@@ -2,8 +2,8 @@ use aegis_core::{Rect, Size};
 use aegis_dom::{Document, NodeId};
 use aegis_html::parse_document;
 use aegis_layout::{
-    BoxKind, ImageSizes, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, SimpleTextShaper,
-    Viewport,
+    BoxKind, ImageSizes, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Side,
+    SimpleTextShaper, Viewport,
 };
 use aegis_style::{StyleEngine, StyledDocument};
 
@@ -639,4 +639,188 @@ fn images_keep_their_natural_size_and_aspect_ratio() {
             "{id}: {rect:?}"
         );
     }
+}
+
+#[test]
+fn table_columns_follow_content_and_cells_share_row_heights() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><table id=t cellpadding=0>\
+         <tr id=r1><td id=a><div style='width:100px;height:10px'></div>\
+         <td id=b><div style='width:50px;height:40px'></div>\
+         <tr><td id=c><div style='width:30px;height:20px'></div>\
+         <td id=d><div style='width:80px;height:20px'></div></table>",
+        "",
+    );
+    // 2px of border spacing around and between the columns.
+    assert_rect(
+        rect_for(&document, &tree, "t"),
+        Rect::new(0.0, 0.0, 186.0, 66.0),
+    );
+    assert_rect(
+        rect_for(&document, &tree, "a"),
+        Rect::new(2.0, 2.0, 100.0, 40.0),
+    );
+    assert_rect(
+        rect_for(&document, &tree, "b"),
+        Rect::new(104.0, 2.0, 80.0, 40.0),
+    );
+    assert_rect(
+        rect_for(&document, &tree, "d"),
+        Rect::new(104.0, 44.0, 80.0, 20.0),
+    );
+    assert_rect(
+        rect_for(&document, &tree, "r1"),
+        Rect::new(2.0, 2.0, 182.0, 40.0),
+    );
+}
+
+#[test]
+fn table_cells_span_rows_and_columns() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <table id=t cellpadding=0 cellspacing=0 width=300>\
+         <tr><td id=wide colspan=2 height=10><td id=tall rowspan=2 width=100>\
+         <tr><td id=a width=50 height=30><td id=b>\
+         <tr><td id=last colspan=0 height=5></table>",
+        "",
+    );
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_rect(rect("wide"), Rect::new(0.0, 0.0, 200.0, 10.0));
+    assert_rect(rect("tall"), Rect::new(200.0, 0.0, 100.0, 40.0));
+    assert_rect(rect("a"), Rect::new(0.0, 10.0, 50.0, 30.0));
+    assert_rect(rect("b"), Rect::new(50.0, 10.0, 150.0, 30.0));
+    assert_rect(rect("last"), Rect::new(0.0, 40.0, 50.0, 5.0));
+    assert_close(rect("t").height, 45.0);
+}
+
+#[test]
+fn table_width_percentages_and_minimum_content() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <table id=t cellpadding=0 cellspacing=0 width='50%'>\
+         <tr><td id=a width='25%'><td id=b></table>\
+         <table id=small cellpadding=0 cellspacing=0 width=20>\
+         <tr><td><div style='width:90px;height:5px'></div></table>\
+         <table id=limited cellpadding=0 cellspacing=0 style='min-width:120px'>\
+         <tr><td>x</table>",
+        "",
+    );
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_close(rect("t").width, 400.0);
+    assert_close(rect("a").width, 100.0);
+    assert_close(rect("b").width, 300.0);
+    assert_close(rect("small").width, 90.0);
+    assert_close(rect("limited").width, 120.0);
+}
+
+#[test]
+fn table_header_and_footer_groups_captions_and_alignment() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><center>\
+         <table id=t cellpadding=0 cellspacing=0 width=200>\
+         <caption id=cap style='height:15px'></caption>\
+         <tfoot><tr><td id=foot height=10></tfoot>\
+         <tr><td id=body height=20 align=right><div id=box style='width:50px;height:5px'></div>\
+         <thead><tr><th id=head height=30></thead></table></center>",
+        "",
+    );
+    let rect = |id| rect_for(&document, &tree, id);
+    assert_rect(rect("cap"), Rect::new(300.0, 0.0, 200.0, 15.0));
+    assert_rect(rect("head"), Rect::new(300.0, 15.0, 200.0, 30.0));
+    assert_rect(rect("body"), Rect::new(300.0, 45.0, 200.0, 20.0));
+    assert_rect(rect("foot"), Rect::new(300.0, 65.0, 200.0, 10.0));
+    // `align` moves blocks, and cells center their content vertically.
+    assert_rect(rect("box"), Rect::new(450.0, 52.5, 50.0, 5.0));
+}
+
+#[test]
+fn collapsed_borders_are_shared_by_neighbors() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><table id=t>\
+         <tr><td id=a><div></div><td id=b><div></div></table>",
+        "table { border-collapse: collapse; border: 1px solid red }\
+         td { border: 3px solid black; padding: 0 } #b { border-left: 5px solid blue }\
+         div { width: 20px; height: 20px }",
+    );
+    let cell = |id| {
+        tree.box_for_node(by_id(&document, id))
+            .expect("cell has a box")
+    };
+    let (a, b) = (cell("a"), cell("b"));
+    assert_eq!(a.kind, BoxKind::TableCell);
+    assert_close(a.border.left, 3.0);
+    // The wider border wins and is drawn once.
+    assert_close(a.border.right, 5.0);
+    assert_close(b.border.left, 0.0);
+    let sources = a.border_sources.as_deref().expect("collapsed borders");
+    assert_eq!(sources[1].node, by_id(&document, "b"));
+    assert_eq!(sources[1].side, Side::Left);
+    assert_close(rect_for(&document, &tree, "t").width, 51.0);
+}
+
+#[test]
+fn misplaced_table_content_and_huge_spans_are_safe() {
+    let html = "<!doctype html><body><div style='display:table'>text<b>bold</b>\
+                <p style='display:table-cell'>cell</p></div>\
+                <table><tr><td colspan=99999999 rowspan=99999999>x<td>y<tr></table>\
+                <table></table><table><caption>only</table>\
+                <span style='display:inline-table'>in <i>line</i></span>";
+    let (_document, _styles, tree) = layout(html, "table { border-collapse: collapse }");
+    let texts: Vec<&str> = tree
+        .boxes()
+        .iter()
+        .filter_map(|layout_box| layout_box.text.as_deref())
+        .collect();
+    for word in ["text", "bold", "cell", "x", "y", "only", "in", "line"] {
+        assert!(texts.contains(&word), "{word} is missing from {texts:?}");
+    }
+}
+
+#[test]
+fn list_items_have_markers() {
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body><ul><li id=dot>a<ul><li>b</ul></ul>\
+         <ol start=3><li>c<li value=9>d<li></ol><ol reversed type=A><li>e<li>f</ol>\
+         <ul style='list-style:none'><li>g</ul>",
+        "",
+    );
+    let texts: Vec<&str> = tree
+        .boxes()
+        .iter()
+        .filter_map(|layout_box| layout_box.text.as_deref())
+        .filter(|text| !text.chars().all(|ch| ch.is_ascii_lowercase()))
+        .collect();
+    let mut sorted = texts.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted,
+        ["10.", "3.", "9.", "A.", "B.", "\u{2022}", "\u{25e6}"],
+        "in layout order: {texts:?}"
+    );
+    let item = tree
+        .box_for_node(by_id(&document, "dot"))
+        .expect("item has a box");
+    let marker = item
+        .children
+        .iter()
+        .filter_map(|&id| tree.get(id))
+        .find(|child| child.text.is_some())
+        .expect("marker");
+    assert!(marker.rect.right() < item.rect.x);
+}
+
+#[test]
+fn text_moves_with_its_box() {
+    let (_document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'><p style='margin:0'>a</p>\
+         <span style='display:inline-block'>b</span>",
+        "",
+    );
+    let [a, b] = ["a", "b"].map(|word| {
+        tree.boxes()
+            .iter()
+            .find(|layout_box| layout_box.text.as_deref() == Some(word))
+            .expect("text box")
+    });
+    assert_close(b.baseline - b.rect.y, a.baseline - a.rect.y);
 }

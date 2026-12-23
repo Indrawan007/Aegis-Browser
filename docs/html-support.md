@@ -165,8 +165,9 @@ Ini bukan implementasi WHATWG HTML5 penuh; belum diklaim lulus html5lib.
 - **Encoding**: hanya UTF-8. Tidak ada BOM stripping khusus, encoding
   sniffing, meta charset, atau override encoding; byte invalid menjadi
   U+FFFD.
-- **Fragment parsing**: tidak ada API `parse_fragment`/`innerHTML` dengan
-  context element; hanya parsing dokumen penuh.
+- **Fragment parsing**: crate ini hanya mem-parsing dokumen penuh. `aegis-webapi`
+  membungkus teks `innerHTML` dengan konteks tabel atau `select` bila perlu, lalu
+  menyalin hasilnya.
 - **Error reporting/lokasi**: tidak ada parse error list atau source span;
   malformed recovery senyap.
 - **Nama elemen/attribute aneh**: `aegis-dom` memvalidasi nama secara

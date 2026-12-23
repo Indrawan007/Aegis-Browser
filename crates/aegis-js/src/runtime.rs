@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use boa_engine::object::builtins::JsFunction;
+use boa_engine::object::builtins::{JsArray, JsFunction};
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{Context, JsObject, JsString, JsValue, NativeFunction, Source, js_string};
@@ -474,6 +474,13 @@ fn host_value_to_js(
                 .set(key, object.clone(), true, context)
                 .map_err(map_engine_error)?;
             Ok(JsValue::from(object))
+        }
+        HostValue::List(values) => {
+            let values = values
+                .iter()
+                .map(|value| host_value_to_js(value, runtime_id, context))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(JsValue::from(JsArray::from_iter(values, context)))
         }
     }
 }

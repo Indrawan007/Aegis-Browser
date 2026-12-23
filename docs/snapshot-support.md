@@ -40,10 +40,8 @@ ber-policy, JavaScript, dan renderer.
 - Aksara di luar Latin, Yunani, dan Sirilik, serta emoji (tampil sebagai kotak), dan
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
-- Tata letak tabel dan penanda daftar.
 - `@import`, `url()` di CSS, atribut `media` pada `<style>`, dan `<base href>`.
-- `window.addEventListener`, event `load`, ES modules, `fetch`, dan
-  `querySelector`. Skrip yang memakainya gagal dan dilaporkan sebagai peringatan.
+- `window.addEventListener`, event `load`, ES modules, dan `fetch`. Skrip yang memakainya gagal dan dilaporkan sebagai peringatan.
 - Encoding selain UTF-8.
 - `--full-page` menata ulang halaman dengan viewport setinggi dokumen, sehingga
   media query tinggi mengikuti ukuran baru.

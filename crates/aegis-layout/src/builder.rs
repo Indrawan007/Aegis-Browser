@@ -1,11 +1,15 @@
+mod lists;
+mod table;
+mod widths;
+
 use std::collections::HashMap;
 
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap,
-    GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow, PaddingValue, Position,
-    Size, TextAlign, TrackSize,
+    AlignItems, AlignSelf, BorderCollapse, ComputedStyle, Display, FlexBasis, FlexDirection,
+    FlexWrap, GridAutoFlow, GridTemplate, JustifyContent, MarginValue, Overflow, PaddingValue,
+    Position, Size, TextAlign, TrackSize,
 };
 
 use crate::ImageSizes;
@@ -14,6 +18,8 @@ use crate::geometry::{Edges, Viewport, sanitize_extent};
 use crate::limits::LayoutLimits;
 use crate::text::{TextMetrics, TextShaper};
 use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
+
+use widths::ContentWidths;
 
 const EPSILON: f32 = 0.01;
 
@@ -175,6 +181,11 @@ pub(crate) struct Builder<'a> {
     boxes: Vec<LayoutBox>,
     node_boxes: HashMap<NodeId, LayoutBoxId>,
     collapsed_margins: HashMap<NodeId, CollapsedMargins>,
+    content_widths: HashMap<NodeId, ContentWidths>,
+    /// Heights of tables, by the available width.
+    measured_heights: HashMap<(NodeId, u32), f32>,
+    /// Numbers of list items.
+    ordinals: HashMap<NodeId, i32>,
     pending_out_of_flow: Vec<NodeId>,
     relative_offsets: Vec<(LayoutBoxId, (f32, f32))>,
     relative_applied: usize,
@@ -201,6 +212,9 @@ impl<'a> Builder<'a> {
             boxes: Vec::new(),
             node_boxes: HashMap::new(),
             collapsed_margins: HashMap::new(),
+            content_widths: HashMap::new(),
+            measured_heights: HashMap::new(),
+            ordinals: HashMap::new(),
             pending_out_of_flow: Vec::new(),
             relative_offsets: Vec::new(),
             relative_applied: 0,
@@ -276,6 +290,7 @@ impl<'a> Builder<'a> {
             scroll_height: 0.0,
             scrollable_x: false,
             scrollable_y: false,
+            border_sources: None,
         });
         Ok(id)
     }
@@ -350,8 +365,16 @@ impl<'a> Builder<'a> {
                     .or_else(|| resolve_size_height(style.height, containing.definite_height)),
             )
         });
+        let table = if !replaced && matches!(style.display, Display::Table | Display::InlineTable) {
+            Some(self.build_table(element, &style)?)
+        } else {
+            None
+        };
         let unlimited_width = if let Some((width, _)) = replaced_size {
             finite_extent(width)
+        } else if table.is_some() {
+            // Whether the table is narrower than this decides on its alignment.
+            (containing.rect.width - edges.horizontal_outer()).max(0.0)
         } else if let Some(width) = forced_content_width {
             finite_extent(width)
         } else if let Some(width) = resolve_size_width(style.width, containing.rect.width) {
@@ -366,15 +389,27 @@ impl<'a> Builder<'a> {
             (containing.rect.width - edges.border.horizontal() - edges.padding.horizontal())
                 .max(0.0)
         };
-        let content_width = finite_extent(limit_width(
-            unlimited_width,
-            style.max_width,
-            containing.rect.width,
-        ));
+        let content_width = finite_extent(if let Some(table) = &table {
+            let width = match forced_content_width {
+                Some(width) => Some(width),
+                None => self.specified_width(element, &style, containing.rect.width)?,
+            };
+            self.table_width(
+                table,
+                &style,
+                width,
+                unlimited_width,
+                containing.rect.width,
+                depth + 1,
+            )?
+        } else {
+            limit_width(unlimited_width, &style, containing.rect.width)
+        });
 
         // A block narrower than its container is placed by `auto` margins.
         let fills_container =
             !replaced && style.width == Size::Auto && content_width >= unlimited_width;
+        let mut shift = 0.0;
         if forced_content_width.is_none()
             && !fills_container
             && is_block_level_display(style.display)
@@ -382,15 +417,21 @@ impl<'a> Builder<'a> {
             let auto_left = matches!(style.margin_left, MarginValue::Auto);
             let auto_right = matches!(style.margin_right, MarginValue::Auto);
             let auto_count = usize::from(auto_left) + usize::from(auto_right);
-            if auto_count > 0 {
-                let fixed = if auto_left { 0.0 } else { margin.left }
-                    + if auto_right { 0.0 } else { margin.right };
-                let available = (containing.rect.width
-                    - content_width
-                    - edges.border.horizontal()
-                    - edges.padding.horizontal()
-                    - fixed)
-                    .max(0.0);
+            let fixed = if auto_left { 0.0 } else { margin.left }
+                + if auto_right { 0.0 } else { margin.right };
+            let available = (containing.rect.width
+                - content_width
+                - edges.border.horizontal()
+                - edges.padding.horizontal()
+                - fixed)
+                .max(0.0);
+            if auto_count == 0 {
+                shift = match self.legacy_block_alignment(element, &style)? {
+                    Some(TextAlign::LegacyCenter) => available / 2.0,
+                    Some(TextAlign::LegacyRight) => available,
+                    _ => 0.0,
+                };
+            } else {
                 let share = available / auto_count as f32;
                 if auto_left {
                     margin.left = share;
@@ -401,39 +442,34 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let border_x = margin_origin.x + margin.left;
+        let border_x = margin_origin.x + margin.left + shift;
         let border_y = margin_origin.y + margin.top;
         let content_x = border_x + edges.border.left + edges.padding.left;
         let content_y = border_y + edges.border.top + edges.padding.top;
 
         let kind = if replaced {
             BoxKind::Replaced
+        } else if table.is_some() {
+            BoxKind::Table
         } else {
             match style.display {
                 Display::Flex | Display::InlineFlex => BoxKind::Flex,
                 Display::Grid | Display::InlineGrid => BoxKind::Grid,
-                Display::InlineBlock | Display::InlineTable => BoxKind::InlineBlock,
+                Display::InlineBlock => BoxKind::InlineBlock,
                 _ => BoxKind::Block,
             }
         };
         let id = self.alloc_box(kind, Some(element))?;
         self.node_boxes.entry(element).or_insert(id);
 
-        if matches!(style.position, Position::Relative | Position::Sticky) {
-            let (dx, dy) = self.relative_offset(&style, containing);
-            if dx != 0.0 || dy != 0.0 {
-                self.relative_offsets.push((id, (dx, dy)));
-            }
-        }
-
-        let specified_height = forced_content_height
+        let mut specified_height = forced_content_height
             .or_else(|| resolve_size_height(style.height, containing.definite_height));
         let child_content = ContainingBlock::new(
             Rect::new(content_x, content_y, content_width, 0.0),
             specified_height.map(finite_extent),
         );
 
-        let layout_height = match kind {
+        let mut layout_height = match kind {
             BoxKind::Replaced => replaced_size.map_or(0.0, |(_, height)| finite_extent(height)),
             BoxKind::Flex => {
                 self.layout_flex_children(id, element, &style, child_content, depth + 1)?
@@ -441,8 +477,21 @@ impl<'a> Builder<'a> {
             BoxKind::Grid => {
                 self.layout_grid_children(id, element, &style, child_content, depth + 1)?
             }
-            _ => self.layout_block_children(id, element, &style, child_content, depth + 1)?,
+            _ => match &table {
+                Some(table) => {
+                    // The specified height is a minimum.
+                    specified_height = None;
+                    self.layout_table(id, table, &style, child_content, depth + 1)?
+                }
+                None => {
+                    self.layout_block_children(id, element, &style, child_content, depth + 1)?
+                }
+            },
         };
+        if style.display == Display::ListItem && !replaced {
+            let content = child_content.rect;
+            layout_height = self.add_list_marker(id, element, &style, content, layout_height)?;
+        }
         let content_height = specified_height
             .map(finite_extent)
             .unwrap_or_else(|| finite_extent(layout_height));
@@ -462,7 +511,46 @@ impl<'a> Builder<'a> {
             layout_box.border = edges.border;
             layout_box.padding = edges.padding;
         }
+        let id = match &table {
+            Some(table) if !table.captions.is_empty() => {
+                self.add_captions(id, &table.captions, depth + 1)?
+            }
+            _ => id,
+        };
+        if matches!(style.position, Position::Relative | Position::Sticky) {
+            let (dx, dy) = self.relative_offset(&style, containing);
+            if dx != 0.0 || dy != 0.0 {
+                self.relative_offsets.push((id, (dx, dy)));
+            }
+        }
         Ok(id)
+    }
+
+    /// How a parent with an `align` attribute, or `<center>`, places a block
+    /// that is narrower than itself.
+    fn legacy_block_alignment(
+        &self,
+        element: NodeId,
+        style: &ComputedStyle,
+    ) -> Result<Option<TextAlign>, LayoutError> {
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            return Ok(None);
+        }
+        let parent = self.document.node(element)?.parent();
+        Ok(parent
+            .and_then(|parent| self.styles.get(parent))
+            .filter(|parent| {
+                matches!(
+                    parent.display,
+                    Display::Block
+                        | Display::FlowRoot
+                        | Display::ListItem
+                        | Display::InlineBlock
+                        | Display::TableCell
+                        | Display::TableCaption
+                )
+            })
+            .map(|parent| parent.text_align))
     }
 
     fn layout_block_children(
@@ -474,7 +562,21 @@ impl<'a> Builder<'a> {
         depth: usize,
     ) -> Result<f32, LayoutError> {
         let items = self.collect_flow_items(parent_element, depth)?;
-        let (top_open, bottom_open) = self.open_edges(parent_element, style, content.rect.width)?;
+        let open_edges = self.open_edges(parent_element, style, content.rect.width)?;
+        self.layout_flow(parent, items, open_edges, style, content, depth)
+    }
+
+    /// Lay out blocks and lines inside `parent`. `open_edges` tells whether the
+    /// top and bottom margins of the content belong to the parent.
+    fn layout_flow(
+        &mut self,
+        parent: LayoutBoxId,
+        items: Vec<FlowItem>,
+        (top_open, bottom_open): (bool, bool),
+        style: &ComputedStyle,
+        content: ContainingBlock,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
         let mut inline_run: Vec<FlowItem> = Vec::new();
         let mut cursor_y = content.rect.y;
         // Bottom margin of the content above `cursor_y`, not yet applied.
@@ -562,12 +664,21 @@ impl<'a> Builder<'a> {
         parent: NodeId,
         depth: usize,
     ) -> Result<Vec<FlowItem>, LayoutError> {
+        let children = self.document.node(parent)?.children();
+        self.collect_flow_items_of(parent, children, depth)
+    }
+
+    fn collect_flow_items_of(
+        &mut self,
+        parent: NodeId,
+        children: &[NodeId],
+        depth: usize,
+    ) -> Result<Vec<FlowItem>, LayoutError> {
         if depth > self.limits.max_depth {
             return Err(LayoutError::LimitExceeded("inline collection depth"));
         }
-        let children: Vec<NodeId> = self.document.node(parent)?.children().to_vec();
         let mut out = Vec::new();
-        for child in children {
+        for &child in children {
             let node = self.document.node(child)?;
             match node.kind() {
                 NodeKind::Text(text) => {
@@ -699,7 +810,7 @@ impl<'a> Builder<'a> {
                     let style = self.element_style(*owner)?;
                     let mut word = String::new();
                     for ch in text.chars() {
-                        if ch.is_whitespace() {
+                        if is_css_space(ch) {
                             if !word.is_empty() {
                                 self.push_inline_word(
                                     parent,
@@ -983,9 +1094,11 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         let offset = match parent_style.text_align {
-            TextAlign::Center => ((available - line.used) / 2.0).max(0.0),
-            TextAlign::Right | TextAlign::End => (available - line.used).max(0.0),
-            TextAlign::Left | TextAlign::Start | TextAlign::Justify => 0.0,
+            TextAlign::Center | TextAlign::LegacyCenter => ((available - line.used) / 2.0).max(0.0),
+            TextAlign::Right | TextAlign::End | TextAlign::LegacyRight => {
+                (available - line.used).max(0.0)
+            }
+            TextAlign::Left | TextAlign::LegacyLeft | TextAlign::Start | TextAlign::Justify => 0.0,
         };
         let line_id = self.alloc_box(BoxKind::Line, None)?;
         let line_height = line.height.max(base_height).max(0.0);
@@ -1164,7 +1277,7 @@ impl<'a> Builder<'a> {
                     main += free * item.shrink * item.base_main / shrink_sum;
                 }
                 if row {
-                    main = limit_width(main, item.style.max_width, content.rect.width);
+                    main = limit_width(main, &item.style, content.rect.width);
                 }
                 item.final_main = finite_extent(main.max(0.0));
             }
@@ -1380,7 +1493,7 @@ impl<'a> Builder<'a> {
         for child in children {
             let node = self.document.node(child)?;
             if let NodeKind::Text(text) = node.kind() {
-                if text.chars().all(char::is_whitespace) {
+                if text.chars().all(is_css_space) {
                     continue;
                 }
                 let text_metrics = self.measure(text, container_style);
@@ -1542,7 +1655,7 @@ impl<'a> Builder<'a> {
         for child in children {
             let node = self.document.node(child)?;
             if let NodeKind::Text(text) = node.kind() {
-                if text.chars().all(char::is_whitespace) {
+                if text.chars().all(is_css_space) {
                     continue;
                 }
                 elements.push((
@@ -1973,6 +2086,9 @@ impl<'a> Builder<'a> {
             box_.rect.y += dy;
             box_.content_rect.x += dx;
             box_.content_rect.y += dy;
+            if box_.kind == BoxKind::Text {
+                box_.baseline += dy;
+            }
             stack.extend(box_.children.iter().copied());
         }
         Ok(())
@@ -2072,7 +2188,7 @@ impl<'a> Builder<'a> {
         let mut pending_space = false;
         let mut started = false;
         for ch in text.chars() {
-            if ch.is_whitespace() {
+            if is_css_space(ch) {
                 if started {
                     pending_space = true;
                 }
@@ -2392,61 +2508,82 @@ impl<'a> Builder<'a> {
         if style.display == Display::None {
             return Ok(0.0);
         }
-        if let Some(width) = resolve_size_width(style.width, available) {
-            return Ok(limit_width(width, style.max_width, available));
+        let is_table = matches!(style.display, Display::Table | Display::InlineTable);
+        if let Some(width) = self
+            .specified_width(element, &style, available)?
+            .filter(|_| !is_table)
+        {
+            return Ok(limit_width(width, &style, available));
         }
         if self.is_replaced(&style, element)? {
             return Ok(self.replaced_size(element, &style, available, None, None).0);
         }
-        let children: Vec<NodeId> = self.document.node(element)?.children().to_vec();
-        let mut max_width = 0.0_f32;
-        let mut inline_width = 0.0_f32;
-        for child in children {
-            let node = self.document.node(child)?;
-            match node.kind() {
-                NodeKind::Text(text) => {
-                    inline_width += self.intrinsic_text_width(text, &style);
-                }
-                NodeKind::Element(_) => {
-                    let child_style = self.element_style(child)?;
-                    if child_style.display == Display::None {
-                        continue;
-                    }
-                    let edges = self.resolve_edges(&child_style, available);
-                    let extra = edges.margin.horizontal()
-                        + edges.border.horizontal()
-                        + edges.padding.horizontal();
-                    let child_width = self.intrinsic_width(child, available, depth + 1)?;
-                    if is_inline_display(child_style.display)
-                        || self.is_replaced(&child_style, child)?
-                    {
-                        inline_width += child_width + extra;
-                    } else {
-                        max_width = max_width.max(child_width + extra);
-                    }
-                }
-                _ => {}
+        let widths = self.content_widths(element, depth)?;
+        Ok(limit_width(widths.max, &style, available))
+    }
+
+    /// The `width` property as a content width. Like in other browsers, it
+    /// includes padding and border for `<table>`.
+    fn specified_width(
+        &self,
+        element: NodeId,
+        style: &ComputedStyle,
+        basis: f32,
+    ) -> Result<Option<f32>, LayoutError> {
+        let Some(width) = resolve_size_width(style.width, basis) else {
+            return Ok(None);
+        };
+        let border_box = matches!(style.display, Display::Table | Display::InlineTable)
+            && self.tag_name(element)? == "table";
+        Ok(Some(if border_box {
+            let edges = self.resolve_edges(style, basis);
+            finite_nonneg(width - edges.border.horizontal() - edges.padding.horizontal())
+        } else {
+            width
+        }))
+    }
+
+    /// The height of a table, found by laying it out and discarding the result.
+    fn measured_height(
+        &mut self,
+        element: NodeId,
+        style: &ComputedStyle,
+        available_width: f32,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
+        let key = (element, available_width.to_bits());
+        if let Some(height) = self.measured_heights.get(&key) {
+            return Ok(*height);
+        }
+        let box_count = self.boxes.len();
+        let out_of_flow_count = self.pending_out_of_flow.len();
+        let relative_count = self.relative_offsets.len();
+        let id = self.layout_element(
+            element,
+            ContainingBlock::new(Rect::new(0.0, 0.0, available_width, 0.0), None),
+            Point::default(),
+            None,
+            None,
+            depth + 1,
+        )?;
+        let edges = self.resolve_edges(style, available_width);
+        let height = finite_nonneg(
+            self.box_ref(id)?.rect.height - edges.border.vertical() - edges.padding.vertical(),
+        );
+        for discarded in self.boxes.drain(box_count..) {
+            if let Some(node) = discarded.node
+                && self
+                    .node_boxes
+                    .get(&node)
+                    .is_some_and(|id| id.0 as usize >= box_count)
+            {
+                self.node_boxes.remove(&node);
             }
         }
-        let width = match style.display {
-            Display::Flex | Display::InlineFlex => {
-                if matches!(
-                    style.flex_direction,
-                    FlexDirection::Row | FlexDirection::RowReverse
-                ) {
-                    inline_width
-                } else {
-                    max_width
-                }
-            }
-            Display::Grid | Display::InlineGrid => inline_width.max(max_width),
-            _ => max_width.max(inline_width),
-        };
-        Ok(limit_width(
-            finite_nonneg(width),
-            style.max_width,
-            available,
-        ))
+        self.pending_out_of_flow.truncate(out_of_flow_count);
+        self.relative_offsets.truncate(relative_count);
+        self.measured_heights.insert(key, height);
+        Ok(height)
     }
 
     fn intrinsic_height(
@@ -2476,6 +2613,9 @@ impl<'a> Builder<'a> {
             }
             Display::Grid | Display::InlineGrid => {
                 return self.intrinsic_grid_height(element, &style, available_width, depth + 1);
+            }
+            Display::Table | Display::InlineTable => {
+                return self.measured_height(element, &style, available_width, depth + 1);
             }
             _ => {}
         }
@@ -2560,7 +2700,7 @@ impl<'a> Builder<'a> {
         {
             return Ok(false);
         }
-        Ok(self.tag_name(element)? == "img")
+        Ok(matches!(self.tag_name(element)?, "img" | "svg"))
     }
 
     /// Content size of an image. A side that is not given follows from the other
@@ -2598,7 +2738,7 @@ impl<'a> Builder<'a> {
             (Some(height), Some(ratio)) => height * ratio,
             _ => natural_width,
         });
-        let used_width = limit_width(used_width, style.max_width, container_width);
+        let used_width = limit_width(used_width, style, container_width);
         let used_height = height.unwrap_or_else(|| match ratio {
             Some(ratio) if natural.is_some() || width.is_some() => used_width / ratio,
             _ => natural_height,
@@ -2757,7 +2897,10 @@ impl<'a> Builder<'a> {
     }
 
     fn resolve_edges(&self, style: &ComputedStyle, width_basis: f32) -> ResolvedEdges {
-        ResolvedEdges {
+        // Cells draw the collapsed borders of their table.
+        let collapsed = style.border_collapse == BorderCollapse::Collapse
+            && matches!(style.display, Display::Table | Display::InlineTable);
+        let mut edges = ResolvedEdges {
             margin: Edges::new(
                 resolve_margin_value(style.margin_top, width_basis),
                 resolve_margin_value(style.margin_right, width_basis),
@@ -2776,7 +2919,12 @@ impl<'a> Builder<'a> {
                 resolve_padding_value(style.padding_bottom, width_basis),
                 resolve_padding_value(style.padding_left, width_basis),
             ),
+        };
+        if collapsed {
+            edges.border = Edges::default();
+            edges.padding = Edges::default();
         }
+        edges
     }
 }
 
@@ -2820,9 +2968,15 @@ fn resolve_size_width(size: Size, basis: f32) -> Option<f32> {
     }
 }
 
-/// Apply `max-width`, where `Size::Auto` means no limit.
-fn limit_width(width: f32, max_width: Size, basis: f32) -> f32 {
-    resolve_size_width(max_width, basis).map_or(width, |limit| width.min(limit))
+/// Apply `max-width` and `min-width`; the latter wins.
+fn limit_width(width: f32, style: &ComputedStyle, basis: f32) -> f32 {
+    let width = resolve_size_width(style.max_width, basis).map_or(width, |limit| width.min(limit));
+    resolve_size_width(style.min_width, basis).map_or(width, |limit| width.max(limit))
+}
+
+/// White space that collapses and allows a line break, unlike `&nbsp;`.
+const fn is_css_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
 /// Whether an inline run is only the whitespace between two blocks.
@@ -2833,7 +2987,7 @@ fn is_blank_run(items: &[FlowItem]) -> bool {
 }
 
 fn is_blank(text: &str) -> bool {
-    text.chars().all(char::is_whitespace)
+    text.chars().all(is_css_space)
 }
 
 fn resolve_size_height(size: Size, basis: Option<f32>) -> Option<f32> {

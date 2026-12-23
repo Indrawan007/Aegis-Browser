@@ -16,7 +16,7 @@ This document records the JavaScript runtime and Web API subset implemented by
   does not register `require`, `process`, `fs`, `fetch`, sockets, or dynamic
   module loading.
 - `aegis-webapi` registers a minimal global surface (`document`, `window`,
-  `self`, `globalThis`, `console`, `setTimeout/clearTimeout`,
+  `self`, `globalThis`, `navigator`, `console`, `setTimeout/clearTimeout`,
   `setInterval/clearInterval`). No other host capability is exposed.
 - External script bodies are fetched only through the host-provided
   `ScriptLoader` trait. The web API layer never opens files or network sockets.
@@ -32,7 +32,7 @@ This document records the JavaScript runtime and Web API subset implemented by
   `RuntimeLimits.resursion_limit` (Boa API name), and stack size.
 - Host functions: `register_function` and `register_global_object` with
   `HostValue` conversion (`undefined`, `null`, bool, number, string, function,
-  host object).
+  host object, and lists that become JavaScript arrays).
 - Host objects: named property getters/setters and methods, invoked through a
   safe handle (`HostObjectRef { type_name, key }`).
 - JS-to-host callbacks: `call_function` / `call_function_with_this`; callbacks
@@ -48,6 +48,8 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `document`
 - `console.log/info/warn/error/debug` (captured as `aegis_ipc::ConsoleMessage`)
 - `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`
+- `navigator.language` and `navigator.languages`, which are `en-US` and
+  `en-US, en` for every user so that they cannot tell users apart
 
 Timers use a virtual monotonic clock (`now_ms`, `advance_time`,
 `run_due_timers`) so tests and host schedulers can drive them deterministically.
@@ -65,6 +67,18 @@ Timer callback exceptions are recorded and do not abort the loop.
   `lastChild`, `nextSibling`, `previousSibling`
 - Node methods: `getAttribute`, `setAttribute`, `removeAttribute`,
   `hasAttribute`, `appendChild`, `insertBefore`, `removeChild`, `contains`
+- Elements: `children`, `childNodes`, `childElementCount`, `firstElementChild`,
+  `lastElementChild`, `nextElementSibling`, `previousElementSibling`, `lang`,
+  `title`, `dir`, `prepend`, `append`, `before`, `after`, `remove`, `matches`,
+  `closest`
+- HTML text: `innerHTML`, `outerHTML` (read-only), `insertAdjacentHTML`. Scripts
+  inserted this way never run.
+- Lookups on the document and on nodes: `querySelector`, `querySelectorAll`,
+  `getElementsByTagName`, `getElementsByClassName`, with the selectors listed in
+  `docs/css-support.md`
+
+Collections are plain arrays with the state at the time of the call. They do not
+follow later changes, and there is no `item()` method.
 
 DOM mutations mark `aegis_dom::Document` dirty flags; renderer/layout/style can
 consume them through the existing document API.
@@ -96,7 +110,6 @@ Limitations:
 - Only a minimal Event object is provided (`document.createEvent` /
   `createEvent` global helper). There is no full DOM `Event` constructor,
   `CustomEvent.detail`, keyboard/mouse fields, or trusted-event semantics.
-- No event delegation helpers (`querySelector`, `matches`, `closest`).
 
 ### Script loading
 
