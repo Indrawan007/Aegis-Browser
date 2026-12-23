@@ -465,7 +465,3 @@ fn intersect(a: Rect, b: Rect) -> Rect {
     let bottom = a.bottom().min(b.bottom());
     Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
 }
-
-/// A compact, deterministic 5x7 bitmap font for printable ASCII. Lowercase
-/// letters share uppercase shapes; non-ASCII characters use a hollow box.
-/// This keeps M3 self-contained and avoids system font discovery.

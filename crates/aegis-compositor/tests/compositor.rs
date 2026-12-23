@@ -1,6 +1,7 @@
 use aegis_compositor::{
     BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, Layer, LayerId,
-    PaintBorder, RasterImage, Rgba, SoftwareRasterizer, TextPaint, Transform, decode_frame, encode_frame,
+    PaintBorder, RasterImage, Rgba, SoftwareRasterizer, TextPaint, Transform, decode_frame,
+    encode_frame,
 };
 use aegis_core::{Point, Rect, Size};
 

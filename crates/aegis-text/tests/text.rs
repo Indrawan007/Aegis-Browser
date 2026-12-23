@@ -74,7 +74,10 @@ fn letters_have_their_own_shapes_weights_and_slants() {
     assert!(ink(&mask(bold, 'l', 32.0)) > 1.2 * ink(&mask(sans(), 'l', 32.0)));
     let italic = Typeface::new(FontFamily::SansSerif, 400, true);
     assert!(mask(italic, 'l', 32.0).width > mask(sans(), 'l', 32.0).width);
-    assert_eq!(Typeface::new(FontFamily::Serif, 500, false).family(), FontFamily::Serif);
+    assert_eq!(
+        Typeface::new(FontFamily::Serif, 500, false).family(),
+        FontFamily::Serif
+    );
     assert_eq!(
         Typeface::new(FontFamily::Serif, 500, false),
         Typeface::new(FontFamily::Serif, 400, false)
@@ -87,7 +90,10 @@ fn glyphs_sit_on_the_baseline_and_are_filled() {
     let dot = mask(sans(), '.', 100.0);
     assert!(dot.top < 0);
     assert_eq!(dot.top + dot.height as i32, 1);
-    assert_eq!(dot.coverage[dot.width * (dot.height / 2) + dot.width / 2], 255);
+    assert_eq!(
+        dot.coverage[dot.width * (dot.height / 2) + dot.width / 2],
+        255
+    );
     // The counter of an "o" stays empty.
     let ring = mask(sans(), 'o', 100.0);
     let center = ring.width * (ring.height / 2) + ring.width / 2;
@@ -110,7 +116,9 @@ fn ink_scales_with_size_and_survives_subpixel_offsets() {
 
 #[test]
 fn invisible_and_missing_characters() {
-    for ch in ['\n', '\r', '\u{ad}', '\u{200b}', '\u{202e}', '\u{fe0f}', '\u{feff}'] {
+    for ch in [
+        '\n', '\r', '\u{ad}', '\u{200b}', '\u{202e}', '\u{fe0f}', '\u{feff}',
+    ] {
         assert_eq!(sans().advance(ch, 16.0), 0.0, "{ch:?}");
         assert!(sans().rasterize(ch, 16.0, 16.0, 0.0).is_none(), "{ch:?}");
     }
@@ -138,5 +146,9 @@ fn rejects_sizes_that_cannot_be_drawn() {
         assert!(sans().rasterize('a', 16.0, size, 0.0).is_none(), "{size}");
     }
     assert!(sans().rasterize('a', 16.0, 16.0, f32::NAN).is_none());
-    assert!(sans().rasterize('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0).is_some());
+    assert!(
+        sans()
+            .rasterize('.', MAX_GLYPH_SIZE, MAX_GLYPH_SIZE, 1.0)
+            .is_some()
+    );
 }

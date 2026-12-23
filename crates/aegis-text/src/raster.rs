@@ -25,13 +25,7 @@ impl Typeface {
     /// `offset_x` pixels. Returns `None` when there is nothing to draw, which
     /// includes sizes that are not positive or exceed [`MAX_GLYPH_SIZE`].
     #[must_use]
-    pub fn rasterize(
-        self,
-        ch: char,
-        size_x: f32,
-        size_y: f32,
-        offset_x: f32,
-    ) -> Option<GlyphMask> {
+    pub fn rasterize(self, ch: char, size_x: f32, size_y: f32, offset_x: f32) -> Option<GlyphMask> {
         let drawable = |size: f32| size > 0.0 && size <= MAX_GLYPH_SIZE;
         if !drawable(size_x) || !drawable(size_y) || !(0.0..=1.0).contains(&offset_x) {
             return None;
