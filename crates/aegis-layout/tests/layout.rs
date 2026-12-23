@@ -1339,3 +1339,199 @@ fn grid_columns_adapt_to_their_content() {
     assert_eq!(widths("min-content 1fr", long, "bb"), [30.0, 90.0]);
     assert_eq!(widths("1fr 3fr", "", ""), [30.0, 90.0]);
 }
+
+/// Each character is 6px wide, and each line 12px high.
+const FLOAT_CSS: &str = "body, p { margin: 0 } body { font-size: 10px; line-height: 12px }
+    #x { width: 120px } .l { float: left } .r { float: right }
+    .s { width: 40px; height: 20px }";
+
+fn lines_with_x(tree: &LayoutTree) -> Vec<(f32, f32)> {
+    let boxes = tree.boxes().iter();
+    boxes
+        .filter(|layout_box| layout_box.kind == BoxKind::Line)
+        .map(|line| (line.rect.x, line.rect.width))
+        .collect()
+}
+
+#[test]
+fn text_flows_around_floating_boxes() {
+    let text = "aaaa bbbb cccc dddd eeee ffff gggg";
+    let html = format!("<div id=x><div class='l s' id=a></div>{text}</div>");
+    let (document, _, tree) = layout(&html, FLOAT_CSS);
+    assert_rect(
+        rect_for(&document, &tree, "a"),
+        Rect::new(0.0, 0.0, 40.0, 20.0),
+    );
+    assert_eq!(lines(&tree), ["aaaa|bbbb", "cccc|dddd", "eeee|ffff|gggg"]);
+    assert_eq!(
+        lines_with_x(&tree),
+        [(40.0, 80.0), (40.0, 80.0), (0.0, 120.0)]
+    );
+
+    // Blocks keep their width, only their lines get shorter.
+    let html = format!("<div id=x><div class='r s' id=a></div><p id=p>{text}</p></div>");
+    let (document, _, tree) = layout(&html, FLOAT_CSS);
+    assert_close(rect_for(&document, &tree, "a").x, 80.0);
+    assert_rect(
+        rect_for(&document, &tree, "p"),
+        Rect::new(0.0, 0.0, 120.0, 36.0),
+    );
+    assert_eq!(
+        lines_with_x(&tree),
+        [(0.0, 80.0), (0.0, 80.0), (0.0, 120.0)]
+    );
+
+    // A box in the middle of a line fits next to the text or goes below it.
+    let html = "<div id=x>aaaa <span class='l s' id=a></span>bbbb cccccccccccc</div>";
+    let (document, _, tree) = layout(html, FLOAT_CSS);
+    assert_close(rect_for(&document, &tree, "a").y, 0.0);
+    assert_eq!(lines(&tree), ["aaaa|bbbb", "cccccccccccc"]);
+    let html = "<div id=x>aaaa bbbb cccc <span class='l s' id=a></span>dddd</div>";
+    let (document, _, tree) = layout(html, FLOAT_CSS);
+    assert_close(rect_for(&document, &tree, "a").y, 12.0);
+    assert_eq!(lines_with_x(&tree), [(0.0, 120.0), (40.0, 80.0)]);
+
+    // A word that is too long for the space goes below the box.
+    let html = "<div id=x><div class='l s'></div>aaaaaaaaaaaaaaaaaa</div>";
+    let (_, _, tree) = layout(html, FLOAT_CSS);
+    assert_eq!(lines_with_x(&tree), [(0.0, 120.0)]);
+    assert_close(text_rect(&tree, "aaaaaaaaaaaaaaaaaa").y, 20.0);
+}
+
+#[test]
+fn floating_boxes_stand_next_to_each_other() {
+    let css = format!("{FLOAT_CSS} #c {{ height: 30px }} #e {{ clear: left }}");
+    let html = "<div id=x><div class='l s' id=a></div><div class='r s' id=b></div>
+        <div class='l s' id=c></div><div class='l s' id=d></div><div class='l s' id=e></div>
+        <div class='l' id=f>ab cd</div></div>";
+    let (document, _, tree) = layout(html, &css);
+    let place = |id| {
+        let rect = rect_for(&document, &tree, id);
+        (rect.x, rect.y)
+    };
+    assert_eq!(place("a"), (0.0, 0.0));
+    assert_eq!(place("b"), (80.0, 0.0));
+    assert_eq!(place("c"), (40.0, 0.0));
+    // The next one fits where the first ones end.
+    assert_eq!(place("d"), (0.0, 20.0));
+    assert_eq!(place("e"), (0.0, 40.0));
+    // Without a width, a box is as wide as its content.
+    assert_rect(
+        rect_for(&document, &tree, "f"),
+        Rect::new(40.0, 40.0, 30.0, 12.0),
+    );
+}
+
+#[test]
+fn elements_can_enclose_or_clear_floating_boxes() {
+    let float = "<div class='l s'></div>";
+    let css = format!(
+        "{FLOAT_CSS} .fix:after {{ content: ''; display: table; clear: both }}
+         .margin {{ margin-bottom: 7px }}"
+    );
+    for (html, height, next) in [
+        // Floating boxes do not add to the height of a block.
+        (format!("<div id=a>{float}</div>"), 0.0, 0.0),
+        (
+            format!("<div id=a style='overflow: hidden'>{float}</div>"),
+            20.0,
+            20.0,
+        ),
+        (
+            format!("<div id=a style='display: flow-root'>{float}</div>"),
+            20.0,
+            20.0,
+        ),
+        (
+            format!("<div id=a class='fix margin'>{float}</div>"),
+            20.0,
+            27.0,
+        ),
+        (
+            format!("<div id=a class=margin>{float}<div style='clear: both'></div></div>"),
+            20.0,
+            27.0,
+        ),
+        (format!("<table id=a><tr><td>{float}</table>"), 24.0, 24.0),
+    ] {
+        let html = format!("{html}<p id=b>x</p>");
+        let (document, _, tree) = layout(&html, &css);
+        assert_close(rect_for(&document, &tree, "a").height, height);
+        assert_close(rect_for(&document, &tree, "b").y, next);
+    }
+
+    let html = format!(
+        "{float}<p id=a style='clear: right'>x</p><p id=b style='clear: left; margin-top: 9px'>x</p>
+         {float}y<br clear=all><b id=c style='padding: 1px'>z</b>"
+    );
+    let (document, _, tree) = layout(&html, &css);
+    assert_close(rect_for(&document, &tree, "a").y, 0.0);
+    assert_close(rect_for(&document, &tree, "b").y, 21.0);
+    assert_close(text_rect(&tree, "y").x, 40.0);
+    assert_close(text_rect(&tree, "z").y, 53.0);
+}
+
+#[test]
+fn enclosing_blocks_stand_beside_floating_boxes() {
+    let css = format!(
+        "{FLOAT_CSS} #a {{ overflow: hidden; margin-left: 10px }} #b {{ width: 100px; height: 5px;
+         overflow: hidden }} table {{ border-spacing: 0 }} td {{ padding: 0 }}"
+    );
+    let html = "<div id=x><div class='l s'></div><div id=a>aaaa bbbb cccc</div><div id=b></div>
+        </div>";
+    let (document, _, tree) = layout(html, &css);
+    // The margin lies below the floating box.
+    assert_rect(
+        rect_for(&document, &tree, "a"),
+        Rect::new(40.0, 0.0, 80.0, 24.0),
+    );
+    assert_close(rect_for(&document, &tree, "b").y, 24.0);
+
+    let html = "<div id=x><div class='l s'></div><div id=b></div></div>";
+    let (document, _, tree) = layout(html, &css);
+    // It does not fit, and so it goes below.
+    assert_rect(
+        rect_for(&document, &tree, "b"),
+        Rect::new(0.0, 20.0, 100.0, 5.0),
+    );
+
+    // The second box starts lower, but still beside the table.
+    let html = "<div id=x><div class='r s'></div>
+        <div class='r s' style='clear: right; width: 60px'></div>
+        <table id=t><tr><td>aa bb cc dd ee ff gg hh ii jj kk</table></div>";
+    let (document, _, tree) = layout(html, &css);
+    let table = rect_for(&document, &tree, "t");
+    assert_close(table.y, 0.0);
+    assert!(table.right() <= 60.0, "{table:?}");
+}
+
+#[test]
+fn floating_boxes_affect_the_width_of_their_container() {
+    let css = format!("{FLOAT_CSS} .i {{ display: inline-block }}");
+    let html = "<div class=i id=a><div class='l s'></div><div class='l s'></div></div><br>
+        <div class=i id=b><div class='l s'></div><p>aaaaa</p></div><br>
+        <div class=i id=c><div class='l s'></div><p style='clear: both'>aaaaa</p></div>";
+    let (document, _, tree) = layout(html, &css);
+    assert_close(rect_for(&document, &tree, "a").width, 80.0);
+    assert_close(rect_for(&document, &tree, "a").height, 20.0);
+    assert_close(rect_for(&document, &tree, "b").width, 70.0);
+    assert_close(rect_for(&document, &tree, "c").width, 40.0);
+
+    // In right-to-left text, lines start at the right of the space that is left.
+    let html = "<div id=x dir=rtl><div class='r s'></div>ab</div>";
+    let (_, _, tree) = layout(html, &css);
+    assert_close(text_rect(&tree, "ab").right(), 80.0);
+}
+
+#[test]
+fn many_floating_boxes_are_fast() {
+    let html = format!(
+        "<div style='float: left; width: 1px; height: 1000000px'></div>{}<p id=x>end</p>",
+        "<div class='l s'>a b</div>".repeat(20_000)
+    );
+    let (document, _, tree) = layout(&html, FLOAT_CSS);
+    // 19 boxes fit into each row.
+    assert_close(rect_for(&document, &tree, "x").y, 0.0);
+    let last = tree.boxes().iter().filter(|it| it.floating).last();
+    assert_close(last.expect("floating box").rect.y, 20.0 * 1052.0);
+}

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aegis_compositor::{
     BorderStyle as PaintBorderStyle, CompositorError, CompositorFrame, DisplayList, Layer, LayerId,
@@ -38,7 +38,9 @@ pub fn build_display_list(
         styles,
         layout,
         canvas_source: canvas.map(|(node, _)| node),
-    };
+        around_floats: HashSet::new(),
+    }
+    .find_floats();
     for &root_id in layout.roots() {
         let fixed = layout
             .get(root_id)
@@ -132,9 +134,100 @@ struct Painter<'a> {
     layout: &'a LayoutTree,
     /// Its background was painted on the canvas already.
     canvas_source: Option<NodeId>,
+    /// Boxes whose content is painted in several [phases](Phase).
+    around_floats: HashSet<LayoutBoxId>,
+}
+
+/// Floating boxes appear above the backgrounds of the blocks that they overlap,
+/// but below the text there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Blocks,
+    Floats,
+    Content,
 }
 
 impl Painter<'_> {
+    /// Find the boxes that contain floating boxes and are painted as a unit.
+    fn find_floats(mut self) -> Self {
+        let boxes = self.layout.boxes();
+        if !boxes.iter().any(|layout_box| layout_box.floating) {
+            return self;
+        }
+        let parents: HashMap<LayoutBoxId, LayoutBoxId> = boxes
+            .iter()
+            .flat_map(|parent| parent.children.iter().map(|&child| (child, parent.id)))
+            .collect();
+        for floating in boxes.iter().filter(|layout_box| layout_box.floating) {
+            let mut parent = parents.get(&floating.id);
+            while let Some(id) = parent {
+                if !self.around_floats.insert(*id) {
+                    break;
+                }
+                parent = parents
+                    .get(id)
+                    .filter(|_| self.layout.get(*id).is_some_and(|it| self.phase(it).is_none()));
+            }
+        }
+        self
+    }
+
+    /// When a box is painted as a unit, or `None` if the phases of the box around
+    /// it apply to its content as well.
+    fn phase(&self, layout_box: &LayoutBox) -> Option<Phase> {
+        let style = layout_box.node.and_then(|node| self.styles.get(node));
+        if style.is_some_and(|style| style.position != Position::Static || style.opacity < 1.0) {
+            return Some(Phase::Content);
+        }
+        if layout_box.floating {
+            return Some(Phase::Floats);
+        }
+        match layout_box.kind {
+            BoxKind::Block | BoxKind::AnonymousBlock if !style.is_some_and(clips_overflow) => None,
+            BoxKind::Line | BoxKind::Inline | BoxKind::InlineBlock | BoxKind::Text => {
+                Some(Phase::Content)
+            }
+            _ => Some(Phase::Blocks),
+        }
+    }
+
+    /// Paint the part of a box that belongs to `phase`.
+    fn paint_phase(
+        &self,
+        list: &mut DisplayList,
+        id: LayoutBoxId,
+        context: Context<'_>,
+        phase: Phase,
+    ) {
+        if context.depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        let Some(layout_box) = self.layout.get(id) else {
+            return;
+        };
+        if let Some(own_phase) = self.phase(layout_box) {
+            if own_phase == phase {
+                self.paint_box(list, id, context);
+            }
+            return;
+        }
+        let node = layout_box.node;
+        if phase == Phase::Blocks
+            && let Some(node) = node
+            && let Some(style) = self.styles.get(node)
+        {
+            self.paint_element_decorations(list, layout_box, node, style);
+        }
+        let context = Context {
+            parent: node.or(context.parent),
+            depth: context.depth + 1,
+            ..context
+        };
+        for &child in &layout_box.children {
+            self.paint_phase(list, child, context, phase);
+        }
+    }
+
     fn paint_box(&self, list: &mut DisplayList, id: LayoutBoxId, context: Context<'_>) {
         if context.depth > MAX_PAINT_DEPTH {
             return;
@@ -194,8 +287,16 @@ impl Painter<'_> {
             strokes,
         };
         self.paint_strokes(list, id, strokes, TextDecoration::Underline);
-        for &child in &layout_box.children {
-            self.paint_box(list, child, context);
+        if self.around_floats.contains(&id) {
+            for phase in [Phase::Blocks, Phase::Floats, Phase::Content] {
+                for &child in &layout_box.children {
+                    self.paint_phase(list, child, context, phase);
+                }
+            }
+        } else {
+            for &child in &layout_box.children {
+                self.paint_box(list, child, context);
+            }
         }
         self.paint_strokes(list, id, strokes, TextDecoration::LineThrough);
         if scrolling {

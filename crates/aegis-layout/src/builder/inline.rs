@@ -7,6 +7,7 @@ use unicode_bidi::{BidiInfo, Level};
 
 use super::bidi::BidiText;
 use super::breaks::{BreakState, OBJECT};
+use super::floats::FloatingBox;
 use super::white_space::{Piece, expand_item_tabs, pieces};
 use super::{
     Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, resolve_edges,
@@ -103,7 +104,11 @@ struct InlineRun<'a> {
     parent: LayoutBoxId,
     content: ContainingBlock,
     parent_style: &'a ComputedStyle,
+    /// Left edge of the current line, and the width it has beside floating boxes.
+    left: f32,
     available: f32,
+    /// Floating boxes that wait for the end of the line.
+    floats: Vec<FloatingBox>,
     base_height: f32,
     base_ascent: f32,
     line: InlineLine,
@@ -126,6 +131,23 @@ impl InlineRun<'_> {
             ascent: self.base_ascent,
             ..InlineLine::default()
         }
+    }
+
+    /// Width of a line without floating boxes.
+    fn full_width(&self) -> f32 {
+        self.content.rect.width.max(0.0)
+    }
+
+    /// Width of the starts of elements and the white space before the next item.
+    fn width_before(&self) -> f32 {
+        let opening: f32 = self
+            .opening
+            .iter()
+            .map(|opening| {
+                opening.space.map_or(0.0, |space| space.width) + opening.inline.start_width()
+            })
+            .sum();
+        opening + self.space.map_or(0.0, |space| space.width)
     }
 
     fn add_space(&mut self, space: Space, wraps: bool) {
@@ -405,7 +427,9 @@ impl Builder<'_> {
             parent,
             content,
             parent_style,
+            left: content.rect.x,
             available: content.rect.width.max(0.0),
+            floats: Vec::new(),
             base_height: base_metrics
                 .line_height
                 .max(parent_style.font_size.max(0.0)),
@@ -420,6 +444,7 @@ impl Builder<'_> {
             open: Vec::new(),
         };
         run.line = run.new_line(start_y);
+        self.fit_line(&mut run);
 
         for (index, item) in items.iter().enumerate() {
             let next = &items[index + 1..];
@@ -481,9 +506,26 @@ impl Builder<'_> {
                     run.line.force = true;
                     self.finish_inline_line(&mut run)?;
                 }
+                FlowItem::Clear(clear) => {
+                    if let Some(bottom) = self.floats.bottom(*clear, parent_style) {
+                        run.line.y = run.line.y.max(bottom);
+                        self.fit_line(&mut run);
+                    }
+                }
+                FlowItem::Float { element } => {
+                    let float = self.layout_float(*element, content, parent_style, depth + 1)?;
+                    let used = run.line.used + run.width_before() + float.width;
+                    let fits = !run.line.has_items || used <= run.available + EPSILON;
+                    if run.floats.is_empty() && fits {
+                        self.place_float(parent, content, parent_style, run.line.y, float)?;
+                        self.fit_line(&mut run);
+                    } else {
+                        run.floats.push(float);
+                    }
+                }
                 FlowItem::InlineStart { element, .. } => {
                     let style = self.element_style(*element)?;
-                    let edges = resolve_edges(&style, run.available);
+                    let edges = resolve_edges(&style, run.full_width());
                     run.start_element(InlineElement {
                         element: *element,
                         edges,
@@ -518,8 +560,9 @@ impl Builder<'_> {
     ) -> Result<(), LayoutError> {
         let style = self.element_style(element)?;
         let forced_width = if style.width == Size::Auto && !self.is_replaced(&style, element)? {
-            let width = self.intrinsic_width(element, run.available, depth + 1)?;
-            Some(width.min(run.available))
+            let available = run.full_width();
+            let width = self.intrinsic_width(element, available, depth + 1)?;
+            Some(width.min(available))
         } else {
             None
         };
@@ -603,7 +646,7 @@ impl Builder<'_> {
                     let style = self.element_style(*element)?;
                     let inline = InlineElement {
                         element: *element,
-                        edges: resolve_edges(&style, run.available),
+                        edges: resolve_edges(&style, run.full_width()),
                         rtl: style.direction.is_rtl(),
                         isolated: None,
                     };
@@ -642,9 +685,11 @@ impl Builder<'_> {
                         breaks.add_text(last, wraps);
                     }
                 }
+                FlowItem::Float { .. } => {}
                 FlowItem::Atomic { .. }
                 | FlowItem::Element { .. }
                 | FlowItem::Break
+                | FlowItem::Clear(_)
                 | FlowItem::WordBreak => break,
             }
         }
@@ -658,19 +703,20 @@ impl Builder<'_> {
         run: &mut InlineRun<'_>,
         needed: Option<f32>,
     ) -> Result<(), LayoutError> {
-        let before: f32 = run
-            .opening
-            .iter()
-            .map(|opening| {
-                opening.space.map_or(0.0, |space| space.width) + opening.inline.start_width()
-            })
-            .sum();
-        let before = before + run.space.map_or(0.0, |space| space.width);
-        if let Some(needed) = needed
-            && run.line.has_items
-            && run.line.used + before + needed > run.available + EPSILON
-        {
-            self.finish_inline_line(run)?;
+        if let Some(needed) = needed {
+            let used = run.line.used + run.width_before() + needed;
+            if run.line.has_items && used > run.available + EPSILON {
+                self.finish_inline_line(run)?;
+            }
+            // There can be more space below a floating box.
+            while !run.line.has_items
+                && run.available < run.full_width()
+                && run.line.used + run.width_before() + needed > run.available + EPSILON
+                && let Some(y) = self.floats.next_bottom(run.line.y)
+            {
+                run.line.y = y;
+                self.fit_line(run);
+            }
         }
         run.flush_opening();
         let space = run.space.take();
@@ -779,6 +825,21 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// Set the edges of the current line, which starts and ends next to floating
+    /// boxes.
+    fn fit_line(&self, run: &mut InlineRun<'_>) {
+        let rect = run.content.rect;
+        let (left, right) =
+            self.floats
+                .bounds(run.line.y, run.base_height, rect.x, rect.right());
+        run.left = left;
+        run.available = if left > rect.x || right < rect.right() {
+            (right - left).max(0.0)
+        } else {
+            run.full_width()
+        };
+    }
+
     /// Create the boxes of the current line and continue below it. Does nothing
     /// for a line without content.
     fn finish_inline_line(&mut self, run: &mut InlineRun<'_>) -> Result<(), LayoutError> {
@@ -811,16 +872,16 @@ impl Builder<'_> {
         } else {
             0.0
         };
-        let left = run.content.rect.x + offset;
+        let left = run.left + offset;
         let line_id = self.alloc_box(BoxKind::Line, None)?;
         let line_height = line.height.max(run.base_height).max(0.0);
         let baseline = line.y + line.ascent.max(run.base_ascent);
         self.place_line_content(line_id, line.frags, rtl, left, baseline)?;
 
         let rect = Rect::new(
-            run.content.rect.x,
+            run.left,
             line.y,
-            finite_nonneg(run.content.rect.width),
+            finite_nonneg(run.available),
             line_height,
         );
         let line_box = self.box_mut(line_id)?;
@@ -831,6 +892,16 @@ impl Builder<'_> {
         self.box_mut(run.parent)?.children.push(line_id);
 
         run.line.y = line.y + line_height;
+        for float in std::mem::take(&mut run.floats) {
+            self.place_float(
+                run.parent,
+                run.content,
+                run.parent_style,
+                run.line.y,
+                float,
+            )?;
+        }
+        self.fit_line(run);
         for &inline in &run.open {
             run.line.frags.push(InlineFrag::Open {
                 inline,

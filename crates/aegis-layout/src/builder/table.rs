@@ -891,7 +891,9 @@ impl Builder<'_> {
                 let style = self.element_style(*node)?;
                 let id = self.alloc_box(BoxKind::TableCell, Some(*node))?;
                 self.node_boxes.entry(*node).or_insert(id);
-                let height = self.layout_block_children(id, *node, &style, content, depth + 1)?;
+                let height = self.with_own_floats(content.rect.y, |builder| {
+                    builder.layout_block_children(id, *node, &style, content, depth + 1)
+                })?;
                 let smallest = [&style.height, &style.min_height]
                     .into_iter()
                     .filter_map(|size| resolve_size_height(size, None))
@@ -902,8 +904,9 @@ impl Builder<'_> {
             CellContent::Anonymous { parent, children } => {
                 let id = self.alloc_box(BoxKind::TableCell, None)?;
                 let items = self.collect_flow_items_of(*parent, children, depth + 1)?;
-                let height =
-                    self.layout_flow(id, items, (false, false), table_style, content, depth + 1)?;
+                let height = self.with_own_floats(content.rect.y, |builder| {
+                    builder.layout_flow(id, items, (false, false), table_style, content, depth + 1)
+                })?;
                 (id, height, extra, VerticalAlign::Baseline)
             }
         };

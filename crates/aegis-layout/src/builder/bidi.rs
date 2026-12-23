@@ -86,7 +86,7 @@ impl Builder<'_> {
                     );
                 }
                 FlowItem::Atomic { .. } | FlowItem::Element { .. } => text.push('\u{fffc}'),
-                FlowItem::WordBreak => {}
+                FlowItem::WordBreak | FlowItem::Float { .. } | FlowItem::Clear(_) => {}
                 FlowItem::Break => {
                     text.push('\n');
                     text.push_str(block_start);
@@ -163,7 +163,7 @@ impl Builder<'_> {
                         before = None;
                     }
                 }
-                FlowItem::InlineEnd { has_edges: false } => {}
+                FlowItem::InlineEnd { has_edges: false } | FlowItem::Float { .. } => {}
                 _ => before = None,
             }
         }

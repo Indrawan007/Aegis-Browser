@@ -31,6 +31,25 @@ pub enum Display {
 }
 
 impl Display {
+    /// The display type of the same box as a block of its own.
+    #[must_use]
+    pub const fn blockified(self) -> Self {
+        match self {
+            Self::InlineFlex => Self::Flex,
+            Self::InlineGrid => Self::Grid,
+            Self::InlineTable => Self::Table,
+            Self::None
+            | Self::Contents
+            | Self::Block
+            | Self::FlowRoot
+            | Self::ListItem
+            | Self::Flex
+            | Self::Grid
+            | Self::Table => self,
+            _ => Self::Block,
+        }
+    }
+
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
@@ -80,6 +99,83 @@ impl Position {
             "sticky" => Self::Sticky,
             _ => return None,
         })
+    }
+}
+
+/// The side to which a box moves, so that text flows around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+    InlineStart,
+    InlineEnd,
+}
+
+impl Float {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "inline-start" => Self::InlineStart,
+            "inline-end" => Self::InlineEnd,
+            _ => return None,
+        })
+    }
+
+    /// Whether the box moves to the left. `rtl` is the direction of its
+    /// container.
+    #[must_use]
+    pub const fn is_left(self, rtl: bool) -> bool {
+        match self {
+            Self::None | Self::Left => true,
+            Self::Right => false,
+            Self::InlineStart => !rtl,
+            Self::InlineEnd => rtl,
+        }
+    }
+}
+
+/// The floating boxes that something has to be below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+    InlineStart,
+    InlineEnd,
+}
+
+impl Clear {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "both" => Self::Both,
+            "inline-start" => Self::InlineStart,
+            "inline-end" => Self::InlineEnd,
+            _ => return None,
+        })
+    }
+
+    /// Whether boxes on the left and on the right matter. `rtl` is the direction
+    /// of the container.
+    #[must_use]
+    pub const fn sides(self, rtl: bool) -> (bool, bool) {
+        match self {
+            Self::None => (false, false),
+            Self::Left => (true, false),
+            Self::Right => (false, true),
+            Self::Both => (true, true),
+            Self::InlineStart => (!rtl, rtl),
+            Self::InlineEnd => (rtl, !rtl),
+        }
     }
 }
 
@@ -537,6 +633,12 @@ pub enum GridAutoFlow {
 pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
+    /// `None` for absolutely positioned elements. Flex and grid items ignore it.
+    pub float: Float,
+    pub clear: Clear,
+    /// `clear` of the `::after` pseudo-element, which otherwise is not
+    /// supported. Many pages use it to make an element enclose its floats.
+    pub clear_after: Clear,
     /// Inset offsets used by positioned layout. `Auto` keeps the static
     /// position on that side.
     pub top: MarginValue,
@@ -627,6 +729,9 @@ impl ComputedStyle {
         Self {
             display: Display::Inline,
             position: Position::Static,
+            float: Float::None,
+            clear: Clear::None,
+            clear_after: Clear::None,
             top: MarginValue::Auto,
             right: MarginValue::Auto,
             bottom: MarginValue::Auto,

@@ -74,6 +74,9 @@ pub struct LayoutBox {
     /// Whether `text` reads from right to left. All of it has the same direction.
     pub rtl: bool,
     pub baseline: f32,
+    /// Whether the box is taken out of the flow by `float`. It is a child of the
+    /// block that it belongs to, next to the lines and blocks around it.
+    pub floating: bool,
     pub scroll_width: f32,
     pub scroll_height: f32,
     pub scrollable_x: bool,

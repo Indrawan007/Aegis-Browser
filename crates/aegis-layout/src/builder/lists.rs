@@ -40,14 +40,19 @@ impl Builder<'_> {
             .unwrap_or(content.y + metrics.ascent);
         let marker = self.alloc_box(BoxKind::Text, Some(element))?;
         let gap = finite_nonneg(gap);
+        // It stays next to the line if that starts beside a floating box.
+        let top = baseline - metrics.ascent;
+        let (left, right) =
+            self.floats
+                .bounds(top, metrics.line_height, content.x, content.right());
         let x = if rtl {
-            content.right() + gap
+            right + gap
         } else {
-            content.x - gap - metrics.width
+            left - gap - metrics.width
         };
         let rect = Rect::new(
             x,
-            baseline - metrics.ascent,
+            top,
             metrics.width,
             metrics.line_height,
         );
@@ -69,6 +74,9 @@ impl Builder<'_> {
         let mut stack = vec![id];
         while let Some(id) = stack.pop() {
             let current = self.box_ref(id)?;
+            if current.floating {
+                continue;
+            }
             if current.kind == BoxKind::Text {
                 return Ok(Some(current.baseline));
             }

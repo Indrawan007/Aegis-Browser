@@ -12,11 +12,11 @@ use aegis_dom::{Document, NodeId, NodeKind};
 
 use crate::StyleError;
 use crate::computed::{
-    BorderSpacing, ComputedStyle, Direction, Display, FlexBasis, GridTemplate, LineHeight,
+    BorderSpacing, Clear, ComputedStyle, Direction, Display, FlexBasis, Float, GridTemplate, LineHeight,
     MarginValue, PaddingValue, Position, Size, TextAlign, TrackSize,
 };
 use crate::logical::physical_declarations;
-use crate::matching::matches_selector;
+use crate::matching::{matches_selector, matches_with_after};
 use crate::parse::{
     ALL_LONGHANDS, CssWideKeyword, FontSizeKeyword, Longhand, SpecifiedBorderWidth, SpecifiedColor,
     SpecifiedFlexBasis, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGridTemplate,
@@ -99,6 +99,66 @@ struct Priority {
 struct MatchedDeclaration {
     priority: Priority,
     declaration: Declaration,
+}
+
+/// Declarations for an element and for its `::after` pseudo-element.
+#[derive(Clone, Debug, Default)]
+struct MatchedDeclarations {
+    element: Vec<MatchedDeclaration>,
+    after: Vec<MatchedDeclaration>,
+}
+
+/// Whether a declaration for `::after` has an effect; see [`clear_after`].
+fn is_used_after(declaration: &Declaration) -> bool {
+    matches!(
+        declaration.name.as_str(),
+        "content" | "display" | "clear" | "float" | "position"
+    )
+}
+
+/// The value of `clear` if the `::after` pseudo-element is a block, from its
+/// declarations in ascending priority order.
+fn clear_after(after: &[MatchedDeclaration]) -> Clear {
+    let mut has_content = false;
+    let mut display = Display::Inline;
+    let mut clear = Clear::None;
+    let mut in_flow = [true; 2];
+    for MatchedDeclaration { declaration, .. } in after {
+        if declaration.name == "content" {
+            let keyword = match trim_whitespace(&declaration.value) {
+                [value] => value.as_ident().map(str::to_ascii_lowercase),
+                _ => None,
+            };
+            has_content = !matches!(keyword.as_deref(), Some("none" | "normal"));
+            continue;
+        }
+        let entries = parse_declaration_value(&declaration.name, &declaration.value);
+        for (_, value) in entries.into_iter().flatten() {
+            match value {
+                SpecifiedValue::Display(value) => display = value,
+                SpecifiedValue::Clear(value) => clear = value,
+                SpecifiedValue::Float(value) => in_flow[0] = value == Float::None,
+                SpecifiedValue::Position(value) => {
+                    in_flow[1] = !matches!(value, Position::Absolute | Position::Fixed);
+                }
+                _ => {}
+            }
+        }
+    }
+    let is_block = matches!(
+        display,
+        Display::Block
+            | Display::FlowRoot
+            | Display::ListItem
+            | Display::Flex
+            | Display::Grid
+            | Display::Table
+    );
+    if has_content && is_block && in_flow == [true; 2] {
+        clear
+    } else {
+        Clear::None
+    }
 }
 
 fn cascade_rank(origin: Origin, important: bool, inline: bool) -> u8 {
@@ -285,8 +345,8 @@ impl StyleEngine {
         &self,
         document: &Document,
         element: NodeId,
-    ) -> Result<Vec<MatchedDeclaration>, StyleError> {
-        let mut matched = Vec::new();
+    ) -> Result<MatchedDeclarations, StyleError> {
+        let mut matched = MatchedDeclarations::default();
         let mut order = 0_u32;
         self.collect_from_stylesheet(
             document,
@@ -309,7 +369,7 @@ impl StyleEngine {
         // Presentational attributes rank as author rules that precede every
         // author stylesheet and have no specificity.
         for declaration in presentational_hints(document, element)? {
-            matched.push(MatchedDeclaration {
+            matched.element.push(MatchedDeclaration {
                 priority: Priority {
                     rank: cascade_rank(Origin::Author, false, false),
                     specificity: Specificity::default(),
@@ -337,13 +397,14 @@ impl StyleEngine {
                     order,
                 };
                 order = order.wrapping_add(1);
-                matched.push(MatchedDeclaration {
+                matched.element.push(MatchedDeclaration {
                     priority,
                     declaration,
                 });
             }
         }
-        matched.sort_by_key(|item| item.priority);
+        matched.element.sort_by_key(|item| item.priority);
+        matched.after.sort_by_key(|item| item.priority);
         Ok(matched)
     }
 
@@ -354,7 +415,7 @@ impl StyleEngine {
         stylesheet: &Stylesheet,
         origin: Origin,
         order: &mut u32,
-        matched: &mut Vec<MatchedDeclaration>,
+        matched: &mut MatchedDeclarations,
     ) -> Result<(), StyleError> {
         for rule in &stylesheet.rules {
             self.collect_rule(document, element, rule, origin, order, matched)?;
@@ -369,36 +430,59 @@ impl StyleEngine {
         rule: &Rule,
         origin: Origin,
         order: &mut u32,
-        matched: &mut Vec<MatchedDeclaration>,
+        matched: &mut MatchedDeclarations,
     ) -> Result<(), StyleError> {
         match rule {
             Rule::Style(style) => {
-                let mut best_specificity: Option<Specificity> = None;
+                let mut specificity: Option<Specificity> = None;
+                let mut after_specificity: Option<Specificity> = None;
                 for selector in &style.selectors.0 {
-                    if selector.has_pseudo_element() {
+                    let (matches, best) = if !selector.has_pseudo_element() {
+                        let matches = matches_selector(document, element, selector)?;
+                        (matches, &mut specificity)
+                    } else if style.declarations.iter().any(is_used_after) {
+                        let matches = matches_with_after(document, element, selector)?;
+                        (matches, &mut after_specificity)
+                    } else {
                         continue;
-                    }
-                    if matches_selector(document, element, selector)? {
-                        best_specificity = Some(match best_specificity {
-                            Some(current) => current.max(selector.specificity),
-                            None => selector.specificity,
-                        });
+                    };
+                    if matches {
+                        *best = Some(best.map_or(selector.specificity, |current| {
+                            current.max(selector.specificity)
+                        }));
                     }
                 }
-                let Some(specificity) = best_specificity else {
+                if specificity.is_none() && after_specificity.is_none() {
                     return Ok(());
-                };
-                for declaration in &style.declarations {
-                    let priority = Priority {
-                        rank: cascade_rank(origin, declaration.important, false),
+                }
+                let after_declarations = style.declarations.iter().filter(|it| is_used_after(it));
+                for (specificity, declarations, matched) in [
+                    (
                         specificity,
-                        order: *order,
+                        style.declarations.iter().collect::<Vec<_>>(),
+                        &mut matched.element,
+                    ),
+                    (
+                        after_specificity,
+                        after_declarations.collect(),
+                        &mut matched.after,
+                    ),
+                ] {
+                    let Some(specificity) = specificity else {
+                        continue;
                     };
-                    *order = order.wrapping_add(1);
-                    matched.push(MatchedDeclaration {
-                        priority,
-                        declaration: declaration.clone(),
-                    });
+                    for declaration in declarations {
+                        let priority = Priority {
+                            rank: cascade_rank(origin, declaration.important, false),
+                            specificity,
+                            order: *order,
+                        };
+                        *order = order.wrapping_add(1);
+                        matched.push(MatchedDeclaration {
+                            priority,
+                            declaration: declaration.clone(),
+                        });
+                    }
                 }
             }
             Rule::Media(media) => {
@@ -419,7 +503,10 @@ impl StyleEngine {
         parent: Option<&ComputedStyle>,
         parent_root_font: Option<f32>,
     ) -> Result<(ComputedStyle, f32), StyleError> {
-        let matched = self.collect_declarations(document, element)?;
+        let MatchedDeclarations {
+            element: matched,
+            after,
+        } = self.collect_declarations(document, element)?;
 
         // Cascade custom properties first, then resolve var() references.
         let mut custom_winners: BTreeMap<String, Vec<ComponentValue>> = BTreeMap::new();
@@ -517,6 +604,14 @@ impl StyleEngine {
         {
             style.text_align = TextAlign::Start;
         }
+        if matches!(style.position, Position::Absolute | Position::Fixed)
+            || matches!(style.display, Display::Contents)
+        {
+            style.float = Float::None;
+        } else if style.float != Float::None {
+            style.display = style.display.blockified();
+        }
+        style.clear_after = clear_after(&after);
         style.custom_properties = custom_properties;
         propagate_text_decorations(&mut style, element, parent);
 
@@ -579,7 +674,9 @@ fn presentational_hints(
             "middle" => "center",
             _ => "",
         };
-        if tag == "table" {
+        if matches!(tag, "table" | "img") && matches!(keyword, "left" | "right") {
+            hint("float", keyword);
+        } else if tag == "table" {
             if keyword == "center" {
                 hint("margin-left", "auto");
                 hint("margin-right", "auto");
@@ -603,6 +700,15 @@ fn presentational_hints(
             if matches!(align.as_str(), "top" | "middle" | "bottom" | "baseline") {
                 hint("vertical-align", &align);
             }
+        }
+    }
+
+    if tag == "br" {
+        let clear = attribute("clear")?.map(|value| value.trim().to_ascii_lowercase());
+        match clear.as_deref() {
+            Some(side @ ("left" | "right")) => hint("clear", side),
+            Some("all" | "both") => hint("clear", "both"),
+            _ => {}
         }
     }
 
@@ -752,6 +858,7 @@ fn propagate_text_decorations(
     parent: Option<&ComputedStyle>,
 ) {
     let isolated = matches!(style.position, Position::Absolute | Position::Fixed)
+        || style.float != Float::None
         || matches!(
             style.display,
             Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
@@ -1238,6 +1345,8 @@ fn apply_longhand(
         }
         (Longhand::Display, SpecifiedValue::Display(value)) => style.display = *value,
         (Longhand::Position, SpecifiedValue::Position(value)) => style.position = *value,
+        (Longhand::Float, SpecifiedValue::Float(value)) => style.float = *value,
+        (Longhand::Clear, SpecifiedValue::Clear(value)) => style.clear = *value,
         (Longhand::Top, SpecifiedValue::Margin(value)) => {
             style.top = resolve_margin(value, context);
         }
@@ -1582,6 +1691,8 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::BackgroundColor => target.background_color = source.background_color,
         Longhand::Display => target.display = source.display,
         Longhand::Position => target.position = source.position,
+        Longhand::Float => target.float = source.float,
+        Longhand::Clear => target.clear = source.clear,
         Longhand::Top => target.top = source.top.clone(),
         Longhand::Right => target.right = source.right.clone(),
         Longhand::Bottom => target.bottom = source.bottom.clone(),

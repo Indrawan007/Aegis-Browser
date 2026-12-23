@@ -2,7 +2,7 @@
 
 use aegis_dom::{NodeId, NodeKind};
 use aegis_style::{
-    ComputedStyle, Display, FlexDirection, FlexWrap, GridTemplate, Position, Size, TrackSize,
+    Clear, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridTemplate, Position, Size, TrackSize,
 };
 
 use super::breaks::{BreakState, OBJECT};
@@ -47,6 +47,8 @@ struct FlowMeasure {
     breaks: BreakState,
     /// Number of characters on the line.
     column: usize,
+    /// Preferred width of the floating boxes next to the current content.
+    floats: f32,
 }
 
 impl FlowMeasure {
@@ -101,10 +103,17 @@ impl FlowMeasure {
         self.opening = 0.0;
     }
 
+    /// Add a floating box, which leaves the current line as it is.
+    fn push_float(&mut self, item: ContentWidths) {
+        self.widths.min = self.widths.min.max(item.min);
+        self.floats += item.max;
+    }
+
     fn end_line(&mut self) {
-        self.widths.max = self.widths.max.max(self.line + self.opening);
+        self.widths.max = self.widths.max.max(self.line + self.opening + self.floats);
         *self = Self {
             widths: self.widths,
+            floats: self.floats,
             ..Self::default()
         };
     }
@@ -199,9 +208,22 @@ impl Builder<'_> {
                     {
                         continue;
                     }
+                    if child_style.float != Float::None {
+                        let widths = self.outer_widths(child, depth + 1)?;
+                        if child_style.clear != Clear::None {
+                            // It goes below the others.
+                            measure.widths.max = measure.widths.max.max(measure.floats);
+                            measure.floats = 0.0;
+                        }
+                        measure.push_float(widths);
+                        continue;
+                    }
                     match self.tag_name(child)? {
                         "br" => {
                             measure.end_line();
+                            if child_style.clear != Clear::None {
+                                measure.floats = 0.0;
+                            }
                             continue;
                         }
                         "wbr" => {
@@ -231,7 +253,13 @@ impl Builder<'_> {
                         measure.push(widths, (OBJECT, OBJECT), white_space.wraps());
                     } else {
                         measure.end_line();
-                        measure.widths.include(widths);
+                        if child_style.clear != Clear::None {
+                            measure.floats = 0.0;
+                        }
+                        measure.widths.include(ContentWidths {
+                            min: widths.min,
+                            max: widths.max + measure.floats,
+                        });
                     }
                 }
                 _ => {}

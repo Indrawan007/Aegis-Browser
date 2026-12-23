@@ -1,0 +1,100 @@
+name: diag (temporary)
+on: push
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: diff
+        run: |
+          cargo metadata --format-version 1 > /dev/null || true
+          git diff > o.txt; python3 .github/emit.py lock o.txt
+      - name: fmt
+        if: always()
+        run: |
+          git stash -q || true
+          cargo fmt --all || true
+          git diff -- '*.rs' > o.txt; python3 .github/emit.py fmt o.txt
+      - name: clippy
+        if: always()
+        run: |
+          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading) |unused dependency|manifest' > o.txt || true
+          (python3 scripts/check_deps.py | head -3) >> o.txt 2>&1 || true
+          cargo check --color never --manifest-path fuzz/Cargo.toml --bins 2>&1 | grep -E -A12 '^(error|warning)' >> o.txt || true
+          python3 .github/emit.py clippy o.txt
+      - name: test
+        if: always()
+        run: |
+          cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
+          grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt | awk '{p+=$4;f+=$6} END{print "passed",p,"failed",f}' >> k.txt; python3 .github/emit.py test k.txt
+      - name: pillow
+        if: always()
+        run: pip install --break-system-packages pillow
+      - name: serve
+        if: always()
+        run: (cd .github/diag && nohup python3 -m http.server 8099 >/dev/null 2>&1 &) ; sleep 1
+      - name: shot1
+        if: always()
+        run: |
+          (time cargo run -q -p aegis-snapshot -- --no-sandbox --width 760 --height 600 http://127.0.0.1:8099/ shot1.png) > o.txt 2>&1 || true
+          ls -l shot1.png >> o.txt || true; python3 .github/emit.py shot1log o.txt; python3 .github/q.py; base64 -w0 shot1.png > shot1.b || true
+      - name: shot1png
+        if: always()
+        run: python3 .github/emit.py shot1png shot1.b 0
+      - name: shot1bpng
+        if: always()
+        run: python3 .github/emit.py shot1bpng shot1.b 1
+      - name: shot1cpng
+        if: always()
+        run: python3 .github/emit.py shot1cpng shot1.b 2
+      - name: shot1dpng
+        if: always()
+        run: python3 .github/emit.py shot1dpng shot1.b 3
+      - name: deny
+        if: always()
+        run: |
+          curl -sL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | grep -oE 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1 | xargs curl -sL | tar xz --strip-components=1
+          ./cargo-deny --color never check --hide-inclusion-graph > a.txt 2>&1 && r=0 || r=$?
+          grep -vE '^warning.duplicate' a.txt | grep -E -A25 '^error|unmaintained|advisories' > o.txt || true; echo "exit $r" >> o.txt
+          python3 .github/emit.py deny o.txt
+  sites:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {n: 2, u: "760 500 https://example.com"}
+          - {n: 3, u: "900 900 https://news.ycombinator.com"}
+          - {n: 4, u: "1000 900 https://en.wikipedia.org/wiki/Jakarta"}
+          - {n: 5, u: "1000 800 https://www.rust-lang.org"}
+          - {n: 6, u: "1000 800 https://doc.rust-lang.org/book/ch03-02-data-types.html"}
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {shared-key: sites}
+      - name: site
+        run: |
+          pip install --break-system-packages pillow
+          mkdir -p /tmp/keep; cp .github/*.py /tmp/keep
+          cargo build -q -p aegis-snapshot; cp target/debug/aegis-snapshot /tmp/keep/new
+          git checkout -q origin/main; cargo build -q -p aegis-snapshot; cp target/debug/aegis-snapshot /tmp/keep/old
+          set -- ${{ matrix.u }}; n=${{ matrix.n }}
+          for v in old new; do
+            (time timeout 100 /tmp/keep/$v --no-sandbox --width $1 --height $2 $3 shot$n.png) > o.txt 2>&1 || true
+            echo "== $v"; cut -c1-300 o.txt | tail -25
+          done > sites.txt
+          python3 /tmp/keep/emit.py site$n sites.txt; python3 /tmp/keep/q.py; base64 -w0 shot$n.png > shot.b
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}png shot.b 0
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}bpng shot.b 1
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}cpng shot.b 2
+      - run: python3 /tmp/keep/emit.py shot${{ matrix.n }}dpng shot.b 3
