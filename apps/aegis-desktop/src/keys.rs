@@ -3,7 +3,7 @@
 use aegis_page::{Key, KeyPress};
 use eframe::egui::{self, Event, ImeEvent};
 
-use crate::tab::Command;
+use crate::page::Command;
 
 /// What a page has to do for the things that happened to the keyboard.
 pub fn commands_for(events: &[Event]) -> Vec<Command> {

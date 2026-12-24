@@ -1196,12 +1196,18 @@ fn links_open_in_other_tabs() {
         let script = format!("$('p').onclick = () => {{ {script} }}");
         opened(&script, "p", ClickKind::Main).0
     };
-    assert_eq!(run("open('/new'); open('/self', '_self')"), "tab /new here /self");
+    assert_eq!(
+        run("open('/new'); open('/self', '_self')"),
+        "tab /new here /self"
+    );
     assert_eq!(
         run("const tab = open(); tab.location = '/later'; tab.location.href = '/again'"),
         "tab /later"
     );
-    assert_eq!(run("globalThis.tab = open('/x'); if (tab.document) throw 1"), "tab /x");
+    assert_eq!(
+        run("globalThis.tab = open('/x'); if (tab.document) throw 1"),
+        "tab /x"
+    );
     ctx.advance_time(6000, 9).expect("timers");
     assert_eq!(ctx.eval("open('/y')").expect("open").value, HostValue::Null);
     assert_eq!(ctx.take_navigations(), []);

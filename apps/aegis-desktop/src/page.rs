@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use aegis_core::Url;
 use aegis_page::{
-    Choices, ClickKind, FormData, KeyPress, Navigation, Page, PageError, PageSize, PageView, Session, Stopper,
-    TextField, ViewChange,
+    Choices, ClickKind, FormData, KeyPress, Navigation, Page, PageError, PageSize, PageView,
+    Session, Stopper, TextField, ViewChange,
 };
 
 /// What the window wants from a page.
@@ -129,7 +129,14 @@ impl OpenPage {
                 wake();
             };
             let start = (size, is_visible);
-            let result = run(&session, &target, start, &page_stopper, &received, &mut send);
+            let result = run(
+                &session,
+                &target,
+                start,
+                &page_stopper,
+                &received,
+                &mut send,
+            );
             if let Err(error) = result {
                 send(Event::Failed(error.to_string()));
             }

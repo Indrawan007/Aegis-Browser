@@ -110,7 +110,9 @@ impl BrowserWindow {
     fn close_tab(&mut self, index: usize) {
         if self.tabs.len() == 1 {
             // This closes the window with its last tab.
-            self.shared.context.send_viewport_cmd(ViewportCommand::Close);
+            self.shared
+                .context
+                .send_viewport_cmd(ViewportCommand::Close);
             return;
         }
         let Some(tab) = self.tabs.close(index) else {
@@ -171,8 +173,7 @@ impl BrowserWindow {
         let closes = pressed(Modifiers::CTRL, Key::W);
         let goes_back = pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
             || pressed(Modifiers::CTRL, Key::PageUp);
-        let goes_on =
-            pressed(Modifiers::CTRL, Key::Tab) || pressed(Modifiers::CTRL, Key::PageDown);
+        let goes_on = pressed(Modifiers::CTRL, Key::Tab) || pressed(Modifiers::CTRL, Key::PageDown);
         let numbers = [
             Key::Num1,
             Key::Num2,
@@ -183,7 +184,9 @@ impl BrowserWindow {
             Key::Num7,
             Key::Num8,
         ];
-        let number = numbers.iter().position(|&key| pressed(Modifiers::CTRL, key));
+        let number = numbers
+            .iter()
+            .position(|&key| pressed(Modifiers::CTRL, key));
         let goes_to_last = pressed(Modifiers::CTRL, Key::Num9);
 
         let tab = self.tabs.active_mut();
@@ -359,7 +362,9 @@ impl eframe::App for BrowserWindow {
         Panel::top("toolbar")
             .exact_size(44.0)
             .frame(toolbar)
-            .show(ui, |ui| self.tabs.active_mut().show_toolbar(ui, &self.shared));
+            .show(ui, |ui| {
+                self.tabs.active_mut().show_toolbar(ui, &self.shared)
+            });
         CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))
             .show(ui, |ui| {

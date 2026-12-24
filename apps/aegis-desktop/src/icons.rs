@@ -24,7 +24,10 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, is_enabled: bool, name: &str) -> Res
 /// `scale` 1 stands for a drawing of 12 points.
 pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke: Stroke) {
     let line = |points: &[(f32, f32)]| {
-        let points = points.iter().map(|&(x, y)| center + vec2(x, y) * scale).collect();
+        let points = points
+            .iter()
+            .map(|&(x, y)| center + vec2(x, y) * scale)
+            .collect();
         painter.line(points, stroke);
     };
     match icon {

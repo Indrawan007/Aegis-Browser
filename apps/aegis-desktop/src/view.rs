@@ -273,7 +273,9 @@ impl Tab {
                 // Until the page answers.
                 shown.view.scroll_y = y;
                 let x = shown.view.scroll_x;
-                shown.page.send(Command::View(ViewChange::ScrollTo { x, y }));
+                shown
+                    .page
+                    .send(Command::View(ViewChange::ScrollTo { x, y }));
             }
         }
         let is_active = response.hovered() || response.dragged();

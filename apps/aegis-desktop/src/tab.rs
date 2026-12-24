@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use aegis_core::{Origin, Url};
-use aegis_page::{Choices, FormData, KeyPress, Navigation, PageView, Session, TextField, ViewChange};
-use eframe::egui::{
-    ColorImage, Context, Id, Key, Modifiers, TextureHandle, TextureOptions, Vec2,
+use aegis_page::{
+    Choices, FormData, KeyPress, Navigation, PageView, Session, TextField, ViewChange,
 };
+use eframe::egui::{ColorImage, Context, Id, Key, Modifiers, TextureHandle, TextureOptions, Vec2};
 
 use crate::address::{MAX_ADDRESS_CHARS, is_insecure, is_web, parse_address, short_text};
 use crate::history::{History, Step};
@@ -339,7 +339,9 @@ impl Tab {
         let Some(document) = self.history.current().map(|entry| entry.document) else {
             return;
         };
-        let is_typing = shared.context.memory(|memory| memory.has_focus(address_id(self.id)));
+        let is_typing = shared
+            .context
+            .memory(|memory| memory.has_focus(address_id(self.id)));
         if self.loading.is_none() && !is_typing {
             self.address = url.to_string();
         }
@@ -430,7 +432,10 @@ impl Tab {
             return;
         };
         // The user can be typing the next address already.
-        if !shared.context.memory(|memory| memory.has_focus(address_id(self.id))) {
+        if !shared
+            .context
+            .memory(|memory| memory.has_focus(address_id(self.id)))
+        {
             self.address = url.to_string();
         }
         self.history.take(loading.step, url, loading.document);
@@ -463,7 +468,9 @@ impl Tab {
         match &mut shown.texture {
             Some(texture) => texture.set(image, TextureOptions::LINEAR),
             None => {
-                let texture = shared.context.load_texture("page", image, TextureOptions::LINEAR);
+                let texture = shared
+                    .context
+                    .load_texture("page", image, TextureOptions::LINEAR);
                 shown.texture = Some(texture);
             }
         }
@@ -487,7 +494,11 @@ impl Tab {
         let Some(list) = &mut self.list else {
             return;
         };
-        let pressed = |key| shared.context.input_mut(|it| it.consume_key(Modifiers::NONE, key));
+        let pressed = |key| {
+            shared
+                .context
+                .input_mut(|it| it.consume_key(Modifiers::NONE, key))
+        };
         if pressed(Key::Escape) || pressed(Key::Tab) {
             self.list = None;
             return;
@@ -529,7 +540,8 @@ impl Tab {
     /// Pass the keys on to the page.
     pub fn use_keys(&mut self, shared: &Shared) {
         let context = &shared.context;
-        let is_escape = |it: &mut eframe::egui::InputState| it.consume_key(Modifiers::NONE, Key::Escape);
+        let is_escape =
+            |it: &mut eframe::egui::InputState| it.consume_key(Modifiers::NONE, Key::Escape);
         if self.loading.is_some() && context.input_mut(is_escape) {
             self.stop();
         }
@@ -587,7 +599,10 @@ mod tests {
         assert!(tab.notice.take().is_some());
 
         tab.note_input(true);
-        let both = vec![open_tab("https://b.example/"), open_tab("https://c.example/")];
+        let both = vec![
+            open_tab("https://b.example/"),
+            open_tab("https://c.example/"),
+        ];
         tab.navigate(&shared, both);
         let wanted = tab.wanted_tab.take().unwrap();
         assert_eq!(wanted.url.as_str(), "https://b.example/");
