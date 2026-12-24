@@ -586,7 +586,7 @@ impl Builder<'_> {
             match style.width {
                 Size::Px(width) => column.fixed = Some(finite_extent(width)),
                 Size::Percent(percent) => column.percent = Some(percent),
-                Size::Auto | Size::Calc(_) => {}
+                Size::Auto | Size::Calc(_) | Size::Content(_) => {}
             }
             if let Size::Px(width) = style.min_width {
                 column.min = finite_extent(width);
@@ -681,7 +681,7 @@ impl Builder<'_> {
             match style.width {
                 Size::Px(width) => needs.fixed = Some(outer(width).max(needs.min)),
                 Size::Percent(percent) => needs.percent = Some(percent),
-                Size::Auto | Size::Calc(_) => {}
+                Size::Auto | Size::Calc(_) | Size::Content(_) => {}
             }
         }
         Ok(needs)

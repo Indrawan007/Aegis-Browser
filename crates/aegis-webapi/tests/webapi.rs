@@ -5,9 +5,11 @@ use aegis_core::{CredentialMode, FetchMode, FetchResponse, ResponseKind};
 use aegis_dom::NodeId;
 use aegis_html::parse_document;
 use aegis_ipc::ConsoleLevel;
+use aegis_ipc::page::Navigation;
 use aegis_js::{HostValue, JsError, JsLimits};
 use aegis_webapi::{
-    MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, WebConfig, WebContext, WebError,
+    MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig, WebContext,
+    WebError,
 };
 use url::Url;
 
@@ -1102,4 +1104,230 @@ fn loader_learns_early_what_the_page_needs() {
             "load c.json",
         ]
     );
+}
+
+/// A page at `https://example.test/a/page.html?q=1` with `script` in it.
+fn page(html: &str, script: &str) -> WebContext {
+    let mut ctx = WebContext::new(document(html)).expect("context");
+    let url = "https://example.test/a/page.html?q=1";
+    connect(&mut ctx, url, MemoryScriptLoader::new());
+    ctx.eval("const log = []; const $ = (id) => document.getElementById(id);")
+        .expect("helpers");
+    ctx.eval(script).expect("script");
+    ctx
+}
+
+fn log(ctx: &mut WebContext) -> String {
+    let log = ctx.eval("log.splice(0).join(' ')").expect("log").value;
+    log.as_string().expect("text").to_owned()
+}
+
+fn click(ctx: &mut WebContext, id: &str) {
+    let node = ctx.document().get_element_by_id(id).expect(id);
+    ctx.click(node, 3.0, 4.0);
+    assert_eq!(ctx.take_errors(), [""; 0]);
+}
+
+#[test]
+fn clicks_reach_scripts_like_those_of_a_mouse() {
+    let mut ctx = page(
+        "<!doctype html><body><p id=p onclick='log.push(`attribute`)'><b id=b>x</b></p>
+         <button id=off disabled>y</button></body>",
+        "for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+           document.addEventListener(type, (event) => log.push(event.type, event.target.id,
+             event.buttons, event.pageX, event.clientY, event.isTrusted));
+         }",
+    );
+    click(&mut ctx, "b");
+    assert_eq!(
+        log(&mut ctx),
+        "pointerdown b 1 3 4 true mousedown b 1 3 4 true pointerup b 0 3 4 true \
+         mouseup b 0 3 4 true attribute click b 0 3 4 true"
+    );
+    click(&mut ctx, "off");
+    assert!(!log(&mut ctx).contains("click"));
+    ctx.eval("$('b').click()").expect("click");
+    assert_eq!(log(&mut ctx), "attribute click b 0 0 0 true");
+}
+
+#[test]
+fn clicks_change_controls_unless_scripts_prevent_it() {
+    let mut ctx = page(
+        "<!doctype html><body><label id=l><span id=s>x</span><input type=checkbox id=c></label>
+         <form id=f><input type=radio name=r id=r1 checked><input type=radio name=r id=r2>
+         <button id=b><i id=i>y</i></button></form>
+         <details id=d><summary id=m>z</summary><p>more</p></details></body>",
+        "for (const type of ['input', 'change', 'submit']) {
+           document.addEventListener(type, (event) => {
+             log.push(type, event.target.id, event.submitter?.id);
+             event.preventDefault();
+           });
+         }
+         $('d').addEventListener('toggle', () => log.push('toggle'));
+         const state = () => log.push($('c').checked, $('r1').checked, $('r2').checked, $('d').open);",
+    );
+    let state = |ctx: &mut WebContext| {
+        ctx.advance_time(1, 9).expect("timers");
+        let before = log(ctx);
+        ctx.eval("state()").expect("state");
+        (before, log(ctx))
+    };
+    click(&mut ctx, "s");
+    let expected = ("input c  change c ", "true true false false");
+    assert_eq!(state(&mut ctx), (expected.0.into(), expected.1.into()));
+    click(&mut ctx, "r2");
+    let expected = ("input r2  change r2 ", "true false true false");
+    assert_eq!(state(&mut ctx), (expected.0.into(), expected.1.into()));
+    click(&mut ctx, "i");
+    assert_eq!(log(&mut ctx), "submit f b");
+    click(&mut ctx, "m");
+    let expected = ("toggle", "true false true true");
+    assert_eq!(state(&mut ctx), (expected.0.into(), expected.1.into()));
+
+    // Handlers see the new state, and can take it back.
+    ctx.eval(
+        "document.addEventListener('click', (event) => {
+           log.push($('c').checked, $('r1').checked);
+           event.preventDefault();
+         })",
+    )
+    .expect("listener");
+    click(&mut ctx, "c");
+    let expected = ("false false", "true false true true");
+    assert_eq!(state(&mut ctx), (expected.0.into(), expected.1.into()));
+    click(&mut ctx, "r1");
+    let expected = ("true true", "true false true true");
+    assert_eq!(state(&mut ctx), (expected.0.into(), expected.1.into()));
+    click(&mut ctx, "m");
+    click(&mut ctx, "b");
+    let expected = ("true false true false", "true false true true");
+    assert_eq!(state(&mut ctx), (expected.0.into(), expected.1.into()));
+}
+
+#[test]
+fn links_and_scripts_ask_to_leave_the_page() {
+    let open = |url: &str, replace| Navigation::Open {
+        url: Url::parse(url).expect("address"),
+        replace,
+    };
+    let show = |path: &str, replace| Navigation::Show {
+        url: Url::parse(&format!("https://example.test{path}")).expect("address"),
+        replace,
+    };
+    let mut ctx = page(
+        "<!doctype html><body><a id=a href='b.html#x'><b id=b>x</b></a><a id=h href='#part'>y</a>
+         <a id=j href='javascript:log.push(`run%20it`)'>z</a>
+         <a id=n href=/no onclick='return false'>n</a></body>",
+        "for (const type of ['hashchange', 'popstate']) {
+           addEventListener(type, (event) => log.push(type, location.hash, String(event.state?.n)));
+         }",
+    );
+    click(&mut ctx, "b");
+    assert_eq!(
+        ctx.take_navigations(),
+        [open("https://example.test/a/b.html#x", false)]
+    );
+    click(&mut ctx, "n");
+    click(&mut ctx, "j");
+    assert_eq!(ctx.take_navigations(), []);
+    assert_eq!(log(&mut ctx), "run it");
+
+    click(&mut ctx, "h");
+    assert_eq!(
+        ctx.take_navigations(),
+        [show("/a/page.html?q=1#part", false)]
+    );
+    let scroll = ctx.take_scroll_request();
+    assert_eq!(scroll, Some(ScrollRequest::Fragment("part".into())));
+    ctx.advance_time(1, 9).expect("timers");
+    assert_eq!(log(&mut ctx), "hashchange #part undefined");
+
+    ctx.eval(
+        "location = '/x'; location.href = 'https://other.test/'; location.replace('y');
+         location.reload(); history.back(); history.go(2); location.search = '?z';
+         history.pushState({ n: 1 }, '', '/app/1'); history.replaceState({ n: 2 }, '', '2');
+         location.hash = '';
+         for (const run of [() => history.pushState(null, '', 'https://other.test/'),
+           () => history.pushState(null, '', '//me@example.test/'), () => location.assign('//')]) {
+           try { run(); } catch (error) { log.push(error.name); }
+         }
+         log.push(location.pathname, history.state.n, history.length);",
+    )
+    .expect("script");
+    assert_eq!(
+        ctx.take_navigations(),
+        [
+            open("https://example.test/x", false),
+            open("https://other.test/", false),
+            open("https://example.test/a/y", true),
+            Navigation::Reload,
+            Navigation::Go(-1),
+            Navigation::Go(2),
+            open("https://example.test/a/page.html?z#part", false),
+            show("/app/1", false),
+            show("/app/2", true),
+        ]
+    );
+    assert_eq!(
+        log(&mut ctx),
+        "SecurityError SecurityError SyntaxError /app/2 2 3"
+    );
+
+    ctx.return_to(&Url::parse("https://example.test/app/1").expect("address"));
+    assert_eq!(log(&mut ctx), "popstate  1");
+    // A page cannot fill the memory of the browser.
+    ctx.eval("for (let i = 0; i < 100; i += 1) location.reload()")
+        .expect("script");
+    assert_eq!(ctx.take_navigations().len(), 32);
+}
+
+#[test]
+fn scripts_learn_what_the_user_does() {
+    let mut ctx = page(
+        "<!doctype html><body><p id=p>x</p><img id=i src=a.png></body>",
+        "const narrow = matchMedia('(max-width: 500px)');
+         narrow.addEventListener('change', (event) => log.push('narrow', event.matches));
+         addEventListener('resize', () => log.push('resize', innerWidth));
+         addEventListener('scroll', () => log.push('scroll', scrollY,
+           document.documentElement.scrollTop));
+         $('i').onload = () => log.push('load', $('i').complete, $('i').naturalWidth);
+         $('i').onerror = () => log.push('error', $('i').complete);
+         log.push($('i').complete);",
+    );
+    ctx.resize(600.0, 100.0);
+    ctx.resize(400.0, 100.0);
+    assert_eq!(log(&mut ctx), "false resize 600 resize 400 narrow true");
+    assert!(ctx.set_scroll(0.0, 20.0));
+    assert!(!ctx.set_scroll(0.0, 20.0));
+    assert_eq!(log(&mut ctx), "scroll 20 20");
+    let image = ctx.document().get_element_by_id("i").expect("image");
+    ctx.finish_image(image, Some((7, 8)));
+    ctx.finish_image(image, None);
+    assert_eq!(log(&mut ctx), "load true 7 error true");
+
+    let node = ctx.document().get_element_by_id("p").expect("element");
+    for (code, expected) in [
+        ("scrollTo(5, 6)", ScrollRequest::To(5.0, 6.0)),
+        (
+            "scrollTo({ top: 50, behavior: 'smooth' })",
+            ScrollRequest::To(0.0, 50.0),
+        ),
+        ("scrollBy(0, 5)", ScrollRequest::To(0.0, 25.0)),
+        ("scrollBy(0, -500)", ScrollRequest::To(0.0, 0.0)),
+        (
+            "document.documentElement.scrollTop = 9",
+            ScrollRequest::To(0.0, 9.0),
+        ),
+        ("$('p').scrollIntoView()", ScrollRequest::Node(node)),
+    ] {
+        ctx.eval(code).expect(code);
+        assert!(ctx.has_scroll_request());
+        assert_eq!(ctx.take_scroll_request(), Some(expected), "{code}");
+    }
+    assert_eq!(ctx.next_timer_ms(), None);
+    ctx.eval("setTimeout(() => {}, 30); setInterval(() => {}, 70)")
+        .expect("timers");
+    assert_eq!(ctx.next_timer_ms(), Some(30));
+    ctx.skip_time(50);
+    assert_eq!(ctx.next_timer_ms(), Some(0));
 }

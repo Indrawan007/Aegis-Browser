@@ -108,6 +108,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Margin horizontal `auto` pada block dengan lebar eksplisit membagi ruang
   tersisa dan mendukung centering, begitu juga block yang dipersempit
   `max-width` (`px`, persen, atau `none`). `min-width` mengalahkan `max-width`.
+  `min-content`, `max-content`, dan `fit-content` berlaku untuk ketiganya; pada tinggi
+  semuanya sama dengan `auto`, pada gambar dan tabel juga pada lebar.
 - `min-height`/`max-height` berlaku untuk block, flex, grid, tabel (hanya minimum), dan
   gambar. Nilai persen hanya berlaku bila tinggi induknya pasti. Gambar yang dibatasi
   tingginya tetap menjaga rasio.

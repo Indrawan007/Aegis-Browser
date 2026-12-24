@@ -3,7 +3,7 @@
 //! This is the only part with access to the network. It decides what a page may
 //! load, and expects that the process of the page can be hostile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::pin::pin;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -18,7 +18,7 @@ use aegis_core::{
     RequestMethod, ResourceType, Site, Url,
 };
 use aegis_ipc::page::{
-    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView,
+    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView, PageWishes,
 };
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_network::NetworkResponse;
@@ -28,6 +28,11 @@ use tokio::time::{timeout, timeout_at};
 
 use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, site_of};
 
+/// A page that is open gets the following budgets again after this time, so that it
+/// can load as long as somebody looks at it, but not without a limit.
+const BUDGET_TIME: Duration = Duration::from_secs(10);
+/// Longest time for one request of a page that is open.
+const REQUEST_TIME: Duration = Duration::from_secs(30);
 /// Maximum number of scripts and stylesheets fetched for one page.
 const MAX_SUBRESOURCES: usize = 64;
 /// Maximum number of modules fetched for one page.
@@ -50,7 +55,7 @@ const MAX_DOWNLOADS_PER_HOST: usize = 6;
 const MAX_PENDING: usize = 1024;
 /// Bytes of all bodies that wait for the page or for a server.
 const MAX_HELD_BYTES: usize = 256 * 1024 * 1024;
-/// Bytes of console output and warnings that are kept.
+/// Bytes of console output and warnings that are kept of one page.
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// What one line takes besides its text.
 const LINE_BYTES: usize = 64;
@@ -179,29 +184,46 @@ impl Drop for PageProcess {
     }
 }
 
-/// What the process of a page returned. All of it is untrusted.
+/// What a page looks like, and what it wants. All of it is untrusted.
 #[derive(Debug)]
-pub(crate) struct RenderedPage {
-    pub(crate) image: RasterImage,
-    pub(crate) view: PageView,
-    pub(crate) console: Vec<String>,
-    pub(crate) warnings: Vec<String>,
+pub(crate) struct Answer {
+    /// `None` if the page still looks the same.
+    pub(crate) picture: Option<(RasterImage, PageView)>,
+    pub(crate) wishes: PageWishes,
 }
 
-/// Answer the requests of a page until it is rendered.
+/// What a page wrote. All of it is untrusted.
+#[derive(Debug)]
+pub(crate) struct Output {
+    pub(crate) console: Vec<String>,
+    pub(crate) warnings: Vec<String>,
+    bytes_left: usize,
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            console: Vec::new(),
+            warnings: Vec::new(),
+            bytes_left: MAX_TEXT_BYTES,
+        }
+    }
+}
+
+impl Output {
+    fn has_place(&mut self, line: &str) -> bool {
+        let left = self.bytes_left.checked_sub(line.len() + LINE_BYTES);
+        self.bytes_left = left.unwrap_or(self.bytes_left);
+        left.is_some()
+    }
+}
+
+/// Answer the requests of a page until it did what it had to do.
 pub(crate) fn serve_page<R: Read, W: Write>(
     channel: &mut Channel<R, W>,
     loader: &mut PageLoader,
-) -> Result<RenderedPage, PageError> {
-    let mut console = Vec::new();
-    let mut warnings = Vec::new();
-    let mut text_left = MAX_TEXT_BYTES;
-    let mut keep = |lines: &mut Vec<String>, line: String| {
-        if let Some(left) = text_left.checked_sub(line.len() + LINE_BYTES) {
-            text_left = left;
-            lines.push(line);
-        }
-    };
+    output: &mut Output,
+) -> Result<Answer, PageError> {
     loop {
         let (message, payload) = channel.receive(max_payload)?;
         match message {
@@ -212,24 +234,33 @@ pub(crate) fn serve_page<R: Read, W: Write>(
             }
             PageToBrowser::Wait(id) => send_answer(channel, loader.wait(id)?)?,
             PageToBrowser::Console(line) => {
-                keep(&mut console, line);
+                if output.has_place(&line) {
+                    output.console.push(line);
+                }
             }
             PageToBrowser::Warning(line) => {
-                keep(&mut warnings, line);
+                if output.has_place(&line) {
+                    output.warnings.push(line);
+                }
             }
             PageToBrowser::Rendered {
                 width,
                 height,
                 view,
+                wishes,
             } => {
                 let image = RasterImage::from_rgba8(width, height, &payload)
                     .filter(|_| width.max(height) <= MAX_RASTER_DIMENSION)
                     .ok_or(PageError::Protocol)?;
-                return Ok(RenderedPage {
-                    image,
-                    view,
-                    console,
-                    warnings,
+                return Ok(Answer {
+                    picture: Some((image, view)),
+                    wishes,
+                });
+            }
+            PageToBrowser::Unchanged(wishes) => {
+                return Ok(Answer {
+                    picture: None,
+                    wishes,
                 });
             }
             PageToBrowser::Failed(reason) => return Err(PageError::Page(reason)),
@@ -274,10 +305,10 @@ struct PageNetwork {
     origin: Origin,
 }
 
-type Answer = Result<(BrowserToPage, Vec<u8>), LoadError>;
+type FileAnswer = Result<(BrowserToPage, Vec<u8>), LoadError>;
 
 impl PageNetwork {
-    async fn load(self, url: Url, kind: FileKind) -> Answer {
+    async fn load(self, url: Url, kind: FileKind) -> FileAnswer {
         let resource_type = match kind {
             FileKind::Script => ResourceType::Script,
             FileKind::Stylesheet => ResourceType::Stylesheet,
@@ -304,7 +335,7 @@ impl PageNetwork {
 
     /// Scripts can read what a module exports, and with JSON the whole file. So
     /// other origins must agree.
-    async fn load_module(self, url: Url, is_json: bool) -> Answer {
+    async fn load_module(self, url: Url, is_json: bool) -> FileAnswer {
         let request = FetchRequest {
             url: url.clone(),
             method: "GET".into(),
@@ -330,7 +361,7 @@ impl PageNetwork {
     }
 
     /// Send a request of a script. `_memory` is for its body.
-    async fn fetch(self, request: FetchRequest, _memory: OwnedSemaphorePermit) -> Answer {
+    async fn fetch(self, request: FetchRequest, _memory: OwnedSemaphorePermit) -> FileAnswer {
         let mut response = self.send_for_script(request, ResourceType::Fetch).await?;
         let body = std::mem::take(&mut response.body);
         Ok((BrowserToPage::Fetched(response), body))
@@ -380,6 +411,38 @@ enum Pending {
     Refused(LoadError),
 }
 
+impl Pending {
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::File(task) | Self::Fetch(task) => task.is_finished(),
+            Self::Refused(_) => true,
+        }
+    }
+}
+
+/// What a page can still request.
+struct Budget {
+    subresources: usize,
+    modules: usize,
+    images: usize,
+    fetches: usize,
+    fetch_bytes: usize,
+    fetch_time: Duration,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            subresources: MAX_SUBRESOURCES,
+            modules: MAX_MODULES,
+            images: MAX_IMAGES,
+            fetches: MAX_FETCHES,
+            fetch_bytes: MAX_FETCH_BYTES,
+            fetch_time: MAX_FETCH_TIME,
+        }
+    }
+}
+
 /// Loads what a page asks for, several files at the same time. Every request
 /// goes through the browser policy layer.
 pub(crate) struct PageLoader {
@@ -387,18 +450,17 @@ pub(crate) struct PageLoader {
     runtime: Arc<tokio::runtime::Runtime>,
     stopper: Stopper,
     page: PageNetwork,
-    deadline: Instant,
+    /// For all requests until the page is open. Afterwards, each one has its own.
+    deadline: Option<Instant>,
     pending: HashMap<u32, Pending>,
+    /// Those of them that the page does not know to be finished.
+    unreported: HashSet<u32>,
     downloads: Arc<Semaphore>,
     downloads_per_host: HashMap<String, Arc<Semaphore>>,
     /// One permit for each byte.
     memory: Arc<Semaphore>,
-    subresources_left: usize,
-    modules_left: usize,
-    images_left: usize,
-    fetches_left: usize,
-    fetch_bytes_left: usize,
-    fetch_time_left: Duration,
+    budget: Budget,
+    budget_start: Instant,
 }
 
 impl Drop for PageLoader {
@@ -421,24 +483,57 @@ impl PageLoader {
                 top_level_site: site_of(url)?,
                 origin: Origin::from_url(url),
             },
-            deadline: Instant::now() + session.options.network_budget,
+            deadline: Some(Instant::now() + session.options.network_budget),
             pending: HashMap::new(),
+            unreported: HashSet::new(),
             downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
             downloads_per_host: HashMap::new(),
             memory: Arc::new(Semaphore::new(MAX_HELD_BYTES)),
-            subresources_left: MAX_SUBRESOURCES,
-            modules_left: MAX_MODULES,
-            images_left: MAX_IMAGES,
-            fetches_left: MAX_FETCHES,
-            fetch_bytes_left: MAX_FETCH_BYTES,
-            fetch_time_left: MAX_FETCH_TIME,
+            budget: Budget::default(),
+            budget_start: Instant::now(),
         })
+    }
+
+    /// The page is there, and can load more as long as it is open.
+    pub(crate) fn set_open(&mut self) {
+        self.deadline = None;
+    }
+
+    /// Requests that ended since the last call.
+    pub(crate) fn take_finished(&mut self) -> Vec<u32> {
+        let is_finished = |id: &u32| self.pending.get(id).is_some_and(Pending::is_finished);
+        let mut finished: Vec<u32> = self.unreported.extract_if(is_finished).collect();
+        // The page gets the answers in the order of its requests.
+        finished.sort_unstable();
+        finished
+    }
+
+    /// Whether a request ended since [`Self::take_finished`]. `None` if there is
+    /// nothing to wait for.
+    pub(crate) fn has_finished(&self) -> Option<bool> {
+        let mut waiting = self.unreported.iter().filter_map(|id| self.pending.get(id));
+        let first = waiting.next()?;
+        Some(first.is_finished() || waiting.any(Pending::is_finished))
+    }
+
+    fn deadline(&self) -> Instant {
+        self.deadline
+            .unwrap_or_else(|| Instant::now() + REQUEST_TIME)
+    }
+
+    /// What is left for a page. One that is open gets more from time to time.
+    fn budget(&mut self) -> &mut Budget {
+        if self.deadline.is_none() && self.budget_start.elapsed() >= BUDGET_TIME {
+            self.budget = Budget::default();
+            self.budget_start = Instant::now();
+        }
+        &mut self.budget
     }
 
     /// Load the document and make its final address the page's first party.
     pub(crate) fn navigate(&mut self, url: &Url) -> Result<NetworkResponse, PageError> {
         let request = BrowserRequest::document_get(self.page.top_level_site.clone(), url.clone());
-        let deadline = self.deadline.into();
+        let deadline = self.deadline().into();
         let response = self
             .runtime
             .block_on(self.stopper.unless_stopped(async {
@@ -452,15 +547,14 @@ impl PageLoader {
 
     /// Start to load a file.
     fn load(&mut self, id: u32, url: Url, kind: FileKind) -> Result<(), PageError> {
+        let budget = self.budget();
         let (left, max, name) = match kind {
-            FileKind::Script | FileKind::Stylesheet => (
-                &mut self.subresources_left,
-                MAX_SUBRESOURCES,
-                "subresources",
-            ),
-            FileKind::Image => (&mut self.images_left, MAX_IMAGES, "images"),
+            FileKind::Script | FileKind::Stylesheet => {
+                (&mut budget.subresources, MAX_SUBRESOURCES, "subresources")
+            }
+            FileKind::Image => (&mut budget.images, MAX_IMAGES, "images"),
             FileKind::Module | FileKind::JsonModule => {
-                (&mut self.modules_left, MAX_MODULES, "modules")
+                (&mut budget.modules, MAX_MODULES, "modules")
             }
         };
         let pending = if let Some(rest) = left.checked_sub(1) {
@@ -476,8 +570,9 @@ impl PageLoader {
 
     /// Start a request of a script.
     fn fetch(&mut self, id: u32, request: FetchRequest) -> Result<(), PageError> {
-        let pending = if let Some(rest) = self.fetches_left.checked_sub(1) {
-            self.fetches_left = rest;
+        let budget = self.budget();
+        let pending = if let Some(rest) = budget.fetches.checked_sub(1) {
+            budget.fetches = rest;
             match reserve(&self.memory, &request.body) {
                 Ok(memory) => {
                     let host = self.host(&request.url);
@@ -498,6 +593,7 @@ impl PageLoader {
         if self.pending.len() >= MAX_PENDING || self.pending.insert(id, pending).is_some() {
             return Err(PageError::Protocol);
         }
+        self.unreported.insert(id);
         Ok(())
     }
 
@@ -515,11 +611,11 @@ impl PageLoader {
     fn spawn(
         &self,
         host: Arc<Semaphore>,
-        work: impl Future<Output = Answer> + Send + 'static,
+        work: impl Future<Output = FileAnswer> + Send + 'static,
     ) -> JoinHandle<Result<Loaded, LoadError>> {
         let downloads = Arc::clone(&self.downloads);
         let memory = Arc::clone(&self.memory);
-        let deadline = self.deadline.into();
+        let deadline = self.deadline().into();
         self.runtime.spawn(async move {
             let answer = timeout_at(deadline, async {
                 // In this order: a request that waits for its host must not take
@@ -543,6 +639,7 @@ impl PageLoader {
     /// Wait for the answer to a request.
     fn wait(&mut self, id: u32) -> Result<Result<Loaded, LoadError>, PageError> {
         let pending = self.pending.remove(&id).ok_or(PageError::Protocol)?;
+        self.unreported.remove(&id);
         let mut task = match pending {
             Pending::Refused(error) => return Ok(Err(error)),
             Pending::File(task) => {
@@ -552,12 +649,12 @@ impl PageLoader {
             Pending::Fetch(task) => task,
         };
         let start = Instant::now();
-        let time = self.fetch_time_left;
+        let time = self.budget().fetch_time;
         let result = self.runtime.block_on(
             self.stopper
                 .unless_stopped(async { timeout(time, &mut task).await }),
         )?;
-        self.fetch_time_left = time.saturating_sub(start.elapsed());
+        self.budget.fetch_time = time.saturating_sub(start.elapsed());
         let Ok(result) = result else {
             task.abort();
             let reason = "the time for requests of scripts is used up";
@@ -568,11 +665,11 @@ impl PageLoader {
             Ok(Err(error)) => return Ok(Err(error)),
             Err(error) => return Ok(Err(LoadError::new(error))),
         };
-        let Some(left) = self.fetch_bytes_left.checked_sub(loaded.body.len()) else {
+        let Some(left) = self.budget.fetch_bytes.checked_sub(loaded.body.len()) else {
             let reason = format!("responses exceed {MAX_FETCH_BYTES} bytes");
             return Ok(Err(LoadError::new(reason)));
         };
-        self.fetch_bytes_left = left;
+        self.budget.fetch_bytes = left;
         Ok(Ok(loaded))
     }
 }
@@ -611,7 +708,7 @@ mod tests {
     /// Let a hostile page process send these messages, and return the answers.
     fn answers(
         messages: &[(PageToBrowser, &[u8])],
-    ) -> (Vec<BrowserToPage>, Result<RenderedPage, PageError>) {
+    ) -> (Vec<BrowserToPage>, Result<Answer, PageError>, Output) {
         let mut sent = Vec::new();
         let mut page = Channel::new(std::io::empty(), &mut sent);
         for (message, payload) in messages {
@@ -621,13 +718,15 @@ mod tests {
         let session = Session::new(SessionOptions::default()).unwrap();
         let mut loader = PageLoader::new(&session, &url, &Stopper::default()).unwrap();
         let mut received = Vec::new();
-        let result = serve_page(&mut Channel::new(&sent[..], &mut received), &mut loader);
+        let mut output = Output::default();
+        let mut channel = Channel::new(&sent[..], &mut received);
+        let result = serve_page(&mut channel, &mut loader, &mut output);
         let mut browser = Channel::new(&received[..], std::io::sink());
         let mut answers = Vec::new();
         while let Ok((answer, _)) = browser.receive(|_| u64::MAX) {
             answers.push(answer);
         }
-        (answers, result)
+        (answers, result, output)
     }
 
     fn rendered(width: u32, height: u32) -> PageToBrowser {
@@ -635,6 +734,7 @@ mod tests {
             width,
             height,
             view: PageView::default(),
+            wishes: PageWishes::default(),
         }
     }
 
@@ -662,7 +762,7 @@ mod tests {
             credentials: CredentialMode::Include,
             redirect: RedirectMode::Follow,
         };
-        let (answers, result) = answers(&[
+        let (answers, result, _) = answers(&[
             (load(7, "file:///etc/passwd", FileKind::Image), &[]),
             (load(1, "file:///etc/passwd", FileKind::JsonModule), &[]),
             (
@@ -688,7 +788,8 @@ mod tests {
             })
             .collect();
         assert_eq!(trackers, [false, true, false, false]);
-        assert_eq!(result.unwrap().image.to_rgba8(), [1, 2, 3, 4]);
+        let (image, _) = result.unwrap().picture.unwrap();
+        assert_eq!(image.to_rgba8(), [1, 2, 3, 4]);
     }
 
     #[test]
@@ -729,7 +830,7 @@ mod tests {
         let count = MAX_IMAGES as u32;
         let mut messages: Vec<_> = (0..=count).map(|id| (load(id), &[][..])).collect();
         messages.push((PageToBrowser::Wait(count), &[]));
-        let (answers, _) = answers(&messages);
+        let (answers, ..) = answers(&messages);
         assert_eq!(
             answers,
             [BrowserToPage::Failed(LoadError::new(
@@ -749,7 +850,7 @@ mod tests {
         let line = "x".repeat(1024 * 1024 - 100);
         let mut messages = vec![(PageToBrowser::Console(line), &[][..]); 20];
         messages.push((rendered(0, 0), &[]));
-        let page = answers(&messages).1.unwrap();
+        let page = answers(&messages).2;
         assert_eq!(page.console.len(), 16);
         assert!(page.warnings.is_empty());
     }

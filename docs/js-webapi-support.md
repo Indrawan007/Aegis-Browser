@@ -70,15 +70,24 @@ This document records the JavaScript runtime and Web API subset implemented by
   `signal`; objects with `handleEvent`; `on…` members and attributes
 - `Event`, `CustomEvent`, and the common event classes; `AbortController`
 - `readystatechange`, `DOMContentLoaded`, `load`, and `pageshow`; `load` and
-  `error` on external scripts; `hashchange`
+  `error` on external scripts, stylesheets, and images
+- `WebContext::click` sends the pointer and mouse events of a click and does what
+  follows, unless a script prevents it: links, checkboxes, radio buttons, labels,
+  `<details>`, and the `submit` and `reset` events of forms
+- `scroll`, `resize`, `change` of `matchMedia`, `hashchange`, and `popstate`
 
 ### Window
 
-- `location` (only `hash` can be changed), `history` within the origin,
-  `navigator`, `screen`, the size of the window, `matchMedia`
+- `location` and `history`. The page does not leave by itself: the host gets its
+  wishes from `take_navigations` and decides. `pushState` and `replaceState` only
+  accept addresses of the same origin, with the same user name.
+- `navigator`, `screen`, the size of the window, `matchMedia`
+- `scrollTo`, `scrollBy`, `scrollIntoView` (always at once, never animated), and
+  `scrollTop` of the page
 - `localStorage` and `sessionStorage` (5 Mi characters each), `document.cookie`
 - `setTimeout`, `setInterval`, `requestAnimationFrame`, `requestIdleCallback`,
-  `queueMicrotask`, and `performance` on a virtual clock (`advance_time`)
+  `queueMicrotask`, and `performance` on a virtual clock (`advance_time` while
+  the page loads, `skip_time` with the real time afterwards)
 - `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `CSS`, `console`
 - `IntersectionObserver`, which reports everything as visible
 
@@ -144,7 +153,8 @@ This document records the JavaScript runtime and Web API subset implemented by
   `ResizeObserver` never calls back.
 - `NodeList`, `HTMLCollection`, and `attributes` keep the state at the time of the
   call.
-- Scripts cannot leave the page: links, forms, `location`, and `open` do nothing.
+- Forms send the `submit` event, but nothing else happens. `open` does nothing.
+- There are no events for the keyboard, focus, or movements of the mouse.
 - `document.write` puts its text before the running script. The whole document is
   already parsed when the first script runs.
 - `RegExp.$1` to `RegExp.$9` and `RegExp.lastMatch` exist, but not the other

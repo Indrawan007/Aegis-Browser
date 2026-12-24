@@ -152,11 +152,11 @@ const HTMLImageElement = defineElement('HTMLImageElement', 'img', {
   flags: 'isMap', urls: 'src', numbers: 'width height',
 });
 Object.defineProperties(HTMLImageElement.prototype, Object.getOwnPropertyDescriptors({
-  // Images load after the scripts.
-  get complete() { return !this.hasAttribute('src'); },
+  // Images load after the first scripts, and only those in the document.
+  get complete() { return !this.getAttribute('src') || host.imageSize(handleOf(this)) !== null; },
   get currentSrc() { return this.src; },
-  get naturalWidth() { return 0; },
-  get naturalHeight() { return 0; },
+  get naturalWidth() { return host.imageSize(handleOf(this))?.[0] ?? 0; },
+  get naturalHeight() { return host.imageSize(handleOf(this))?.[1] ?? 0; },
   decode() { return Promise.resolve(); },
 }));
 define('Image', function Image(width, height) {
@@ -255,6 +255,7 @@ defineElement('HTMLTableCaptionElement', 'caption');
 // Forms. The state of a control is kept in its attributes, where the style and
 // the layout look for it.
 
+const SubmitEvent = defineEvent('SubmitEvent', Event, { submitter: null });
 const HTMLFormElement = defineElement('HTMLFormElement', 'form', {
   text: 'name method target enctype acceptCharset autocomplete rel', flags: 'noValidate',
   urls: 'action',
@@ -266,7 +267,9 @@ Object.defineProperties(HTMLFormElement.prototype, Object.getOwnPropertyDescript
   get length() { return this.elements.length; },
   checkValidity() { return true; },
   reportValidity() { return true; },
-  requestSubmit() { fire(this, 'submit', { bubbles: true, cancelable: true }); },
+  requestSubmit(submitter = null) {
+    fire(this, 'submit', { bubbles: true, cancelable: true, submitter }, SubmitEvent);
+  },
   submit() {},
   reset() { fire(this, 'reset', { bubbles: true, cancelable: true }); },
 }));

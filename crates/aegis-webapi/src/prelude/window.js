@@ -37,7 +37,7 @@ class Document extends Node {
   get cookie() { return [...cookies].map((pair) => pair.join('=')).join('; '); }
   set cookie(text) { setCookie(String(text)); }
   get location() { return this === document ? location : null; }
-  set location(url) {}
+  set location(url) { if (this === document) location.assign(url); }
 
   createElement(name) { return wrap(host.createElement(String(name))); }
   createElementNS(namespace, name) {
@@ -149,25 +149,73 @@ const setCookie = (text) => {
   else if (cookies.has(name) || cookies.size < 256) cookies.set(name, value.slice(0, 4096));
 };
 
-// Location and history. Scripts cannot leave the page.
+// Location and history. The browser decides where the page can go.
+
+/** What scripts stored with an address in the history. */
+const historyStates = new Map();
+let historyLength = 1;
+
+/** Give the page another address of its own origin. */
+const showAddress = (url, replaces) => {
+  pageUrl = url;
+  if (!replaces) historyLength = Math.min(historyLength + 1, 50);
+  host.navigate(replaces ? 'replaceAddress' : 'pushAddress', url.href);
+};
+
+const tellHashChange = (oldURL) => {
+  const newURL = pageUrl.href;
+  if (oldURL !== newURL) {
+    setTimeout(() => fire(globalThis, 'hashchange', { oldURL, newURL }, HashChangeEvent));
+  }
+};
+
+const withoutHash = (url) => url.href.split('#', 1)[0];
+
+/** Go to an address, which can be a place in this page. */
+const openUrl = (url, replaces = false) => {
+  if (url.protocol === 'javascript:') {
+    guarded('address', () => (0, eval)(decodeURIComponent(url.href.slice('javascript:'.length))));
+    return;
+  }
+  if (url.href.includes('#') && withoutHash(url) === withoutHash(pageUrl)) {
+    openPlace(url, replaces);
+  } else {
+    host.navigate(replaces ? 'replace' : 'open', url.href);
+  }
+};
+
+const openPlace = (url, replaces) => {
+  const oldURL = pageUrl.href;
+  showAddress(url, replaces || url.href === oldURL);
+  host.scrollToFragment(url.hash.slice(1));
+  tellHashChange(oldURL);
+};
+
+const parseTarget = (url) => {
+  const target = URL.parse(url, pageUrl);
+  if (!target) throw new DOMException(`"${url}" is not an address`, 'SyntaxError');
+  return target;
+};
 
 class Location {
-  assign() {}
-  replace() {}
-  reload() {}
+  assign(url) { openUrl(parseTarget(url)); }
+  replace(url) { openUrl(parseTarget(url), true); }
+  reload() { host.navigate('reload', ''); }
   toString() { return this.href; }
 }
 for (const part of URL_PARTS.filter((part) => !['username', 'password'].includes(part))) {
   Object.defineProperty(Location.prototype, part, {
     get() { return pageUrl[part]; },
     set(value) {
-      if (part !== 'hash') return;
-      const oldURL = pageUrl.href;
-      pageUrl.hash = value;
-      const newURL = pageUrl.href;
-      if (oldURL !== newURL) {
-        setTimeout(() => fire(globalThis, 'hashchange', { oldURL, newURL }, HashChangeEvent));
+      if (part === 'origin') return;
+      if (part === 'href') {
+        this.assign(value);
+        return;
       }
+      const url = new URL(pageUrl);
+      url[part] = value;
+      if (part !== 'hash') openUrl(url);
+      else if (url.href !== pageUrl.href) openPlace(url, false);
     },
     enumerable: true,
     configurable: true,
@@ -176,31 +224,34 @@ for (const part of URL_PARTS.filter((part) => !['username', 'password'].includes
 defineClass('Location', Location);
 const location = new Location();
 Object.defineProperty(globalThis, 'location', {
-  get: () => location, set() {}, enumerable: true, configurable: true,
+  get: () => location, set(url) { location.assign(url); }, enumerable: true, configurable: true,
 });
 
 class History {
-  #states = [null];
-
-  get length() { return this.#states.length; }
-  get state() { return this.#states.at(-1); }
+  get length() { return historyLength; }
+  get state() { return historyStates.get(pageUrl.href) ?? null; }
   get scrollRestoration() { return 'auto'; }
   set scrollRestoration(value) {}
 
-  #go(state, url) {
-    if (url === undefined || url === null) return state;
-    const next = new URL(url, pageUrl);
-    if (next.origin !== pageUrl.origin) {
+  #go(state, url, replaces) {
+    const next = new URL(url ?? pageUrl, pageUrl);
+    if (['origin', 'username', 'password'].some((part) => next[part] !== pageUrl[part])) {
       throw new DOMException('the address belongs to another origin', 'SecurityError');
     }
-    pageUrl = next;
-    return state;
+    showAddress(next, replaces);
+    historyStates.delete(next.href);
+    historyStates.set(next.href, state ?? null);
+    if (historyStates.size > 100) historyStates.delete(historyStates.keys().next().value);
   }
-  pushState(state, _, url) { this.#states.push(this.#go(state, url)); }
-  replaceState(state, _, url) { this.#states[this.#states.length - 1] = this.#go(state, url); }
-  back() {}
-  forward() {}
-  go() {}
+  pushState(state, _, url) { this.#go(state, url, false); }
+  replaceState(state, _, url) { this.#go(state, url, true); }
+  back() { this.go(-1); }
+  forward() { this.go(1); }
+  go(steps) {
+    steps = Math.trunc(Number(steps)) || 0;
+    if (steps === 0) location.reload();
+    else host.navigate('go', String(steps));
+  }
 }
 defineClass('History', History);
 define('history', new History());
@@ -347,13 +398,25 @@ define('performance', new Performance());
 
 // Viewport.
 
+let checkMedia;
 class MediaQueryList extends EventTarget {
   #media;
+  #matched;
 
   constructor(key, media) {
     if (key !== constructing) throw new TypeError('Illegal constructor');
     super();
     this.#media = media;
+    this.#matched = this.matches;
+  }
+
+  static {
+    checkMedia = (list) => {
+      const { media, matches } = list;
+      if (matches === list.#matched) return;
+      list.#matched = matches;
+      fire(list, 'change', { media, matches }, MediaQueryListEvent);
+    };
   }
 
   get media() { return this.#media; }
@@ -363,7 +426,17 @@ class MediaQueryList extends EventTarget {
 }
 defineHandlers(MediaQueryList.prototype, 'change');
 defineClass('MediaQueryList', MediaQueryList);
-define('matchMedia', (media) => new MediaQueryList(constructing, String(media)));
+/** Each query has one list, which the browser finds again when the viewport changes. */
+const mediaLists = new Map();
+define('matchMedia', (media) => {
+  media = String(media);
+  let list = mediaLists.get(media);
+  if (!list) {
+    list = new MediaQueryList(constructing, media);
+    if (mediaLists.size < 1024) mediaLists.set(media, list);
+  }
+  return list;
+});
 
 /** The page is painted as a whole, so everything counts as visible. */
 class IntersectionObserver {
@@ -485,17 +558,18 @@ Object.setPrototypeOf(globalThis, Window.prototype);
 for (const name of ['window', 'self', 'frames', 'parent', 'top']) define(name, globalThis);
 for (const [name, value] of Object.entries({
   closed: false, crossOriginIsolated: false, devicePixelRatio: 1, frameElement: null, length: 0,
-  name: '', opener: null, pageXOffset: 0, pageYOffset: 0, screenLeft: 0, screenTop: 0, screenX: 0,
-  screenY: 0, scrollX: 0, scrollY: 0, status: '',
+  name: '', opener: null, screenLeft: 0, screenTop: 0, screenX: 0, screenY: 0, status: '',
 })) {
   define(name, value);
 }
 for (const name of [
-  'alert', 'blur', 'close', 'focus', 'moveTo', 'print', 'resizeTo', 'scroll', 'scrollBy',
-  'scrollTo', 'stop',
+  'alert', 'blur', 'close', 'focus', 'moveTo', 'print', 'resizeTo', 'stop',
 ]) {
   define(name, () => {});
 }
+define('scroll', (...place) => scrollPage(place));
+define('scrollTo', (...place) => scrollPage(place));
+define('scrollBy', (...way) => scrollPage(way, host.scroll()));
 define('confirm', () => false);
 define('getSelection', () => null);
 define('open', () => null);
@@ -514,6 +588,10 @@ defineGetters({
   innerHeight: () => host.viewport()[1],
   outerWidth: () => host.viewport()[0],
   outerHeight: () => host.viewport()[1],
+  scrollX: () => host.scroll()[0],
+  scrollY: () => host.scroll()[1],
+  pageXOffset: () => host.scroll()[0],
+  pageYOffset: () => host.scroll()[1],
   isSecureContext: () => pageUrl.protocol === 'https:',
   origin: () => pageUrl.origin,
 });
@@ -529,6 +607,87 @@ Object.defineProperties(Screen.prototype, Object.getOwnPropertyDescriptors({
 }));
 defineClass('Screen', Screen);
 define('screen', new Screen());
+
+// Clicks, and what the browser does after them.
+
+const CLICK = { bubbles: true, cancelable: true, composed: true, view: globalThis };
+
+/** Elements whose click did not end yet. */
+const clicked = new Set();
+
+const radioGroup = (radio) => {
+  const root = radio.form ?? radio.getRootNode();
+  const others = [...root.querySelectorAll('input')].filter((other) => (
+    other.type === 'radio' && other.name === radio.name && other.form === radio.form
+  ));
+  return new Set([radio, ...others]);
+};
+
+/** Change a checkbox or a radio button. Returns how to undo it. */
+const toggle = (input) => {
+  const { type } = input;
+  if (type !== 'checkbox' && type !== 'radio') return null;
+  const group = type === 'radio' && input.name ? radioGroup(input) : [input];
+  const before = Array.from(group, (other) => [other, other.checked]);
+  const isChecked = type === 'radio' || !input.checked;
+  for (const other of group) other.checked = other === input && isChecked;
+  if (before.every(([other, wasChecked]) => other.checked === wasChecked)) return null;
+  return () => {
+    for (const [other, wasChecked] of before) other.checked = wasChecked;
+  };
+};
+
+const press = (button) => {
+  const { form } = button;
+  const isOther = button.localName === 'input' && !['submit', 'image', 'reset'].includes(button.type);
+  if (!form || isOther) return;
+  if (button.type === 'reset') form.reset();
+  else if (button.type !== 'button') form.requestSubmit(button);
+};
+
+const openSummary = (summary) => {
+  const details = summary.parentElement;
+  if (details?.localName !== 'details') return;
+  if (details.children.find((child) => child.localName === 'summary') !== summary) return;
+  details.open = !details.open;
+  setTimeout(() => fire(details, 'toggle'));
+};
+
+/** Send a click and do what the element is for. Returns false if prevented. */
+function clickOn(target, event) {
+  const element = target.closest('a[href], area[href], button, input, label, select, summary, textarea');
+  const isControl = element?.matches('button, input, select, textarea');
+  if (isControl && (element.disabled || element.closest('fieldset[disabled]'))) return true;
+  if (clicked.has(target)) return true;
+  clicked.add(target);
+  const undo = element?.localName === 'input' ? toggle(element) : null;
+  try {
+    if (!dispatch(target, event)) {
+      undo?.();
+      return false;
+    }
+    if (undo) {
+      fire(element, 'input', { bubbles: true, composed: true });
+      fire(element, 'change', { bubbles: true });
+    }
+    switch (element?.localName) {
+      case 'a':
+      case 'area': {
+        const url = URL.parse(element.href);
+        if (url) openUrl(url);
+        break;
+      }
+      case 'button':
+      case 'input': press(element); break;
+      case 'label': element.control?.click(); break;
+      case 'summary': openSummary(element); break;
+      default:
+    }
+    return true;
+  } finally {
+    clicked.delete(target);
+  }
+}
 
 // What the browser calls.
 
@@ -563,4 +722,31 @@ host.setHooks(
     }
   },
   finishFetch,
+  function click(handle, clientX, clientY) {
+    const target = wrap(handle);
+    const [scrollX, scrollY] = host.scroll();
+    const init = {
+      ...CLICK, detail: 1, clientX, clientY, screenX: clientX, screenY: clientY,
+      pageX: clientX + scrollX, pageY: clientY + scrollY,
+    };
+    const pointer = { ...init, detail: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    const hasMouse = fire(target, 'pointerdown', { ...pointer, buttons: 1 }, PointerEvent);
+    if (hasMouse) fire(target, 'mousedown', { ...init, buttons: 1 }, MouseEvent);
+    fire(target, 'pointerup', pointer, PointerEvent);
+    if (hasMouse) fire(target, 'mouseup', init, MouseEvent);
+    clickOn(target, createTrusted('click', { ...pointer, detail: 1 }, PointerEvent));
+  },
+  function resize() {
+    fire(globalThis, 'resize');
+    for (const list of mediaLists.values()) checkMedia(list);
+  },
+  function scroll() {
+    fire(document, 'scroll', { bubbles: true });
+  },
+  function returnTo(url) {
+    const oldURL = pageUrl.href;
+    pageUrl = new URL(url);
+    fire(globalThis, 'popstate', { state: history.state }, PopStateEvent);
+    if (withoutHash(new URL(oldURL)) === withoutHash(pageUrl)) tellHashChange(oldURL);
+  },
 );

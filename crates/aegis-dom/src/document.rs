@@ -208,7 +208,7 @@ impl Document {
 
         self.node_mut(parent)?.children.insert(index, child);
         self.node_mut(child)?.parent = Some(parent);
-        self.dirty.insert(DirtyFlags::ALL);
+        self.mark_changed(parent);
         Ok(child)
     }
 
@@ -223,7 +223,6 @@ impl Document {
             });
         }
         self.detach_from_parent(parent, child)?;
-        self.dirty.insert(DirtyFlags::ALL);
         Ok(child)
     }
 
@@ -237,7 +236,7 @@ impl Document {
                     if let NodeKind::Text(existing) = &mut self.node_mut(last)?.kind {
                         existing.push_str(text);
                     }
-                    self.dirty.insert(DirtyFlags::ALL);
+                    self.mark_changed(parent);
                 }
                 return Ok(last);
             }
@@ -276,8 +275,22 @@ impl Document {
                 self.free.push(id.index);
             }
         }
-        self.dirty.insert(DirtyFlags::ALL);
         Ok(())
+    }
+
+    /// Remember that the page looks different when `node` belongs to it. Nobody
+    /// sees changes to trees that are not in the document.
+    fn mark_changed(&mut self, node: NodeId) {
+        if self.dirty.contains(DirtyFlags::ALL) {
+            return;
+        }
+        let mut current = node;
+        while let Some(parent) = self.node(current).ok().and_then(|node| node.parent) {
+            current = parent;
+        }
+        if current == self.root {
+            self.dirty.insert(DirtyFlags::ALL);
+        }
     }
 
     fn detach_from_parent(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
@@ -294,6 +307,7 @@ impl Document {
         };
         parent_node.children.remove(position);
         self.node_mut(child)?.parent = None;
+        self.mark_changed(parent);
         Ok(())
     }
 
@@ -465,6 +479,9 @@ impl Document {
             .iter_mut()
             .find(|attribute| attribute.name == normalized)
         {
+            if existing.value == value {
+                return Ok(());
+            }
             existing.value = value.to_owned();
         } else {
             data.attributes.push(Attribute {
@@ -472,7 +489,7 @@ impl Document {
                 value: value.to_owned(),
             });
         }
-        self.dirty.insert(DirtyFlags::ALL);
+        self.mark_changed(element);
         Ok(())
     }
 
@@ -497,7 +514,7 @@ impl Document {
             return Ok(false);
         };
         data.attributes.remove(position);
-        self.dirty.insert(DirtyFlags::ALL);
+        self.mark_changed(element);
         Ok(true)
     }
 
@@ -557,22 +574,17 @@ impl Document {
     /// reference them. On text/comment nodes this replaces their data.
     pub fn set_text_content(&mut self, node: NodeId, text: &str) -> Result<(), DomError> {
         match &self.node(node)?.kind {
-            NodeKind::Text(_) | NodeKind::Comment(_) => {
+            NodeKind::Text(data) | NodeKind::Comment(data) => {
+                if data == text {
+                    return Ok(());
+                }
                 match &mut self.node_mut(node)?.kind {
-                    NodeKind::Text(data) | NodeKind::Comment(data) => data.clear(),
+                    NodeKind::Text(data) | NodeKind::Comment(data) => text.clone_into(data),
                     NodeKind::Document | NodeKind::Doctype(_) | NodeKind::Element(_) => {
                         unreachable!("node kind checked above");
                     }
                 }
-                if !text.is_empty() {
-                    match &mut self.node_mut(node)?.kind {
-                        NodeKind::Text(data) | NodeKind::Comment(data) => data.push_str(text),
-                        NodeKind::Document | NodeKind::Doctype(_) | NodeKind::Element(_) => {
-                            unreachable!("node kind checked above");
-                        }
-                    }
-                }
-                self.dirty.insert(DirtyFlags::ALL);
+                self.mark_changed(node);
                 Ok(())
             }
             NodeKind::Element(_) => {
@@ -583,8 +595,6 @@ impl Document {
                 if !text.is_empty() {
                     let text_node = self.create_text(text);
                     self.append_child(node, text_node)?;
-                } else {
-                    self.dirty.insert(DirtyFlags::ALL);
                 }
                 Ok(())
             }

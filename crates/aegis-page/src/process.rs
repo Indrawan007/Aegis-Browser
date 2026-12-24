@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{StdinLock, StdoutLock};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{FetchRequest, FetchResponse, Url};
@@ -12,17 +13,20 @@ use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document};
 use aegis_ipc::page::{
-    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView, RenderPage,
-    ViewChange,
+    Action, BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, Navigation, PageToBrowser,
+    PageWishes, RenderPage, ViewChange,
 };
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_layout::Viewport;
-use aegis_renderer::{LoadedImage, RenderError, Renderer, load_image};
+use aegis_renderer::{LinkedStylesheet, LoadedImage, RenderError, Renderer, load_image};
 use aegis_security::{LinuxSandbox, SandboxEnforcer, SandboxProfile};
-use aegis_webapi::{ModuleSource, ReadyState, ScriptFile, ScriptLoader, WebContext, WebError};
+use aegis_webapi::{
+    FetchId, ModuleSource, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebContext,
+    WebError,
+};
 
 use crate::data_url;
-use crate::view::{find_link, scroll_to_fragment, view_of};
+use crate::view::{find_link, scroll_to_fragment, scroll_to_node, view_of};
 
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
@@ -43,6 +47,9 @@ const MAX_SCRIPT_ROUNDS: usize = 8;
 const SETTLE_MS: u64 = 1_000;
 const SETTLE_STEP_MS: u64 = 10;
 const MAX_TIMER_CALLBACKS_PER_STEP: usize = 256;
+/// Scripts can change a page again when they learn what happened to it. More of
+/// that has to wait until the browser lets the page continue.
+const MAX_UPDATE_ROUNDS: usize = 4;
 /// Deeply nested pages recurse through layout and script execution, which can
 /// exceed the stack of the main thread.
 const STACK_BYTES: usize = 64 * 1024 * 1024;
@@ -87,77 +94,48 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
         });
     };
     let browser = Rc::new(RefCell::new(Browser::new(channel)));
-    let result = render(&page, &html, &browser);
-    let channel = &mut browser.borrow_mut().channel;
-    let mut renderer = match result {
-        Ok(output) => {
-            for line in &output.console {
-                channel.send(&PageToBrowser::Console(shorten(line)), &[])?;
-            }
-            for line in &output.warnings {
-                channel.send(&PageToBrowser::Warning(shorten(line)), &[])?;
-            }
-            send_picture(channel, &output.image, view_of(&output.renderer))?;
-            output.renderer
+    let result = OpenPage::render(&page, &html, &browser);
+    let mut page = match result.and_then(|page| Ok((page.picture()?, page))) {
+        Ok((image, mut page)) => {
+            page.answer(Some(&image))?;
+            page
         }
-        Err(error) => return send_failure(channel, &error),
+        Err(error) => return browser.borrow_mut().fail(&error),
     };
-    // The browser closes a page by leaving.
-    while let Ok((message, _)) = channel.receive(|_| 0) {
+    loop {
+        let received = browser.borrow_mut().channel.receive(|_| 0);
+        // The browser closes a page by leaving.
+        let Ok((message, _)) = received else {
+            return Ok(());
+        };
         match message {
-            BrowserToPage::View(change) => match change_view(&mut renderer, change) {
-                Ok(image) => send_picture(channel, &image, view_of(&renderer))?,
-                Err(error) => return send_failure(channel, &error),
-            },
+            BrowserToPage::Continue {
+                action,
+                elapsed_ms,
+                finished,
+            } => {
+                // Some can be files of the page.
+                page.needs_files |= !finished.is_empty();
+                browser.borrow_mut().arrived.extend(finished);
+                match page.act(action, elapsed_ms.into()) {
+                    Ok(image) => page.answer(image.as_ref())?,
+                    Err(error) => return browser.borrow_mut().fail(&error),
+                }
+            }
             BrowserToPage::FindLink { x, y } => {
-                let link = find_link(&renderer, &page.url, x as f32, y as f32);
+                let link = find_link(&page.renderer, &page.address, x as f32, y as f32);
                 // One that is extremely long.
                 let link = link.filter(|link| link.as_str().len() <= MAX_LINK_BYTES);
-                channel.send(&PageToBrowser::Link(link), &[])?;
+                let answer = PageToBrowser::Link(link);
+                browser.borrow_mut().channel.send(&answer, &[])?;
             }
             // The page did not ask for anything.
-            _ => break,
+            _ => return Ok(()),
         }
     }
-    Ok(())
 }
 
 type BrowserChannel = Channel<StdinLock<'static>, StdoutLock<'static>>;
-
-fn send_picture(
-    channel: &mut BrowserChannel,
-    image: &RasterImage,
-    view: PageView,
-) -> Result<(), IpcError> {
-    let message = PageToBrowser::Rendered {
-        width: image.width(),
-        height: image.height(),
-        view,
-    };
-    channel.send(&message, &image.to_rgba8())
-}
-
-fn send_failure(channel: &mut BrowserChannel, error: &RenderFailure) -> Result<(), IpcError> {
-    channel.send(&PageToBrowser::Failed(shorten(&error.to_string())), &[])
-}
-
-/// Draw another part of the page, or the page at another size.
-fn change_view(renderer: &mut Renderer, change: ViewChange) -> Result<RasterImage, RenderFailure> {
-    match change {
-        ViewChange::Resize { width, height } => {
-            renderer.set_viewport(Viewport::new(width as f32, height as f32));
-        }
-        ViewChange::ScrollTo { x, y } => {
-            renderer.scroll_viewport_to(x as f32, y as f32);
-        }
-        ViewChange::ScrollAt { x, y, dx, dy } => {
-            renderer.scroll_at(x as f32, y as f32, dx as f32, dy as f32);
-        }
-        ViewChange::ScrollToFragment(fragment) => scroll_to_fragment(renderer, &fragment),
-    }
-    renderer.render()?;
-    Ok(renderer.rasterize()?)
-}
 
 fn shorten(line: &str) -> String {
     line.chars().take(MAX_LINE_CHARS).collect()
@@ -171,6 +149,10 @@ struct Browser {
     prepared: HashMap<(FileKind, Url), u32>,
     /// Modules that the runtime does not load again.
     modules: HashSet<(FileKind, Url)>,
+    /// Requests whose answers are there.
+    arrived: HashSet<u32>,
+    /// Whether the page is shown already. It must not wait for files then.
+    is_open: bool,
 }
 
 impl Browser {
@@ -180,7 +162,14 @@ impl Browser {
             next_id: 0,
             prepared: HashMap::new(),
             modules: HashSet::new(),
+            arrived: HashSet::new(),
+            is_open: false,
         }
+    }
+
+    fn fail(&mut self, error: &RenderFailure) -> Result<(), IpcError> {
+        let reason = shorten(&error.to_string());
+        self.channel.send(&PageToBrowser::Failed(reason), &[])
     }
 
     /// Send a request without waiting for its answer. Returns its number.
@@ -197,7 +186,25 @@ impl Browser {
         Ok(id)
     }
 
+    /// Start to load a file, unless that happened already. Returns whether
+    /// [`Self::load`] can be called now.
+    fn request(&mut self, url: &Url, kind: FileKind) -> bool {
+        self.prepare(url.clone(), kind);
+        let id = self.prepared.get(&(kind, url.clone()));
+        !self.is_open || id.is_none_or(|id| self.arrived.contains(id))
+    }
+
+    /// Whether scripts can run without waiting for files of theirs.
+    fn has_scripts(&self) -> bool {
+        let mut files = self.prepared.iter();
+        !self.is_open
+            || files.all(|((kind, _), id)| {
+                matches!(kind, FileKind::Image | FileKind::Stylesheet) || self.arrived.contains(id)
+            })
+    }
+
     fn wait(&mut self, id: u32) -> Result<(BrowserToPage, Vec<u8>), LoadError> {
+        self.arrived.remove(&id);
         self.channel
             .send(&PageToBrowser::Wait(id), &[])
             .map_err(LoadError::new)?;
@@ -212,6 +219,9 @@ impl Browser {
     /// prepared together load at the same time.
     fn prepare(&mut self, url: Url, kind: FileKind) {
         let key = (kind, url);
+        if self.is_open && self.prepared.len() >= MAX_PREPARED {
+            self.drop_unused();
+        }
         // The data in such an address is there already.
         if key.1.scheme() == "data"
             || self.prepared.len() >= MAX_PREPARED
@@ -224,6 +234,15 @@ impl Browser {
         // Otherwise there is an error when the file is needed.
         if let Ok(id) = self.start(|id| PageToBrowser::Load { id, url, kind }, &[]) {
             self.prepared.insert(key, id);
+        }
+    }
+
+    /// Forget files that arrived when nothing needed them anymore.
+    fn drop_unused(&mut self) {
+        let unused = self.prepared.extract_if(|_, id| self.arrived.contains(id));
+        for (_, id) in unused.collect::<Vec<_>>() {
+            // Without an answer, the page ends soon.
+            let _ = self.wait(id);
         }
     }
 
@@ -313,98 +332,467 @@ fn decode_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-struct Output {
-    image: RasterImage,
+/// A page with its scripts, which live as long as the page.
+struct OpenPage {
+    /// The address that relative ones refer to.
+    url: Url,
+    /// The address that the user sees. Scripts can change it.
+    address: Url,
+    browser: Rc<RefCell<Browser>>,
+    context: WebContext,
+    /// Has the document while no scripts run.
     renderer: Renderer,
-    console: Vec<String>,
+    stylesheets: HashMap<Url, Option<Arc<LinkedStylesheet>>>,
+    images: ImageCache,
+    /// The addresses in `<img>` elements whose images are shown, or failed.
+    shown_images: HashMap<NodeId, String>,
+    /// Links whose files are there.
+    told_links: HashSet<(NodeId, String)>,
+    /// Requests of scripts with the numbers that the browser knows.
+    fetches: Vec<(FetchId, u32, String)>,
+    /// Files arrived, or others can be necessary now.
+    needs_files: bool,
+    navigations: Vec<Navigation>,
     warnings: Vec<String>,
 }
 
-/// Run the scripts of a page and draw it.
-fn render(
-    page: &RenderPage,
-    html: &[u8],
-    browser: &Rc<RefCell<Browser>>,
-) -> Result<Output, RenderFailure> {
-    let page_url = &page.url;
-    let document = parse_document(&decode_text(html))?;
-    let viewport = Viewport::new(page.width as f32, page.height as f32);
-    prepare_links(&document, page_url, viewport, &mut browser.borrow_mut())?;
+impl OpenPage {
+    /// Run the scripts of a page and draw it.
+    fn render(
+        page: &RenderPage,
+        html: &[u8],
+        browser: &Rc<RefCell<Browser>>,
+    ) -> Result<Self, RenderFailure> {
+        let document = parse_document(&decode_text(html))?;
+        let viewport = Viewport::new(page.width as f32, page.height as f32);
+        prepare_links(&document, &page.url, viewport, &mut browser.borrow_mut())?;
 
-    let mut context = WebContext::new(document)?;
-    context.set_page(page_url, viewport.width, viewport.height);
-    let script_loader = Rc::clone(browser);
-    context.set_script_loader(script_loader);
-    run_scripts(&mut context, browser)?;
-    let mut warnings = context.take_errors();
-    let console = context
-        .console_messages()
-        .into_iter()
-        .map(|message| format!("{:?}: {}", message.level, message.text))
-        .collect();
-    let mut document = std::mem::replace(&mut *context.document_mut(), Document::new());
-    drop(context);
-    let loader = &mut *browser.borrow_mut();
+        let mut context = WebContext::new(document)?;
+        context.set_page(&page.url, viewport.width, viewport.height);
+        let script_loader = Rc::clone(browser);
+        context.set_script_loader(script_loader);
+        run_scripts(&mut context, browser)?;
 
-    let stylesheets = inline_stylesheets(&mut document, page_url, viewport, loader, &mut warnings)?;
-
-    let mut images = ImageLoader::new(loader);
-    let content = load_images(&document, page_url, &mut images, &mut warnings)?;
-
-    let mut renderer = Renderer::new(viewport);
-    // Scripts ran, so fallback content must not be shown.
-    renderer.add_author_css("noscript { display: none; }");
-    renderer.load_document(document);
-    for (style, url) in stylesheets {
-        renderer.set_stylesheet_url(style, url);
+        let mut renderer = Renderer::new(viewport);
+        // Scripts ran, so fallback content must not be shown.
+        renderer.add_author_css("noscript { display: none; }");
+        renderer.load_document(Document::new());
+        let mut open = Self {
+            url: page.url.clone(),
+            address: page.url.clone(),
+            browser: Rc::clone(browser),
+            context,
+            renderer,
+            stylesheets: HashMap::new(),
+            images: ImageCache::default(),
+            shown_images: HashMap::new(),
+            told_links: HashSet::new(),
+            fetches: Vec::new(),
+            needs_files: true,
+            navigations: Vec::new(),
+            warnings: Vec::new(),
+        };
+        open.move_document();
+        open.update()?;
+        if page.full_page {
+            open.grow(viewport)?;
+        }
+        browser.borrow_mut().is_open = true;
+        Ok(open)
     }
-    for (node, image) in content {
-        renderer.set_image(node, image);
-    }
-    renderer.render()?;
-    if page.full_page {
-        let content = renderer
-            .layout()
-            .map_or(0.0, |layout| layout.document_height())
-            .ceil();
+
+    /// Make the page as tall as its content.
+    fn grow(&mut self, viewport: Viewport) -> Result<(), RenderFailure> {
+        let layout = self.renderer.layout();
+        let content = layout.map_or(0.0, |layout| layout.document_height().ceil());
         let limit = MAX_RASTER_DIMENSION as f32;
         if content > limit {
-            warnings.push(format!(
+            self.warnings.push(format!(
                 "the page is {content} px tall; the image stops at {MAX_RASTER_DIMENSION} px"
             ));
         }
-        renderer.set_viewport(Viewport::new(
-            viewport.width,
-            content.clamp(viewport.height, limit),
-        ));
-        renderer.render()?;
+        let height = content.clamp(viewport.height, limit);
+        self.renderer
+            .set_viewport(Viewport::new(viewport.width, height));
+        self.update()?;
+        Ok(())
     }
-    // Only now it is known which of the images in stylesheets are needed. They
-    // do not change the layout.
-    let missing: Vec<_> = renderer
-        .missing_style_images()
-        .into_iter()
-        .map(|url| {
-            let base = url.base.as_deref().and_then(|base| Url::parse(base).ok());
-            (url, base.unwrap_or_else(|| page_url.clone()))
-        })
-        .collect();
-    for (url, base) in &missing {
-        images.prepare(&url.url, base);
-    }
-    for (url, base) in missing {
-        if let Some(image) = images.load(&url.url, &base, &mut warnings) {
-            renderer.set_style_image(url, image);
+
+    /// Move the document from the renderer to the scripts, or back.
+    fn move_document(&mut self) {
+        if let Some(document) = self.renderer.document_mut() {
+            std::mem::swap(document, &mut *self.context.document_mut());
         }
     }
-    renderer.render()?;
 
-    Ok(Output {
-        image: renderer.rasterize()?,
-        renderer,
-        console,
-        warnings,
-    })
+    /// Do something that can run scripts.
+    fn with_scripts<T>(&mut self, work: impl FnOnce(&mut WebContext) -> T) -> T {
+        self.move_document();
+        let result = work(&mut self.context);
+        self.move_document();
+        result
+    }
+
+    /// Do what the user wants and what is due. Returns the image if it changed.
+    fn act(
+        &mut self,
+        action: Action,
+        elapsed_ms: u64,
+    ) -> Result<Option<RasterImage>, RenderFailure> {
+        // The time passed before the action, so that scripts measure right.
+        self.context.skip_time(elapsed_ms);
+        match action {
+            Action::None => {}
+            Action::View(change) => self.change_view(change),
+            Action::Click { x, y } => {
+                let (x, y) = (x as f32, y as f32);
+                let target = self.renderer.element_at(x, y).or_else(|| {
+                    let document = self.renderer.document()?;
+                    document.document_element()
+                });
+                if let Some(target) = target {
+                    self.with_scripts(|context| context.click(target, x, y));
+                }
+            }
+        }
+        self.with_scripts(|context| context.run_due_timers(MAX_TIMER_CALLBACKS_PER_STEP))?;
+        self.finish_fetches();
+        let has_changed = self.update()?;
+        Ok(if has_changed {
+            Some(self.picture()?)
+        } else {
+            None
+        })
+    }
+
+    fn picture(&self) -> Result<RasterImage, RenderFailure> {
+        Ok(self.renderer.rasterize()?)
+    }
+
+    /// Draw another part of the page, or the page at another size.
+    fn change_view(&mut self, change: ViewChange) {
+        let renderer = &mut self.renderer;
+        match change {
+            ViewChange::Resize { width, height } => {
+                let (width, height) = (width as f32, height as f32);
+                renderer.set_viewport(Viewport::new(width, height));
+                // Media queries can ask for other stylesheets.
+                self.needs_files = true;
+                self.with_scripts(|context| context.resize(width, height));
+            }
+            ViewChange::ScrollTo { x, y } => {
+                renderer.scroll_viewport_to(x as f32, y as f32);
+            }
+            ViewChange::ScrollAt { x, y, dx, dy } => {
+                renderer.scroll_at(x as f32, y as f32, dx as f32, dy as f32);
+            }
+            ViewChange::ScrollToFragment(fragment) => scroll_to_fragment(renderer, &fragment),
+            ViewChange::Return { url, x, y } => {
+                renderer.scroll_viewport_to(x as f32, y as f32);
+                self.with_scripts(|context| context.return_to(&url));
+                self.address = url;
+            }
+        }
+    }
+
+    /// Bring the page up to date with its document. Returns whether it looks
+    /// different.
+    fn update(&mut self) -> Result<bool, RenderFailure> {
+        let mut has_changed = false;
+        for _ in 0..MAX_UPDATE_ROUNDS {
+            self.run_new_scripts()?;
+            let loaded = self.load_files()?;
+            has_changed |= self.draw()?;
+            for file in loaded {
+                self.with_scripts(|context| match file {
+                    LoadedFile::Image(node, size) => context.finish_image(node, size),
+                    LoadedFile::Link(node, is_ok) => context.tell_loaded(node, is_ok),
+                });
+            }
+            let scroll = self.renderer.layout().map(|it| it.viewport_scroll());
+            if let Some(scroll) = scroll {
+                self.with_scripts(|context| context.set_scroll(scroll.x, scroll.y));
+            }
+            self.start_fetches();
+            if !self.has_work() {
+                break;
+            }
+        }
+        Ok(has_changed)
+    }
+
+    /// Whether there is something to do without waiting for anything.
+    fn has_work(&self) -> bool {
+        self.renderer.needs_render()
+            || self.context.has_scroll_request()
+            || (self.context.has_new_scripts() && self.browser.borrow().has_scripts())
+    }
+
+    /// Run scripts that others inserted, once all of their files are there.
+    fn run_new_scripts(&mut self) -> Result<(), RenderFailure> {
+        if !self.context.has_new_scripts() {
+            return Ok(());
+        }
+        self.with_scripts(|context| context.prepare_document_scripts())?;
+        if self.browser.borrow().has_scripts() {
+            self.with_scripts(run_pending_scripts)?;
+        }
+        Ok(())
+    }
+
+    /// Use the files that the document refers to and that are there, and request
+    /// the others. Returns what scripts have to know.
+    fn load_files(&mut self) -> Result<Vec<LoadedFile>, RenderFailure> {
+        let mut loaded = Vec::new();
+        if !self.needs_files && !self.renderer.needs_render() {
+            return Ok(loaded);
+        }
+        self.needs_files = false;
+        self.load_stylesheets(&mut loaded)?;
+        self.load_images(&mut loaded)?;
+        Ok(loaded)
+    }
+
+    fn load_stylesheets(&mut self, loaded: &mut Vec<LoadedFile>) -> Result<(), RenderFailure> {
+        let Some(document) = self.renderer.document() else {
+            return Ok(());
+        };
+        let media = media_context(self.renderer.viewport());
+        let browser = &mut *self.browser.borrow_mut();
+        let mut links = Vec::new();
+        for node in document.descendants(document.root())? {
+            let Some(link) = stylesheet_link(document, node, &media) else {
+                continue;
+            };
+            match self.url.join(&link.href) {
+                Ok(url) => {
+                    // All of them load at the same time.
+                    if !self.stylesheets.contains_key(&url) {
+                        browser.request(&url, FileKind::Stylesheet);
+                    }
+                    links.push((node, link, url));
+                }
+                Err(error) => {
+                    if self.told_links.insert((node, link.href.clone())) {
+                        let href = shorten_url(&link.href);
+                        let warning = format!("failed to load stylesheet {href}: {error}");
+                        self.warnings.push(warning);
+                        loaded.push(LoadedFile::Link(node, false));
+                    }
+                }
+            }
+        }
+        let mut sheets = HashMap::new();
+        for (node, link, url) in links {
+            if !self.stylesheets.contains_key(&url) {
+                if !browser.request(&url, FileKind::Stylesheet) {
+                    continue;
+                }
+                let sheet = match browser.load(url.clone(), FileKind::Stylesheet) {
+                    Ok((address, text)) => Some(Arc::new(LinkedStylesheet {
+                        css: String::from_utf8_lossy(&text).into_owned(),
+                        url: address.into(),
+                    })),
+                    Err(error) => {
+                        let href = shorten_url(&link.href);
+                        let warning = format!("failed to load stylesheet {href}: {error}");
+                        self.warnings.push(warning);
+                        None
+                    }
+                };
+                self.stylesheets.insert(url.clone(), sheet);
+            }
+            let sheet = self.stylesheets.get(&url).and_then(Option::as_ref);
+            if self.told_links.insert((node, link.href)) {
+                loaded.push(LoadedFile::Link(node, sheet.is_some()));
+            }
+            if let Some(sheet) = sheet.filter(|_| link.applies) {
+                sheets.insert(node, Arc::clone(sheet));
+            }
+        }
+        self.renderer.set_linked_stylesheets(sheets);
+        Ok(())
+    }
+
+    /// Show the images of `<img src>` elements. One that fails leaves a warning and
+    /// a placeholder.
+    fn load_images(&mut self, loaded: &mut Vec<LoadedFile>) -> Result<(), RenderFailure> {
+        let Some(document) = self.renderer.document() else {
+            return Ok(());
+        };
+        let sources: HashMap<NodeId, String> = document
+            .descendants(document.root())?
+            .filter_map(|node| Some((node, image_source(document, node)?.to_owned())))
+            .collect();
+        let new: Vec<(NodeId, String)> = document
+            .descendants(document.root())?
+            .filter_map(|node| {
+                let source = sources.get(&node)?;
+                let is_new = self.shown_images.get(&node) != Some(source);
+                is_new.then(|| (node, source.clone()))
+            })
+            .collect();
+        let gone: Vec<NodeId> = self
+            .shown_images
+            .keys()
+            .filter(|node| !sources.contains_key(node))
+            .copied()
+            .collect();
+        for node in gone {
+            self.shown_images.remove(&node);
+            self.renderer.remove_image(node);
+            self.context.forget_image(node);
+        }
+
+        let browser = &mut *self.browser.borrow_mut();
+        let used = sources.values().filter_map(|src| self.url.join(src).ok());
+        self.images.make_room(|| used.collect());
+        for (_, src) in &new {
+            self.images.request(src, &self.url, browser);
+        }
+        for (node, src) in new {
+            // Until then, the image before stays visible.
+            if !self.images.request(&src, &self.url, browser) {
+                continue;
+            }
+            let image = self
+                .images
+                .load(&src, &self.url, browser, &mut self.warnings);
+            let size = image.as_ref().map(|image| {
+                let size = image.size();
+                (size.width.round() as u32, size.height.round() as u32)
+            });
+            match image {
+                Some(image) => self.renderer.set_image(node, image),
+                None => self.renderer.remove_image(node),
+            }
+            self.shown_images.insert(node, src);
+            loaded.push(LoadedFile::Image(node, size));
+        }
+        Ok(())
+    }
+
+    /// Render what changed. Returns whether something did.
+    fn draw(&mut self) -> Result<bool, RenderFailure> {
+        let mut has_changed = self.renderer.render()?.did_work();
+        if let Some(request) = self.context.take_scroll_request() {
+            match request {
+                ScrollRequest::To(x, y) => {
+                    self.renderer.scroll_viewport_to(x, y);
+                }
+                ScrollRequest::Node(node) => scroll_to_node(&mut self.renderer, node),
+                ScrollRequest::Fragment(name) => scroll_to_fragment(&mut self.renderer, &name),
+            }
+            has_changed |= self.renderer.render()?.did_work();
+        }
+        // Only now it is known which of the images in stylesheets are needed. They
+        // do not change the layout.
+        let missing: Vec<_> = self
+            .renderer
+            .missing_style_images()
+            .into_iter()
+            .map(|url| {
+                let base = url.base.as_deref().and_then(|base| Url::parse(base).ok());
+                (url, base.unwrap_or_else(|| self.url.clone()))
+            })
+            .collect();
+        let browser = &mut *self.browser.borrow_mut();
+        for (url, base) in &missing {
+            self.images.request(&url.url, base, browser);
+        }
+        for (url, base) in missing {
+            if !self.images.request(&url.url, &base, browser) {
+                continue;
+            }
+            let image = self
+                .images
+                .load(&url.url, &base, browser, &mut self.warnings);
+            if let Some(image) = image {
+                self.images.keep(&url.url, &base);
+                self.renderer.set_style_image(url, image);
+            }
+        }
+        has_changed |= self.renderer.render()?.did_work();
+        Ok(has_changed)
+    }
+
+    /// Send the requests that scripts made so far.
+    fn start_fetches(&mut self) {
+        for (id, request) in self.context.take_fetches() {
+            let url = shorten_url(request.url.as_str());
+            let number = self.browser.borrow_mut().start_fetch(request);
+            match number {
+                Ok(number) => self.fetches.push((id, number, url)),
+                Err(error) => {
+                    let error = format!("failed to fetch {url}: {error}");
+                    self.with_scripts(|context| context.finish_fetch(id, Err(error)));
+                }
+            }
+        }
+    }
+
+    /// Give scripts the answers that are there.
+    fn finish_fetches(&mut self) {
+        let arrived: Vec<_> = {
+            let browser = self.browser.borrow();
+            self.fetches
+                .extract_if(.., |(_, number, _)| browser.arrived.contains(number))
+                .collect()
+        };
+        for (id, number, url) in arrived {
+            // The answer can make the page import modules, which needs the browser.
+            let result = self.browser.borrow_mut().finish_fetch(number);
+            let result = result.map_err(|error| format!("failed to fetch {url}: {error}"));
+            self.with_scripts(|context| context.finish_fetch(id, result));
+        }
+    }
+
+    /// Tell the browser that everything is done.
+    fn answer(&mut self, image: Option<&RasterImage>) -> Result<(), IpcError> {
+        let timer = self.context.next_timer_ms();
+        let continue_ms = if self.has_work() { Some(0) } else { timer };
+        self.navigations.extend(self.context.take_navigations());
+        for navigation in &self.navigations {
+            if let Navigation::Show { url, .. } = navigation {
+                self.address = url.clone();
+            }
+        }
+        let wishes = PageWishes {
+            continue_ms: continue_ms.map(|wait| u32::try_from(wait).unwrap_or(u32::MAX)),
+            navigations: std::mem::take(&mut self.navigations),
+        };
+        let mut warnings = self.context.take_errors();
+        warnings.append(&mut self.warnings);
+        let channel = &mut self.browser.borrow_mut().channel;
+        for message in self.context.take_console_messages() {
+            let line = format!("{:?}: {}", message.level, message.text);
+            channel.send(&PageToBrowser::Console(shorten(&line)), &[])?;
+        }
+        for line in &warnings {
+            channel.send(&PageToBrowser::Warning(shorten(line)), &[])?;
+        }
+        let Some(image) = image else {
+            return channel.send(&PageToBrowser::Unchanged(wishes), &[]);
+        };
+        let message = PageToBrowser::Rendered {
+            width: image.width(),
+            height: image.height(),
+            view: view_of(&self.renderer),
+            wishes,
+        };
+        channel.send(&message, &image.to_rgba8())
+    }
+}
+
+/// A file of an element, which scripts can wait for.
+enum LoadedFile {
+    /// The size, unless it failed.
+    Image(NodeId, Option<(u32, u32)>),
+    Link(NodeId, bool),
+}
+
+fn shorten_url(url: &str) -> String {
+    url.chars().take(MAX_QUOTED_URL_CHARS).collect()
 }
 
 /// Run the page's scripts, the events that follow them, and timers due within
@@ -432,12 +820,7 @@ fn answer_fetches(context: &mut WebContext, loader: &RefCell<Browser>) {
         .take_fetches()
         .into_iter()
         .map(|(id, request)| {
-            let url: String = request
-                .url
-                .as_str()
-                .chars()
-                .take(MAX_QUOTED_URL_CHARS)
-                .collect();
+            let url = shorten_url(request.url.as_str());
             (id, url, loader.borrow_mut().start_fetch(request))
         })
         .collect();
@@ -469,8 +852,8 @@ fn prepare_links(
 ) -> Result<(), DomError> {
     let media = media_context(viewport);
     for node in document.descendants(document.root())? {
-        let (href, kind) = if let Some(href) = stylesheet_href(document, node, &media) {
-            (href, FileKind::Stylesheet)
+        let (href, kind) = if let Some(link) = stylesheet_link(document, node, &media) {
+            (link.href, FileKind::Stylesheet)
         } else if let Some(href) = module_href(document, node) {
             (href, FileKind::Module)
         } else {
@@ -491,75 +874,37 @@ fn media_context(viewport: Viewport) -> MediaContext {
     }
 }
 
-/// Replace each applicable `<link rel="stylesheet">` with a `<style>` element
-/// holding the fetched text. Substituting in place keeps the cascade order
-/// between external and embedded stylesheets. Returns the new elements with the
-/// addresses that their content came from.
-fn inline_stylesheets(
-    document: &mut Document,
-    page_url: &Url,
-    viewport: Viewport,
-    loader: &mut Browser,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<(NodeId, Url)>, DomError> {
-    let media = media_context(viewport);
-    let links: Vec<(NodeId, String)> = document
-        .descendants(document.root())?
-        .filter_map(|node| Some((node, stylesheet_href(document, node, &media)?)))
-        .collect();
-    // Scripts can have added some.
-    for (_, href) in &links {
-        if let Ok(url) = page_url.join(href) {
-            loader.prepare(url, FileKind::Stylesheet);
-        }
-    }
-    let mut stylesheets = Vec::new();
-    for (link, href) in links {
-        let file = page_url
-            .join(&href)
-            .map_err(LoadError::new)
-            .and_then(|url| loader.load(url, FileKind::Stylesheet));
-        let (address, text) = match file {
-            Ok(file) => file,
-            Err(error) => {
-                warnings.push(format!("failed to load stylesheet {href}: {error}"));
-                continue;
-            }
-        };
-        let Some(parent) = document.node(link)?.parent() else {
-            continue;
-        };
-        let style = document.create_element("style")?;
-        document.append_text(style, &String::from_utf8_lossy(&text))?;
-        document.insert_before(parent, style, Some(link))?;
-        document.remove_child(parent, link)?;
-        stylesheets.push((style, address));
-    }
-    Ok(stylesheets)
-}
-
-/// Fetches and decodes images, each address once.
-struct ImageLoader<'a> {
-    loader: &'a mut Browser,
+/// Images by their addresses, so that each one is loaded and decoded once.
+struct ImageCache {
     pixels_left: u64,
-    loaded: HashMap<Url, Option<LoadedImage>>,
+    loaded: HashMap<Url, CachedImage>,
 }
 
-impl<'a> ImageLoader<'a> {
-    fn new(loader: &'a mut Browser) -> Self {
+struct CachedImage {
+    /// `None` if it failed.
+    image: Option<LoadedImage>,
+    pixels: u64,
+    /// The renderer has it as long as the page lives.
+    is_kept: bool,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
         Self {
-            loader,
             pixels_left: MAX_IMAGE_PIXELS,
             loaded: HashMap::new(),
         }
     }
+}
 
-    /// Start to load an image that will be needed.
-    fn prepare(&mut self, address: &str, base: &Url) {
-        if let Ok(url) = base.join(address)
-            && !self.loaded.contains_key(&url)
-        {
-            self.loader.prepare(url, FileKind::Image);
+impl ImageCache {
+    /// Start to load an image, unless that happened already. Returns whether
+    /// [`Self::load`] can be called now.
+    fn request(&self, address: &str, base: &Url, browser: &mut Browser) -> bool {
+        match base.join(address) {
+            Ok(url) if !self.loaded.contains_key(&url) => browser.request(&url, FileKind::Image),
+            // It is there, or never will be.
+            _ => true,
         }
     }
 
@@ -569,23 +914,27 @@ impl<'a> ImageLoader<'a> {
         &mut self,
         address: &str,
         base: &Url,
+        browser: &mut Browser,
         warnings: &mut Vec<String>,
     ) -> Option<LoadedImage> {
         let mut warn = |error: &dyn std::fmt::Display| {
-            let quoted: String = address.chars().take(MAX_QUOTED_URL_CHARS).collect();
+            let quoted = shorten_url(address);
             warnings.push(format!("failed to load image {quoted}: {error}"));
         };
         let url = base.join(address).map_err(|error| warn(&error)).ok()?;
-        if let Some(image) = self.loaded.get(&url) {
-            return image.clone();
+        if let Some(known) = self.loaded.get(&url) {
+            return known.image.clone();
         }
-        let image = self
-            .loader
+        let image = browser
             .image(url.clone())
             .and_then(|bytes| load_image(&bytes, self.pixels_left).map_err(LoadError::new));
-        if let Ok(LoadedImage::Bitmap(bitmap)) = &image {
-            self.pixels_left -= u64::from(bitmap.width()) * u64::from(bitmap.height());
-        }
+        let pixels = match &image {
+            Ok(LoadedImage::Bitmap(bitmap)) => {
+                u64::from(bitmap.width()) * u64::from(bitmap.height())
+            }
+            _ => 0,
+        };
+        self.pixels_left -= pixels;
         let image = match image {
             Ok(image) => Some(image),
             Err(error) => {
@@ -598,34 +947,35 @@ impl<'a> ImageLoader<'a> {
                     .flatten()
             }
         };
-        self.loaded.insert(url, image.clone());
+        let cached = CachedImage {
+            image: image.clone(),
+            pixels,
+            is_kept: false,
+        };
+        self.loaded.insert(url, cached);
         image
     }
-}
 
-/// Load the images of `<img src>` elements. One that fails leaves a warning and a
-/// placeholder.
-fn load_images(
-    document: &Document,
-    page_url: &Url,
-    loader: &mut ImageLoader<'_>,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<(NodeId, LoadedImage)>, DomError> {
-    for node in document.descendants(document.root())? {
-        if let Some(src) = image_source(document, node) {
-            loader.prepare(src, page_url);
+    /// The renderer keeps this image from now on.
+    fn keep(&mut self, address: &str, base: &Url) {
+        let url = base.join(address).ok();
+        if let Some(image) = url.and_then(|url| self.loaded.get_mut(&url)) {
+            image.is_kept = true;
         }
     }
-    let mut images = Vec::new();
-    for node in document.descendants(document.root())? {
-        let Some(src) = image_source(document, node) else {
-            continue;
-        };
-        if let Some(image) = loader.load(src, page_url, warnings) {
-            images.push((node, image));
+
+    /// Forget images that are not in use anymore if there is little place left. A
+    /// page can show others for hours.
+    fn make_room(&mut self, used: impl FnOnce() -> HashSet<Url>) {
+        if self.pixels_left >= MAX_IMAGE_PIXELS / 4 {
+            return;
         }
+        let used = used();
+        self.loaded
+            .retain(|url, image| image.is_kept || used.contains(url));
+        let pixels: u64 = self.loaded.values().map(|image| image.pixels).sum();
+        self.pixels_left = MAX_IMAGE_PIXELS.saturating_sub(pixels);
     }
-    Ok(images)
 }
 
 fn image_source(document: &Document, node: NodeId) -> Option<&str> {
@@ -651,7 +1001,19 @@ fn module_href(document: &Document, node: NodeId) -> Option<String> {
     (!href.is_empty()).then(|| href.to_owned())
 }
 
-fn stylesheet_href(document: &Document, node: NodeId, media: &MediaContext) -> Option<String> {
+/// A `<link>` element that names a stylesheet.
+struct StylesheetLink {
+    href: String,
+    /// Otherwise, only its `load` event matters. Pages use that to replace the
+    /// `media` or `rel` attribute once the file is there.
+    applies: bool,
+}
+
+fn stylesheet_link(
+    document: &Document,
+    node: NodeId,
+    media: &MediaContext,
+) -> Option<StylesheetLink> {
     let NodeKind::Element(element) = document.node(node).ok()?.kind() else {
         return None;
     };
@@ -659,23 +1021,23 @@ fn stylesheet_href(document: &Document, node: NodeId, media: &MediaContext) -> O
         return None;
     }
     let rel = element.attribute("rel")?.to_ascii_lowercase();
-    let mut is_stylesheet = false;
-    for token in rel.split_ascii_whitespace() {
-        match token {
-            "stylesheet" => is_stylesheet = true,
-            "alternate" => return None,
-            _ => {}
-        }
-    }
-    let applies = element
+    let has_rel = |name| rel.split_ascii_whitespace().any(|token| token == name);
+    let is_preload = has_rel("preload")
+        && element
+            .attribute("as")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("style"));
+    let is_stylesheet = has_rel("stylesheet") && !has_rel("alternate");
+    let matches = element
         .attribute("media")
         .filter(|query| !query.trim().is_empty())
         .is_none_or(|query| {
             MediaQueryList::parse_str(query).is_some_and(|query| query.matches(media))
         });
-    element
-        .attribute("href")
-        .map(str::trim)
-        .filter(|href| is_stylesheet && applies && !href.is_empty())
-        .map(str::to_owned)
+    let applies = is_stylesheet && matches;
+    let is_awaited = (is_stylesheet || is_preload) && element.attribute("onload").is_some();
+    let href = element.attribute("href")?.trim();
+    (!href.is_empty() && (applies || is_awaited)).then(|| StylesheetLink {
+        href: href.to_owned(),
+        applies,
+    })
 }

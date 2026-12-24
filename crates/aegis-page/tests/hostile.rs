@@ -8,12 +8,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use aegis_core::Url;
-use aegis_ipc::page::PageToBrowser;
+use aegis_ipc::page::{PageToBrowser, PageWishes};
 use aegis_ipc::{Channel, PROTOCOL_VERSION};
-use aegis_page::{Page, PageError, PageSize, PageView, Session, SessionOptions, Stopper};
-use aegis_page::{ViewChange, ViewChange::ScrollTo};
+use aegis_page::{
+    Navigation, Page, PageError, PageSize, PageView, Session, SessionOptions, Stopper, ViewChange,
+};
 
-const TOP: ViewChange = ScrollTo { x: 0, y: 0 };
+const TOP: ViewChange = ViewChange::ScrollTo { x: 0, y: 0 };
 
 /// Open a page whose process sends one pixel and then `messages`, whatever the
 /// browser asks.
@@ -70,6 +71,7 @@ fn rendered(width: u32, height: u32) -> PageToBrowser {
         width,
         height,
         view: PageView::default(),
+        wishes: PageWishes::default(),
     }
 }
 
@@ -79,9 +81,43 @@ fn open_pages_cannot_choose_their_size() {
         "size",
         &[(rendered(1, 1), &[5; 4]), (rendered(2, 1), &[0; 8])],
     );
-    page.change_view(TOP).unwrap();
+    assert!(page.change_view(TOP).unwrap());
     assert_eq!(page.image.to_rgba8(), [5; 4]);
     let result = page.change_view(TOP);
+    assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
+}
+
+#[test]
+fn open_pages_cannot_pretend_to_be_others() {
+    let answer = |url: &str| {
+        let url = Url::parse(url).unwrap();
+        let wishes = PageWishes {
+            navigations: vec![Navigation::Show { url, replace: true }],
+            ..PageWishes::default()
+        };
+        PageToBrowser::Unchanged(wishes)
+    };
+    for (name, url) in [
+        ("other", "https://bank.example/"),
+        ("local", "file:///etc/passwd"),
+        ("data", "data:text/html,x"),
+    ] {
+        let mut page = open(name, &[(answer(url), &[])]);
+        let result = page.run();
+        assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
+        assert!(page.take_navigations().is_empty());
+    }
+}
+
+#[test]
+fn open_pages_cannot_stay_at_the_old_size() {
+    let unchanged = PageToBrowser::Unchanged(PageWishes::default());
+    let mut page = open("resize", &[(unchanged.clone(), &[]), (unchanged, &[])]);
+    assert!(!page.run().unwrap());
+    let result = page.change_view(ViewChange::Resize {
+        width: 2,
+        height: 1,
+    });
     assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
 }
 

@@ -34,7 +34,8 @@ pub enum LoadedImage {
 
 impl LoadedImage {
     /// Natural size in CSS pixels.
-    pub(crate) fn size(&self) -> Size {
+    #[must_use]
+    pub fn size(&self) -> Size {
         match self {
             Self::Bitmap(image) => Size {
                 width: image.width() as f32,

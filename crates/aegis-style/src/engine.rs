@@ -30,9 +30,10 @@ const MAX_VAR_DEPTH: usize = 32;
 const USER_AGENT_CSS: &str = r#"
 html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, dl, dt, dd, li, section,
 article, header, footer, nav, main, aside, figure, figcaption, blockquote, pre,
-form, fieldset, address, hr, center {
+form, fieldset, address, hr, center, details, summary, dialog {
     display: block;
 }
+details:not([open]) > :not(summary), dialog:not([open]) { display: none; }
 head, style, script, meta, link, title, base, template, [hidden] { display: none; }
 li { display: list-item; }
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; }
@@ -1700,6 +1701,7 @@ fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
 pub(crate) fn resolve_size(value: &SpecifiedSize, context: &LengthContext) -> Size {
     match value {
         SpecifiedSize::Auto => Size::Auto,
+        SpecifiedSize::Content(size) => Size::Content(*size),
         SpecifiedSize::Length(length) => match length.compute(context) {
             LengthPercentage::Length(length) => Size::Px(length.value.max(0.0)),
             LengthPercentage::Percent(percent) => Size::Percent(percent.max(0.0)),

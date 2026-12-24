@@ -86,11 +86,11 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
     };
     let page = session.open(url, size, &Stopper::default())?;
     Ok(Snapshot {
+        console: page.console().to_vec(),
+        warnings: page.warnings().to_vec(),
         image: page.image,
         url: page.url,
         status: page.status,
-        console: page.console,
-        warnings: page.warnings,
     })
 }
 

@@ -4,19 +4,24 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aegis_core::{CredentialMode, FetchMode, FetchRequest, RedirectMode};
+use aegis_core::{CredentialMode, FetchMode, FetchRequest, Origin, RedirectMode};
 use aegis_css::MediaQueryList;
 use aegis_dom::{NodeId, NodeKind};
+use aegis_ipc::page::Navigation;
 use aegis_ipc::{ConsoleLevel, ConsoleMessage};
 use aegis_js::{HostFn, HostValue, JsError};
 use url::{Url, form_urlencoded, quirks};
 
-use crate::state::{FetchId, RootKind, ScriptKind, TimerEntry, WebState};
+use crate::state::{FetchId, RootKind, ScriptKind, ScrollRequest, TimerEntry, WebState};
 use crate::{markup, query};
 
 const MAX_CONSOLE_MESSAGES: usize = 4_096;
 /// Requests that can wait for the host.
 const MAX_WAITING_FETCHES: usize = 256;
+/// Steps through the history that can wait for the host.
+const MAX_NAVIGATIONS: usize = 32;
+/// Longest address that a page can go to.
+const MAX_ADDRESS_BYTES: usize = 16 * 1024;
 
 type Outcome = Result<HostValue, JsError>;
 type Function = fn(&mut WebState, Args<'_>) -> Outcome;
@@ -78,7 +83,7 @@ pub(crate) fn functions(state: &Rc<RefCell<WebState>>) -> Vec<(&'static str, Hos
         let call: HostFn = Rc::new(move |args| function(&mut state.borrow_mut(), Args(args)));
         (*name, call)
     };
-    [NODES, ELEMENTS, PAGE, FETCH]
+    [NODES, ELEMENTS, PAGE, VIEW, FETCH]
         .iter()
         .flat_map(|functions| functions.iter())
         .map(bind)
@@ -377,6 +382,75 @@ const PAGE: &[(&str, Function)] = &[
     }),
 ];
 
+/// Where the page is, and what is visible of it.
+const VIEW: &[(&str, Function)] = &[
+    ("navigate", navigate),
+    ("scroll", |state, _| {
+        let (x, y) = state.scroll;
+        let sides = [x, y].map(|side| f64::from(side).into());
+        Ok(HostValue::List(sides.into()))
+    }),
+    ("scrollTo", |state, args| {
+        // The host knows how far the page can scroll.
+        let (x, y) = (args.number(0)? as f32, args.number(1)? as f32);
+        let side = |side: f32| if side.is_finite() { side.max(0.0) } else { 0.0 };
+        let (x, y) = (side(x), side(y));
+        state.scroll_request = Some(ScrollRequest::To(x, y));
+        Ok(HostValue::Undefined)
+    }),
+    ("scrollToNode", |state, args| {
+        let node = args.node(state, 0)?;
+        state.scroll_request = Some(ScrollRequest::Node(node));
+        Ok(HostValue::Undefined)
+    }),
+    ("scrollToFragment", |state, args| {
+        let fragment = args.text(0)?.to_owned();
+        state.scroll_request = Some(ScrollRequest::Fragment(fragment));
+        Ok(HostValue::Undefined)
+    }),
+    ("imageSize", |state, args| {
+        let size = state.image_sizes.get(&args.node(state, 0)?);
+        Ok(size.map_or(HostValue::Null, |&(width, height)| {
+            HostValue::List([width, height].map(|side| f64::from(side).into()).into())
+        }))
+    }),
+];
+
+/// What to do, and the address or the number of steps.
+fn navigate(state: &mut WebState, args: Args<'_>) -> Outcome {
+    let (kind, target) = (args.text(0)?, args.text(1)?);
+    if target.len() > MAX_ADDRESS_BYTES {
+        return Err(JsError::host("the address is too long"));
+    }
+    let navigation = match kind {
+        "reload" => Navigation::Reload,
+        "go" => Navigation::Go(target.parse::<f64>().map_err(error)? as i32),
+        _ => {
+            let url = Url::parse(target).map_err(error)?;
+            let replace = matches!(kind, "replace" | "replaceAddress");
+            if matches!(kind, "open" | "replace") {
+                Navigation::Open { url, replace }
+            } else {
+                let is_own = state.page_url.as_ref().is_some_and(|page| {
+                    Origin::from_url(page) == Origin::from_url(&url)
+                        && page.username() == url.username()
+                        && page.password() == url.password()
+                });
+                if !is_own {
+                    return Err(JsError::host("the address belongs to another origin"));
+                }
+                Navigation::Show { url, replace }
+            }
+        }
+    };
+    // Only the last ones matter to somebody who looks at the page.
+    if state.navigations.len() >= MAX_NAVIGATIONS {
+        state.navigations.remove(0);
+    }
+    state.navigations.push(navigation);
+    Ok(HostValue::Undefined)
+}
+
 /// Requests, and text as bytes. Bytes travel as strings with one character each.
 const FETCH: &[(&str, Function)] = &[
     ("startFetch", start_fetch),
@@ -402,8 +476,9 @@ const FETCH: &[(&str, Function)] = &[
 ];
 
 fn body<'a>(state: &'a WebState, args: Args<'_>) -> Result<&'a [u8], JsError> {
-    let body = state.bodies.get(args.number(0)? as usize);
-    Ok(body.ok_or_else(|| JsError::host("unknown body"))?)
+    state
+        .body(args.number(0)?)
+        .ok_or_else(|| JsError::host("unknown body"))
 }
 
 fn to_bytes(text: &str) -> Result<Vec<u8>, JsError> {

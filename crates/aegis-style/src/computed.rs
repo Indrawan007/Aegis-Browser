@@ -190,6 +190,31 @@ pub enum Size {
     Percent(f32),
     /// Contains a percentage.
     Calc(Calc),
+    /// Depends on the content. Only widths have this; heights are `Auto` then.
+    Content(ContentSize),
+}
+
+/// A width that depends on the content of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentSize {
+    /// `min-content`: lines end wherever they can.
+    Min,
+    /// `max-content`: no line has to wrap.
+    Max,
+    /// `fit-content`: like `Max`, but not wider than the container.
+    Fit,
+}
+
+impl ContentSize {
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "min-content" => Self::Min,
+            "max-content" => Self::Max,
+            "fit-content" => Self::Fit,
+            _ => return None,
+        })
+    }
 }
 
 /// What `width`, `height`, and their limits refer to.

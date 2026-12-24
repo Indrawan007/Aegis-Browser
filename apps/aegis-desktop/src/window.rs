@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use aegis_core::Url;
-use aegis_page::{MAX_VIEWPORT_SIDE, PageView, Session, ViewChange};
+use aegis_page::{MAX_VIEWPORT_SIDE, Navigation, PageView, Session, ViewChange};
 use eframe::egui::{
     self, Align2, Button, CentralPanel, Color32, ColorImage, Context, CursorIcon, FontData,
     FontDefinitions, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Panel, PointerButton,
@@ -11,7 +11,7 @@ use eframe::egui::{
     Vec2, ViewportCommand, pos2, vec2,
 };
 
-use crate::address::{is_insecure, is_same_document, is_web, parse_address, short_text};
+use crate::address::{is_insecure, is_web, parse_address, short_text};
 use crate::history::{History, Step};
 use crate::tab::{Command, Event, Picture, Start, Tab};
 
@@ -23,12 +23,16 @@ const PAGE_PART: f32 = 0.9;
 const MAX_ADDRESS_CHARS: usize = 110;
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_ERROR_CHARS: usize = 500;
+/// How often pages can go somewhere else before the user does something.
+const MAX_AUTOMATIC_STEPS: u32 = 20;
 
 /// A page that is not there yet. The one before stays visible, with its address.
 struct Loading {
     tab: Tab,
     url: Url,
     step: Step,
+    /// Number of the document in the history.
+    document: u64,
     size: (u32, u32),
 }
 
@@ -57,6 +61,11 @@ pub struct BrowserWindow {
     /// Size of the area for the page.
     size: (u32, u32),
     pointer: Option<(u32, u32)>,
+    last_document: u64,
+    /// Whether the user clicked since the page went somewhere the last time.
+    has_clicked: bool,
+    /// Steps that pages made without the user.
+    automatic_steps: u32,
     /// What is left of small movements of the mouse wheel.
     scroll_rest: Vec2,
 }
@@ -82,6 +91,9 @@ impl BrowserWindow {
             notice: None,
             size: (1024, 768),
             pointer: None,
+            last_document: 0,
+            has_clicked: false,
+            automatic_steps: 0,
             scroll_rest: Vec2::ZERO,
         };
         if address.is_some() {
@@ -97,7 +109,8 @@ impl BrowserWindow {
         match parse_address(&self.address) {
             Ok(url) => {
                 let is_current = self.current_url() == Some(&url);
-                let step = if is_current { Step::Reload } else { Step::New };
+                let step = if is_current { Step::RELOAD } else { Step::New };
+                self.automatic_steps = 0;
                 self.open(context, url, step, Start::Address);
             }
             Err(reason) => self.notice = Some(short_text(&reason, MAX_ADDRESS_CHARS)),
@@ -111,6 +124,7 @@ impl BrowserWindow {
     /// Start to load a page.
     fn open(&mut self, context: &Context, url: Url, step: Step, start: Start) {
         self.notice = None;
+        self.last_document += 1;
         let wake = context.clone();
         let tab = Tab::open(
             Arc::clone(&self.session),
@@ -124,36 +138,70 @@ impl BrowserWindow {
             tab,
             url,
             step,
+            document: self.last_document,
             size: self.size,
         });
     }
 
-    /// Follow a link of the page.
-    fn follow(&mut self, context: &Context, url: Url) {
-        if !is_web(&url) {
-            self.notice = Some(format!(
-                "Links with `{}:` do not work here",
-                short_text(url.scheme(), 40)
-            ));
-            return;
-        }
-        let is_here = self
-            .current_url()
-            .is_some_and(|current| is_same_document(current, &url));
-        if let (true, Some(fragment), Some(shown)) = (is_here, url.fragment(), &self.shown) {
-            let fragment = fragment.to_owned();
-            shown
-                .tab
-                .send(Command::View(ViewChange::ScrollToFragment(fragment)));
-            self.loading = None;
-            let is_new = self.current_url() != Some(&url);
-            if is_new {
-                self.address = url.to_string();
-                self.history.take(Step::New, url);
+    /// The page went to another address, or wants to.
+    fn navigate(&mut self, context: &Context, navigations: Vec<Navigation>) {
+        // Pages could fill the history, so that the user cannot go back.
+        let is_wanted = self.has_clicked;
+        let mut leaves = None;
+        for navigation in navigations {
+            if !matches!(navigation, Navigation::Show { replace: true, .. }) {
+                self.has_clicked = false;
             }
-            return;
+            match navigation {
+                Navigation::Show { url, replace } => {
+                    self.change_address(context, url, replace || !is_wanted);
+                }
+                navigation => leaves = Some(navigation),
+            }
         }
-        self.open(context, url, Step::New, Start::Address);
+        let Some(navigation) = leaves else {
+            return;
+        };
+        let mut steps = 0;
+        if !is_wanted {
+            // It must not get in the way of what the user wants.
+            if self.loading.is_some() {
+                return;
+            }
+            steps = self.automatic_steps + 1;
+            if steps > MAX_AUTOMATIC_STEPS {
+                self.notice =
+                    Some("The page was stopped from loading others again and again".into());
+                return;
+            }
+        }
+        match navigation {
+            Navigation::Open { url, .. } if !is_web(&url) => {
+                let scheme = short_text(url.scheme(), 40);
+                self.notice = Some(format!("Links with `{scheme}:` do not work here"));
+            }
+            Navigation::Open { url, replace } => {
+                let replaces = replace || !is_wanted;
+                let step = if replaces { Step::RELOAD } else { Step::New };
+                self.open(context, url, step, Start::Address);
+            }
+            Navigation::Go(steps) => self.go(context, Step::By(steps)),
+            Navigation::Reload | Navigation::Show { .. } => self.go(context, Step::RELOAD),
+        }
+        self.automatic_steps = steps;
+    }
+
+    /// The page has another address, but is still the same document.
+    fn change_address(&mut self, context: &Context, url: Url, replaces: bool) {
+        let Some(document) = self.history.current().map(|entry| entry.document) else {
+            return;
+        };
+        let is_typing = context.memory(|memory| memory.has_focus(address_id()));
+        if self.loading.is_none() && !is_typing {
+            self.address = url.to_string();
+        }
+        let step = if replaces { Step::RELOAD } else { Step::New };
+        self.history.take(step, url, document);
     }
 
     /// Go back or forward, or load the page again.
@@ -161,16 +209,17 @@ impl BrowserWindow {
         let Some(entry) = self.history.target(step).cloned() else {
             return;
         };
-        let is_here = step != Step::Reload
-            && self
-                .current_url()
-                .is_some_and(|current| is_same_document(current, &entry.url));
+        self.automatic_steps = 0;
+        let document = self.history.current().map(|current| current.document);
+        let is_here = step != Step::RELOAD && document == Some(entry.document);
         let (x, y) = entry.scroll;
         if let (true, Some(shown)) = (is_here, &self.shown) {
-            shown.tab.send(Command::View(ViewChange::ScrollTo { x, y }));
+            let url = entry.url.clone();
+            let change = ViewChange::Return { url, x, y };
+            shown.tab.send(Command::View(change));
             self.loading = None;
             self.address = entry.url.to_string();
-            self.history.take(step, entry.url);
+            self.history.take(step, entry.url, entry.document);
             return;
         }
         self.open(context, entry.url, step, Start::At(x, y));
@@ -196,25 +245,22 @@ impl BrowserWindow {
                 Event::Failed(reason) => {
                     if let Some(loading) = self.loading.take() {
                         self.address = loading.url.to_string();
-                        self.history.take(loading.step, loading.url);
+                        self.history
+                            .take(loading.step, loading.url, loading.document);
                     }
                     self.fail(context, &reason);
                 }
                 // They only come after the page is there.
-                Event::Shown(_) | Event::Link { .. } => {}
+                Event::Shown(_) | Event::Navigate(_) | Event::Link(_) => {}
             }
         }
         while let Some(event) = self.shown.as_ref().and_then(|it| it.tab.next_event()) {
             match event {
                 Event::Shown(picture) => self.show_picture(context, picture),
-                Event::Link { url, follow: false } => {
+                Event::Navigate(navigations) => self.navigate(context, navigations),
+                Event::Link(url) => {
                     if let Some(shown) = &mut self.shown {
                         shown.link = url;
-                    }
-                }
-                Event::Link { url, follow: true } => {
-                    if let Some(url) = url {
-                        self.follow(context, url);
                     }
                 }
                 Event::Failed(reason) => self.fail(context, &reason),
@@ -232,7 +278,8 @@ impl BrowserWindow {
         if !context.memory(|memory| memory.has_focus(address_id())) {
             self.address = url.to_string();
         }
-        self.history.take(loading.step, url);
+        self.history.take(loading.step, url, loading.document);
+        self.has_clicked = false;
         self.error = None;
         self.shown = Some(Shown {
             tab: loading.tab,
@@ -278,8 +325,7 @@ impl BrowserWindow {
         shown.view = picture.view;
         // Something else can be below the pointer now.
         if let Some((x, y)) = self.pointer {
-            let follow = false;
-            shown.tab.send(Command::FindLink { x, y, follow });
+            shown.tab.send(Command::FindLink { x, y });
         }
     }
 
@@ -290,13 +336,13 @@ impl BrowserWindow {
             context.memory_mut(|memory| memory.request_focus(address_id()));
         }
         if pressed(Modifiers::ALT, Key::ArrowLeft) || clicked(PointerButton::Extra1) {
-            self.go(context, Step::Back);
+            self.go(context, Step::BACK);
         }
         if pressed(Modifiers::ALT, Key::ArrowRight) || clicked(PointerButton::Extra2) {
-            self.go(context, Step::Forward);
+            self.go(context, Step::FORWARD);
         }
         if pressed(Modifiers::CTRL, Key::R) || pressed(Modifiers::NONE, Key::F5) {
-            self.go(context, Step::Reload);
+            self.go(context, Step::RELOAD);
         }
         if context.egui_wants_keyboard_input() {
             return;
@@ -340,8 +386,8 @@ impl BrowserWindow {
         let context = ui.ctx().clone();
         ui.horizontal_centered(|ui| {
             for (icon, step, name) in [
-                (Icon::Back, Step::Back, "Back"),
-                (Icon::Forward, Step::Forward, "Forward"),
+                (Icon::Back, Step::BACK, "Back"),
+                (Icon::Forward, Step::FORWARD, "Forward"),
             ] {
                 let can_go = self.history.target(step).is_some();
                 if icon_button(ui, icon, can_go, name).clicked() {
@@ -355,7 +401,7 @@ impl BrowserWindow {
             } else {
                 let can_reload = self.history.current().is_some();
                 if icon_button(ui, Icon::Reload, can_reload, "Reload").clicked() {
-                    self.go(&context, Step::Reload);
+                    self.go(&context, Step::RELOAD);
                 }
             }
             if self.current_url().is_some_and(is_insecure) {
@@ -432,7 +478,7 @@ impl BrowserWindow {
                 .clicked()
             {
                 let context = ui.ctx().clone();
-                self.go(&context, Step::Reload);
+                self.go(&context, Step::RELOAD);
             }
         });
     }
@@ -458,8 +504,7 @@ impl BrowserWindow {
             self.pointer = pointer;
             match pointer {
                 Some((x, y)) => {
-                    let follow = false;
-                    shown.tab.send(Command::FindLink { x, y, follow });
+                    shown.tab.send(Command::FindLink { x, y });
                 }
                 None => shown.link = None,
             }
@@ -480,8 +525,9 @@ impl BrowserWindow {
             && let Some((x, y)) = response.interact_pointer_pos().map(point)
         {
             self.notice = None;
-            let follow = true;
-            shown.tab.send(Command::FindLink { x, y, follow });
+            self.has_clicked = true;
+            self.automatic_steps = 0;
+            shown.tab.send(Command::Click { x, y });
         }
     }
 
