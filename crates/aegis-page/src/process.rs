@@ -12,16 +12,15 @@ use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document};
 use aegis_ipc::page::{
     Action, BrowserToPage, FileKind, LoadError, MAX_COOKIE_TEXT_BYTES, MAX_STORAGE_CHANGE_BYTES,
-    MAX_UPLOAD_BYTES, Navigation, PageToBrowser,
-    PageWishes, RenderPage, ViewChange,
+    MAX_UPLOAD_BYTES, Navigation, PageToBrowser, PageWishes, RenderPage, ViewChange,
 };
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION, decode_payload, encode_payload};
 use aegis_layout::Viewport;
 use aegis_renderer::RenderError;
 use aegis_security::{LinuxSandbox, SandboxEnforcer, SandboxProfile};
 use aegis_webapi::{
-    FetchId, ModuleSource, PageLayout, ReadyState, ScriptFile, ScriptLoader, SiteData,
-    StorageArea, StorageChange, WebContext, WebError,
+    FetchId, ModuleSource, PageLayout, ReadyState, ScriptFile, ScriptLoader, SiteData, StorageArea,
+    StorageChange, WebContext, WebError,
 };
 
 use crate::data_url;

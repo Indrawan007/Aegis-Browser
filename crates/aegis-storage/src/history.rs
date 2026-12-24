@@ -4,7 +4,7 @@ use aegis_core::{Site, UnixMillis};
 use rusqlite::{ToSql, params, params_from_iter};
 use url::Url;
 
-use crate::{StorageError, StorageService, unix_to_i64};
+use crate::{StorageError, StorageService};
 
 /// Older visits are deleted.
 const MAX_AGE: u64 = 90 * 24 * 60 * 60 * 1_000;
@@ -36,7 +36,7 @@ impl StorageService {
         self.conn.execute(
             "INSERT INTO history(url, title, visited_at, top_level_site) VALUES (?1, '', ?2, ?3)
              ON CONFLICT(url) DO UPDATE SET visited_at = excluded.visited_at",
-            params![url.as_str(), unix_to_i64(now), site.as_str()],
+            params![url.as_str(), now.0 as i64, site.as_str()],
         )?;
         Ok(())
     }
@@ -109,7 +109,7 @@ impl StorageService {
         let oldest = UnixMillis(now.0.saturating_sub(MAX_AGE));
         self.conn.execute(
             "DELETE FROM history WHERE visited_at < ?1",
-            params![unix_to_i64(oldest)],
+            params![oldest.0 as i64],
         )?;
         self.conn.execute(
             &format!(
@@ -163,7 +163,12 @@ mod tests {
         visit(&storage, "https://me:secret@c.example/", "", 3);
         visit(&storage, "https://a.example/100%25", "", 4);
         visit(&storage, "file:///etc/passwd", "File", 5);
-        visit(&storage, &format!("https://d.example/{:5000}", "x").replace(' ', "y"), "", 6);
+        visit(
+            &storage,
+            &format!("https://d.example/{:5000}", "x").replace(' ', "y"),
+            "",
+            6,
+        );
         let all = [
             "https://a.example/100%25",
             "https://c.example/",

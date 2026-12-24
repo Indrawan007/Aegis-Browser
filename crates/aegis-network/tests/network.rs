@@ -9,8 +9,9 @@ use aegis_core::{
     RequestId, Site, StoragePartitionKey, UnixMillis, Url,
 };
 use aegis_network::{
-    CookieRequestMode, CookieStore, DohConfig, HttpVersion, InterceptAction, InterceptResponse, InterceptedRequest,
-    NetworkClient, NetworkConfig, NetworkError, NetworkRequest, RequestInterceptor, TlsTrust,
+    CookieRequestMode, CookieStore, DohConfig, HttpVersion, InterceptAction, InterceptResponse,
+    InterceptedRequest, NetworkClient, NetworkConfig, NetworkError, NetworkRequest,
+    RequestInterceptor, TlsTrust,
 };
 use bytes::Bytes;
 use flate2::Compression;

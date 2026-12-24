@@ -241,9 +241,16 @@ impl Tab {
         let wake = shared.context.clone();
         let session = Arc::clone(&shared.session);
         let (storage, is_visible) = (self.storage.clone(), self.is_visible);
-        let page = OpenPage::start(session, target, storage, shared.size, is_visible, move || {
-            wake.request_repaint();
-        });
+        let page = OpenPage::start(
+            session,
+            target,
+            storage,
+            shared.size,
+            is_visible,
+            move || {
+                wake.request_repaint();
+            },
+        );
         // This ends the page that was loading until now.
         self.loading = Some(Loading {
             page,

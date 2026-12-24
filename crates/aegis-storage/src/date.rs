@@ -13,13 +13,21 @@ pub(crate) fn parse_date(text: &str) -> Option<UnixMillis> {
     let is_part = |character: char| character.is_ascii_alphanumeric() || character == ':';
     let is_end = |character: char| character.is_ascii() && !is_part(character);
     for token in text.split(is_end).filter(|token| !token.is_empty()) {
-        if time.is_none() && let Some(found) = parse_time(token) {
+        if time.is_none()
+            && let Some(found) = parse_time(token)
+        {
             time = Some(found);
-        } else if day.is_none() && let Some(found) = leading_number(token, 1..=2) {
+        } else if day.is_none()
+            && let Some(found) = leading_number(token, 1..=2)
+        {
             day = Some(found);
-        } else if month.is_none() && let Some(found) = parse_month(token) {
+        } else if month.is_none()
+            && let Some(found) = parse_month(token)
+        {
             month = Some(found);
-        } else if year.is_none() && let Some(found) = leading_number(token, 2..=4) {
+        } else if year.is_none()
+            && let Some(found) = leading_number(token, 2..=4)
+        {
             year = Some(match found {
                 70..=99 => found + 1900,
                 0..=69 => found + 2000,
@@ -65,7 +73,9 @@ fn parse_month(text: &str) -> Option<u32> {
 
 const fn days_of(month: u32, year: u32) -> u32 {
     match month {
-        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => 29,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
@@ -100,7 +110,11 @@ mod tests {
             ("Fri, 31 Dec 9999 23:59:59 GMT", 253_402_300_799),
             ("Mon, 01-Jan-1900 00:00:00 GMT", 0),
         ] {
-            assert_eq!(parse_date(text), Some(UnixMillis(seconds * 1_000)), "{text}");
+            assert_eq!(
+                parse_date(text),
+                Some(UnixMillis(seconds * 1_000)),
+                "{text}"
+            );
         }
     }
 

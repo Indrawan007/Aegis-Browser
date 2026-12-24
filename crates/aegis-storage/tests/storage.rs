@@ -450,7 +450,10 @@ fn local_storage_counts_changes_and_bytes() {
     let sites = store.sites().unwrap();
     assert_eq!(sites.len(), 1);
     assert_eq!(sites[0].site, own.top_level_site);
-    assert_eq!((sites[0].cookies, sites[0].bytes), (0, large.len() as u64 + 9));
+    assert_eq!(
+        (sites[0].cookies, sites[0].bytes),
+        (0, large.len() as u64 + 9)
+    );
 
     let before = version();
     store.delete_site_data(&own.top_level_site).unwrap();
@@ -494,11 +497,20 @@ fn profiles_keep_what_has_an_end() {
 
     drop(store);
     let store = StorageService::open_profile(&profile).expect("open again");
-    let header = store.cookie_header_for_url(&own, &url, true, now, CookieRequestContext::same_site());
+    let header =
+        store.cookie_header_for_url(&own, &url, true, now, CookieRequestContext::same_site());
     assert_eq!(header.unwrap().as_deref(), Some("stays=1"));
-    assert_eq!(store.local_storage_get(&own, "k").unwrap(), Some(b"v".into()));
+    assert_eq!(
+        store.local_storage_get(&own, "k").unwrap(),
+        Some(b"v".into())
+    );
     assert_eq!(store.privacy_event_count().unwrap(), 0);
-    assert_eq!(store.partition_count_for_site(&gone.top_level_site).unwrap(), 0);
+    assert_eq!(
+        store
+            .partition_count_for_site(&gone.top_level_site)
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

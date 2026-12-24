@@ -101,7 +101,11 @@ fn run(arguments: Arguments) -> Result<(), String> {
     eframe::run_native(
         "Aegis",
         window,
-        Box::new(|context| Ok(Box::new(BrowserWindow::new(context, session, options, addresses)))),
+        Box::new(|context| {
+            Ok(Box::new(BrowserWindow::new(
+                context, session, options, addresses,
+            )))
+        }),
     )
     .map_err(|error| format!("there is no window: {error}"))
 }

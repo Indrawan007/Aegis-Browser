@@ -6,9 +6,9 @@ use aegis_page::{MAX_VIEWPORT_SIDE, Session, TabStorage};
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Align, CentralPanel, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup, Rect, Response,
-    RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
+    self, Align, CentralPanel, Color32, Context, CornerRadius, FontData, FontDefinitions,
+    FontFamily, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup,
+    Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 
 use crate::history::{History, Step};

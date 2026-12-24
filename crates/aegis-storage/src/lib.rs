@@ -157,9 +157,7 @@ impl StorageService {
     /// Deleted data can still be in the log of the database until this. It stays
     /// there if somebody reads it now, which does no harm.
     fn shrink_log(&self) {
-        let _ = self
-            .conn
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
     /// Open (or create) a profile storage database.
@@ -755,7 +753,10 @@ impl StorageService {
         )?;
         let rows = stmt.query_map([], |row| {
             let number = |index: usize| row.get::<_, i64>(index).map(|number| number as u64);
-            Ok((row.get::<_, String>(0)?, [number(1)?, number(2)?, number(3)?]))
+            Ok((
+                row.get::<_, String>(0)?,
+                [number(1)?, number(2)?, number(3)?],
+            ))
         })?;
         let mut sites = BTreeMap::new();
         for row in rows {

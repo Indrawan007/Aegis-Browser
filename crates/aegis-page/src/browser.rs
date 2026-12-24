@@ -27,10 +27,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at};
 
-use crate::{
-    NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, Visit, site_of,
-};
 use crate::site_data::{PageData, TabStorage};
+use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, Visit, site_of};
 
 /// A page that is open gets the following budgets again after this time, so that it
 /// can load as long as somebody looks at it, but not without a limit.
@@ -757,8 +755,8 @@ mod tests {
         }
         let url = Url::parse("https://page.example/").unwrap();
         let session = Session::new(SessionOptions::default()).unwrap();
-        let mut loader = PageLoader::new(&session, &url, &TabStorage::default(), &Stopper::default())
-            .unwrap();
+        let mut loader =
+            PageLoader::new(&session, &url, &TabStorage::default(), &Stopper::default()).unwrap();
         let mut received = Vec::new();
         let mut output = Output::default();
         let mut channel = Channel::new(&sent[..], &mut received);

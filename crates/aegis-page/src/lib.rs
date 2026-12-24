@@ -35,8 +35,8 @@ pub use aegis_ipc::page::{
 };
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
-use aegis_storage::{StorageConfig, StorageService};
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
+use aegis_storage::{StorageConfig, StorageService};
 
 pub use browser::Stopper;
 use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
@@ -209,11 +209,7 @@ impl Session {
         let privacy = PrivacyConfig::default()
             .with_tracker_domains(&options.blocked_domains)
             .with_allowed_domains(&options.allowed_domains);
-        let network = BrowserNetwork::new(
-            privacy,
-            NetworkConfig::default(),
-            Arc::clone(&storage),
-        )?;
+        let network = BrowserNetwork::new(privacy, NetworkConfig::default(), Arc::clone(&storage))?;
         Ok(Self {
             options,
             runtime: Arc::new(runtime),

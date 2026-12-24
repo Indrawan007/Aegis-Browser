@@ -361,8 +361,16 @@ mod tests {
     fn domains_reach_no_further_than_the_site() {
         for (url, requested, expected) in [
             ("https://a.example.com/", None, Some("a.example.com")),
-            ("https://a.example.com/", Some("example.com"), Some(".example.com")),
-            ("https://a.example.com/", Some(".A.Example.com"), Some(".a.example.com")),
+            (
+                "https://a.example.com/",
+                Some("example.com"),
+                Some(".example.com"),
+            ),
+            (
+                "https://a.example.com/",
+                Some(".A.Example.com"),
+                Some(".a.example.com"),
+            ),
             ("https://a.example.com/", Some("b.example.com"), None),
             ("https://a.example.com/", Some("com"), None),
             ("https://a.example.co.uk/", Some("co.uk"), None),
