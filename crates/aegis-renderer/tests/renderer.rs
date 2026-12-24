@@ -599,7 +599,12 @@ const MOVING_WEBP: &[u8] = include_bytes!("images/moving.webp");
 
 /// The colors of the left and the right half.
 fn halves(image: ImageBitmap) -> [Rgba; 2] {
-    let mut renderer = renderer("<!doctype html><img id=x>", "* { margin: 0 } img { display: block }", 8.0, 4.0);
+    let mut renderer = renderer(
+        "<!doctype html><img id=x>",
+        "* { margin: 0 } img { display: block }",
+        8.0,
+        4.0,
+    );
     let document = renderer.document().expect("document");
     let node = document.get_element_by_id("x").expect("image");
     assert_eq!((image.width(), image.height()), (8, 4));
