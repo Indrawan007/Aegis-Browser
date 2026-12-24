@@ -656,6 +656,9 @@ pub struct ComputedStyle {
     pub mask: Arc<ImageLayers>,
     /// Whether the element's own content shows. Its children can differ.
     pub visible: bool,
+    /// Whether the element's own content can be below the mouse pointer. Its
+    /// children can differ.
+    pub catches_pointer: bool,
     /// `None` stands for `auto`. Only matters for positioned elements and for
     /// flex and grid items.
     pub z_index: Option<i32>,
@@ -776,6 +779,7 @@ impl ComputedStyle {
             background: ImageLayers::initial(LayerKind::Background),
             mask: ImageLayers::initial(LayerKind::Mask),
             visible: true,
+            catches_pointer: true,
             z_index: None,
             transform: None,
             translate: None,

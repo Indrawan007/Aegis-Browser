@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use aegis_compositor::Rgba;
 use aegis_core::Url;
+use aegis_page::{Page, PageError, PageSize, Session, SessionOptions, Stopper, ViewChange};
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
 
 const RED: Rgba = Rgba::new(255, 0, 0, 255);
@@ -622,4 +623,155 @@ fn files_load_at_the_same_time_and_scripts_keep_their_order() {
     for y in [5, 15, 25, 35, 45, 55] {
         assert_eq!(page.image.pixel(5, y), Some(GREEN), "{y}");
     }
+}
+
+fn session() -> Session {
+    Session::new(SessionOptions {
+        page_program: options().page_program,
+        ..SessionOptions::default()
+    })
+    .expect("session")
+}
+
+const SIZE: PageSize = PageSize {
+    width: 100,
+    height: 100,
+    full_page: false,
+};
+
+fn open(server: &Server) -> Page {
+    let page = session().open(&server.url(), SIZE, &Stopper::default());
+    page.expect("page")
+}
+
+#[test]
+fn open_pages_scroll_and_resize() {
+    let server = Server::page(
+        "<html><head><title> A \n page </title><style>
+         body { margin: 0 } div { height: 300px; background: #ff0000 }
+         #b { background: #00ff00 } @media (max-width: 60px) { #a { background: #0000ff } }
+         </style></head><body><div id=a></div><a name='the end'></a><div id=b></div></body></html>",
+    );
+    let mut page = open(&server);
+    assert_eq!(page.view.title, "A page");
+    assert_eq!((page.view.width, page.view.height), (100, 600));
+    assert_eq!(page.image.pixel(5, 50), Some(RED));
+
+    let mut scroll = |change| {
+        page.change_view(change).expect("view");
+        (page.view.scroll_y, page.image.pixel(5, 50).unwrap())
+    };
+    let by = |dy| ViewChange::ScrollAt {
+        x: 5,
+        y: 5,
+        dx: 0,
+        dy,
+    };
+    assert_eq!(scroll(by(280)), (280, GREEN));
+    assert_eq!(scroll(by(-1000)), (0, RED));
+    assert_eq!(
+        scroll(ViewChange::ScrollTo { x: 0, y: u32::MAX }),
+        (500, GREEN)
+    );
+    let to = |fragment: &str| ViewChange::ScrollToFragment(fragment.into());
+    assert_eq!(scroll(to("a")), (0, RED));
+    assert_eq!(scroll(to("the%20end")), (300, GREEN));
+    assert_eq!(scroll(to("unknown")), (300, GREEN));
+    assert_eq!(scroll(to("")), (0, RED));
+
+    let (width, height) = (50, 70);
+    page.change_view(ViewChange::Resize { width, height })
+        .expect("resize");
+    assert_eq!((page.image.width(), page.image.height()), (50, 70));
+    assert_eq!(page.image.pixel(5, 50), Some(BLUE));
+    let result = page.change_view(ViewChange::Resize { width: 0, height });
+    assert!(matches!(result, Err(PageError::InvalidViewport)));
+}
+
+#[test]
+fn links_are_found_and_can_be_followed() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<html><head><style>body { margin: 0 } a { display: block; height: 20px }</style></head>
+             <body><a href='next?a b#c'><b>here</b></a><a href=mailto:a@b.example>mail</a>
+             <a>none</a></body></html>"
+                .to_owned(),
+        ),
+        ("/next?a%20b", "text/html", "<p>next</p>".to_owned()),
+    ]);
+    let session = session();
+    let mut page = session
+        .open(&server.url(), SIZE, &Stopper::default())
+        .expect("page");
+    let mut link = |y| page.link_at(5, y).expect("link").map(String::from);
+    let next = format!("{}next?a%20b#c", server.url());
+    assert_eq!(link(5), Some(next.clone()));
+    assert_eq!(link(25).as_deref(), Some("mailto:a@b.example"));
+    assert_eq!(link(45), None);
+    assert_eq!(link(5000), None);
+
+    let next = Url::parse(&next).unwrap();
+    let page = session.open(&next, SIZE, &Stopper::default());
+    assert_eq!(page.expect("next page").status, 200);
+}
+
+#[test]
+fn stopped_pages_do_not_answer() {
+    let server = Server::page("<p>text</p>");
+    let stopper = Stopper::default();
+    let mut page = session().open(&server.url(), SIZE, &stopper).expect("page");
+    stopper.stop();
+    assert!(page.link_at(5, 5).is_err());
+    assert!(
+        page.change_view(ViewChange::ScrollTo { x: 0, y: 0 })
+            .is_err()
+    );
+}
+
+#[test]
+fn pages_can_be_stopped_while_a_server_does_not_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let stopper = Stopper::default();
+    let from_window = stopper.clone();
+    let window = std::thread::spawn(move || {
+        let connection = listener.accept();
+        from_window.stop();
+        connection
+    });
+    let result = session().open(&Url::parse(&url).unwrap(), SIZE, &stopper);
+    assert!(matches!(result.err(), Some(PageError::Stopped)));
+    drop(window.join().unwrap());
+}
+
+#[test]
+fn pages_of_a_session_share_cookies() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut head = String::new();
+            while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+            let is_known = head.to_lowercase().contains("cookie: visited=yes");
+            let body = format!("<title>{}</title>", if is_known { "again" } else { "new" });
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: visited=yes\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let url = Url::parse(&url).unwrap();
+    let title = |session: &Session| {
+        let page = session.open(&url, SIZE, &Stopper::default());
+        page.expect("page").view.title
+    };
+    let shared = session();
+    assert_eq!(title(&shared), "new");
+    assert_eq!(title(&shared), "again");
+    assert_eq!(title(&session()), "new");
 }

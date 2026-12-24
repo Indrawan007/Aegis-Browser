@@ -5,7 +5,8 @@
 //! everything that it says: after an attack, it is the page that talks.
 //!
 //! The browser only talks when the page waits, so that neither of them writes
-//! while nobody reads.
+//! while nobody reads. A page that is rendered waits for the browser to change the
+//! view or to ask what is at a point of it.
 
 use std::fmt;
 
@@ -25,6 +26,41 @@ pub struct RenderPage {
     pub height: u32,
     /// Grow the image to the height of the document.
     pub full_page: bool,
+}
+
+/// What the user does with a page that is rendered. Everything is in CSS pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewChange {
+    Resize {
+        width: u32,
+        height: u32,
+    },
+    /// Show this part of the document.
+    ScrollTo {
+        x: u32,
+        y: u32,
+    },
+    /// Scroll whatever is at a point of the viewport.
+    ScrollAt {
+        x: u32,
+        y: u32,
+        dx: i32,
+        dy: i32,
+    },
+    /// Show the element that the part of an address after `#` names.
+    ScrollToFragment(String),
+}
+
+/// The state of a page that is shown together with its pixels.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageView {
+    pub title: String,
+    /// The part of the document at the top left corner of the viewport.
+    pub scroll_x: u32,
+    pub scroll_y: u32,
+    /// Size of the document.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// What a page wants to do with a file.
@@ -65,8 +101,15 @@ impl fmt::Display for LoadError {
 /// From the browser to the process of the page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BrowserToPage {
-    /// The only message that is not an answer. The payload is the document.
+    /// The first message. The payload is the document.
     Render(RenderPage),
+    /// Change what a rendered page shows, and draw it again.
+    View(ViewChange),
+    /// Ask a rendered page where the link at a point of the viewport leads.
+    FindLink {
+        x: u32,
+        y: u32,
+    },
     /// The payload is the file, `url` its address after redirects.
     Loaded {
         url: Url,
@@ -88,15 +131,22 @@ pub enum PageToBrowser {
     /// Start a request of a script. The payload is the body; the one in the
     /// request is empty.
     Fetch { id: u32, request: FetchRequest },
-    /// The only message with an answer: the one of the request with this number.
+    /// The browser answers with the result of the request with this number.
     /// The number is free again afterwards.
     Wait(u32),
     /// Output of scripts.
     Console(String),
     /// A problem that did not prevent rendering.
     Warning(String),
-    /// The payload are the pixels, four bytes (RGBA) each. The last message.
-    Rendered { width: u32, height: u32 },
+    /// The answer to `Render` and `View`. The payload are the pixels, four bytes
+    /// (RGBA) each.
+    Rendered {
+        width: u32,
+        height: u32,
+        view: PageView,
+    },
+    /// The answer to `FindLink`. The address can have any scheme.
+    Link(Option<Url>),
     /// Instead of `Rendered`.
     Failed(String),
 }

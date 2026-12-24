@@ -16,6 +16,6 @@ mod font;
 mod raster;
 mod shape;
 
-pub use font::{FontFamily, FontMetrics, Glyph, Typeface};
+pub use font::{FontFamily, FontMetrics, Glyph, Typeface, interface_fonts};
 pub use raster::{GlyphMask, MAX_GLYPH_SIZE};
 pub use shape::ShapedGlyph;

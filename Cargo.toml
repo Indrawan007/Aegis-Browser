@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["fuzz"]
 members = [
+    "apps/aegis-desktop",
     "apps/aegis-snapshot",
     "crates/aegis-browser",
     "crates/aegis-compositor",
@@ -13,6 +14,7 @@ members = [
     "crates/aegis-js",
     "crates/aegis-layout",
     "crates/aegis-network",
+    "crates/aegis-page",
     "crates/aegis-privacy",
     "crates/aegis-renderer",
     "crates/aegis-security",
@@ -39,6 +41,7 @@ aegis-ipc = { path = "crates/aegis-ipc" }
 aegis-js = { path = "crates/aegis-js" }
 aegis-layout = { path = "crates/aegis-layout" }
 aegis-network = { path = "crates/aegis-network" }
+aegis-page = { path = "crates/aegis-page" }
 aegis-privacy = { path = "crates/aegis-privacy" }
 aegis-renderer = { path = "crates/aegis-renderer" }
 aegis-security = { path = "crates/aegis-security" }

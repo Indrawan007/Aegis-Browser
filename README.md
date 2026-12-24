@@ -13,9 +13,11 @@ CI). Windows dan macOS di luar cakupan.
 Status saat ini: **Phase 4 library selesai; Phase 5 (M5) storage foundation
 dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
-(cookie/localStorage/permission/privacy event) sebagai library; belum ada
-browser desktop, proses terpisah per situs, GPU/wgpu backend, atau policy engine penuh.
-`aegis-snapshot` sudah merender halaman di proses terpisah dalam sandbox Linux.
+(cookie/localStorage/permission/privacy event) sebagai library.
+`aegis-desktop` adalah jendela browser pertama: cukup untuk membaca berita, blog, dan
+dokumentasi, belum untuk mengetik di halaman, login, atau tab. Setiap halaman berjalan di
+proses terpisah dalam sandbox Linux. Belum ada proses terpisah per situs, GPU/wgpu backend
+untuk halaman, atau policy engine penuh. Jendelanya didokumentasikan di `docs/desktop-support.md`.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
 `docs/css-support.md`; layout/paint/renderer di
 `docs/layout-paint-support.md`; JS/Web API subset di
@@ -46,9 +48,23 @@ Crate workspace:
 - `crates/aegis-storage` — storage SQLite terpartisi (cookie/localStorage/permission/privacy event) dengan isolasi partition dan pemulihan DB korup.
 - `crates/aegis-privacy` — policy decision point untuk tracker/mixed-content/referrer/credential/partition.
 - `crates/aegis-browser` — glue library awal (privacy + network + storage cookie adapter), belum proses browser penuh.
+- `crates/aegis-page` — membuka halaman di proses tersendiri dalam sandbox, lalu menggulir,
+  mengubah ukuran, dan mencari tautan di dalamnya.
 
+- `apps/aegis-desktop` — jendela browser eksperimental (egui).
 - `apps/aegis-snapshot` — program baris perintah eksperimental yang merender satu
   halaman web menjadi PNG lewat seluruh pipeline di atas.
+
+## Mencoba: jendela browser
+
+```sh
+cargo run --release -p aegis-desktop -- https://news.ycombinator.com
+```
+
+Membutuhkan Rust 1.95 atau lebih baru dan desktop Linux (X11 atau Wayland) dengan OpenGL.
+Tersedia: bilah alamat, kembali, maju, muat ulang, gulir, dan klik tautan. Lihat
+`docs/desktop-support.md` untuk pintasan dan batasnya. Jangan dipakai untuk perbankan atau
+akun penting.
 
 ## Mencoba: URL menjadi PNG
 
@@ -62,7 +78,7 @@ Pelacak umum diblokir secara bawaan. Opsi: `--width`, `--height`, `--full-page`,
 
 Isi halaman diproses di proses terpisah dalam **sandbox Linux**: tanpa akses ke file,
 jaringan, atau program lain. Jika sandbox tidak dapat dipasang, program menolak
-berjalan. `--no-sandbox` hanya ada di build debug. Ini masih eksperimental dan belum diaudit.
+berjalan. Ini berlaku untuk kedua program. `--no-sandbox` hanya ada di build debug. Ini masih eksperimental dan belum diaudit.
 
 ## Verifikasi
 
@@ -70,7 +86,7 @@ berjalan. `--no-sandbox` hanya ada di build debug. Ini masih eksperimental dan b
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test --release -p aegis-security -p aegis-snapshot
+cargo test --release -p aegis-page -p aegis-security -p aegis-snapshot
 python3 scripts/check_deps.py
 ```
 

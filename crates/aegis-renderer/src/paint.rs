@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use aegis_compositor::{
@@ -14,9 +15,11 @@ use aegis_style::{
 
 use crate::text::{is_italic, typeface};
 
+mod hits;
 mod images;
 mod stacking;
 
+pub(crate) use hits::Hits;
 pub(crate) use images::{StyleImages, Tile, Tiles};
 
 use images::{ImagePlacer, box_area};
@@ -43,7 +46,7 @@ fn paint_page(
     styles: &StyledDocument,
     layout: &LayoutTree,
     placer: ImagePlacer<'_>,
-) -> (DisplayList, Tiles) {
+) -> (DisplayList, Tiles, Hits) {
     let mut list = DisplayList::new();
     let canvas = canvas_background(document, styles);
     let painter = Painter {
@@ -54,6 +57,7 @@ fn paint_page(
         around_floats: HashSet::new(),
         stacking: Stacking::find(document, styles, layout),
         placer,
+        hits: RefCell::default(),
     }
     .find_floats();
     if let Some((_, style)) = canvas {
@@ -73,7 +77,8 @@ fn paint_page(
             list.pop_transform();
         }
     }
-    (list, painter.placer.tiles.into_inner())
+    let tiles = painter.placer.tiles.into_inner();
+    (list, tiles, painter.hits.into_inner())
 }
 
 /// Build a single-layer compositor frame for a layout tree. Images that
@@ -85,18 +90,18 @@ pub fn build_frame(
     background: Rgba,
 ) -> Result<CompositorFrame, CompositorError> {
     let images = StyleImages::new();
-    build_frame_with_images(document, styles, layout, background, &images).map(|(frame, _)| frame)
+    build_frame_with_images(document, styles, layout, background, &images).map(|(frame, ..)| frame)
 }
 
 /// Build a frame that shows `images` where stylesheets refer to them. Also
-/// returns which images it needs at which size.
+/// returns which images it needs at which size, and where elements are.
 pub(crate) fn build_frame_with_images(
     document: &Document,
     styles: &StyledDocument,
     layout: &LayoutTree,
     background: Rgba,
     images: &StyleImages,
-) -> Result<(CompositorFrame, Tiles), CompositorError> {
+) -> Result<(CompositorFrame, Tiles, Hits), CompositorError> {
     let viewport = layout.viewport;
     if !viewport.width.is_finite()
         || !viewport.height.is_finite()
@@ -117,14 +122,14 @@ pub(crate) fn build_frame_with_images(
         images: Some(images),
         ..ImagePlacer::default()
     };
-    let (display_list, tiles) = paint_page(document, styles, layout, placer);
+    let (display_list, tiles, hits) = paint_page(document, styles, layout, placer);
     display_list.validate()?;
     let bounds = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     let mut layer = Layer::new(LayerId(0), bounds, display_list);
     layer.offset = Point::default();
     frame.add_layer(layer);
     frame.validate()?;
-    Ok((frame, tiles))
+    Ok((frame, tiles, hits))
 }
 
 /// The element whose background covers the whole canvas: the root element, or
@@ -173,6 +178,7 @@ struct Painter<'a> {
     around_floats: HashSet<LayoutBoxId>,
     stacking: Stacking,
     placer: ImagePlacer<'a>,
+    hits: RefCell<Hits>,
 }
 
 /// Floating boxes appear above the backgrounds of the blocks that they overlap,
@@ -187,6 +193,20 @@ enum Phase {
 impl Painter<'_> {
     fn style_of(&self, id: LayoutBoxId) -> Option<&ComputedStyle> {
         self.styles.get(self.layout.get(id)?.node?)
+    }
+
+    /// Remember where a visible box is, for the mouse pointer.
+    fn add_hit(
+        &self,
+        list: &DisplayList,
+        layout_box: &LayoutBox,
+        node: NodeId,
+        style: &ComputedStyle,
+    ) {
+        if style.catches_pointer {
+            let mut hits = self.hits.borrow_mut();
+            hits.add(list.len(), layout_box.rect, node);
+        }
     }
 
     /// Paint the background that belongs to the whole page.
@@ -463,6 +483,7 @@ impl Painter<'_> {
         if !style.visible {
             return;
         }
+        self.add_hit(list, layout_box, node, style);
         if matches!(layout_box.kind, BoxKind::TableRowGroup | BoxKind::TableRow) {
             self.paint_row_background(list, layout_box, layout_box, style);
             return;
@@ -557,11 +578,15 @@ impl Painter<'_> {
         if text.is_empty() {
             return;
         }
-        let Some(style) = layout_box.node.and_then(|node| self.styles.get(node)) else {
+        let Some(node) = layout_box.node else {
             return;
         };
+        let Some(style) = self.styles.get(node).filter(|style| style.visible) else {
+            return;
+        };
+        self.add_hit(list, layout_box, node, style);
         let color = to_rgba(style.color);
-        if color.a == 0 || !style.visible {
+        if color.a == 0 {
             return;
         }
         list.text(TextPaint {

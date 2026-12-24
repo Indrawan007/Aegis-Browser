@@ -75,9 +75,10 @@ Fakta yang terverifikasi (update Phase 4/M4 + Phase 5/M5 storage foundation):
 - Workspace Rust edition 2024 berisi crate library `aegis-core`, `aegis-ipc`,
   `aegis-security`, `aegis-dom`, `aegis-html`, `aegis-css`, `aegis-style`,
   `aegis-layout`, `aegis-compositor`, `aegis-renderer`, `aegis-js`,
-  `aegis-webapi`, `aegis-network`, dan `aegis-storage`; belum ada binary
-  browser, GPU/wgpu backend, atau UI desktop. `apps/aegis-snapshot` merender di
-  proses terpisah dalam sandbox Linux.
+  `aegis-webapi`, `aegis-network`, `aegis-storage`, dan `aegis-page`; belum ada
+  GPU/wgpu backend untuk halaman. `apps/aegis-desktop` (jendela egui dengan satu
+  halaman) dan `apps/aegis-snapshot` (PNG) memakai `aegis-page`, yang merender setiap
+  halaman di proses terpisah dalam sandbox Linux.
 - `aegis-dom` mengimplementasikan arena DOM generasional, constraint
   hierarki, dirty flags, lifecycle, dan event target dasar.
 - `aegis-html` mengimplementasikan tokenizer dan tree builder HTML
@@ -594,7 +595,7 @@ Prinsip:
 
 - Sandbox memakai primitif kernel Linux dan harus diuji di distribusi yang didukung. Jika sandbox tidak dapat diterapkan pada release build, Aegis menolak memuat konten web (fail closed).
 - `--no-sandbox` hanya tersedia di debug build dan menampilkan warning besar; tidak boleh ada di release.
-- **Sudah ada** (`aegis_security::LinuxSandbox`, dipakai `aegis-snapshot`): `no_new_privs`, seccomp-bpf allowlist, dan rlimit untuk renderer, dengan pipe stdin/stdout sebagai channel. Font sudah tertanam di binary, jadi renderer tidak membuka file. Namespace, cgroup, serta profil network dan GPU belum ada.
+- **Sudah ada** (`aegis_security::LinuxSandbox`, dipakai `aegis-page`): `no_new_privs`, seccomp-bpf allowlist, dan rlimit untuk renderer, dengan pipe stdin/stdout sebagai channel. Font sudah tertanam di binary, jadi renderer tidak membuka file. Namespace, cgroup, serta profil network dan GPU belum ada.
 - Renderer tidak mendapat file descriptor warisan selain channel IPC dan resource read-only yang eksplisit.
 
 **Resource limits**

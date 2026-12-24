@@ -241,6 +241,13 @@ impl LayoutTree {
             .map_or(0.0, |root| root.scroll_height.max(root.rect.height))
     }
 
+    #[must_use]
+    pub fn document_width(&self) -> f32 {
+        self.root()
+            .and_then(|id| self.get(id))
+            .map_or(0.0, |root| root.scroll_width.max(root.rect.width))
+    }
+
     pub(crate) fn new(
         viewport: Viewport,
         boxes: Vec<LayoutBox>,

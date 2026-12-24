@@ -37,9 +37,9 @@ use aegis_css::MediaContext;
 use aegis_dom::{DirtyFlags, Document, NodeId, NodeKind};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, ImageSizes, LayoutEngine, LayoutTree, Viewport};
-use aegis_style::{StyleEngine, StyledDocument};
+use aegis_style::{Overflow, StyleEngine, StyledDocument};
 
-use paint::{StyleImages, Tile, Tiles};
+use paint::{Hits, StyleImages, Tile, Tiles};
 
 /// Pixels of all rasterized drawings of a page together.
 const MAX_SVG_PIXELS: u64 = 16 * 1024 * 1024;
@@ -71,6 +71,8 @@ pub struct Renderer {
     styles: Option<StyledDocument>,
     layout: Option<LayoutTree>,
     frame: Option<CompositorFrame>,
+    /// Where the elements in `frame` are.
+    hits: Hits,
     images: ImageStore,
     image_sizes: ImageSizes,
     /// SVG files shown in `<img>` elements.
@@ -99,6 +101,7 @@ impl Renderer {
             styles: None,
             layout: None,
             frame: None,
+            hits: Hits::default(),
             images: ImageStore::new(),
             image_sizes: ImageSizes::new(),
             drawings: HashMap::new(),
@@ -333,7 +336,7 @@ impl Renderer {
             || self.frame.is_none()
             || dirty.contains(DirtyFlags::PAINT)
         {
-            let (frame, tiles) = {
+            let (frame, tiles, hits) = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
                 let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
                 let layout = self.layout.as_ref().ok_or(RenderError::NoDocument)?;
@@ -346,6 +349,7 @@ impl Renderer {
                 )?
             };
             self.frame = Some(frame);
+            self.hits = hits;
             let pixels_left = self.rasterize_drawings();
             self.prepare_tiles(tiles, pixels_left);
             update.repainted = true;
@@ -522,6 +526,45 @@ impl Renderer {
             self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
         }
         true
+    }
+
+    /// The topmost element at a point of the viewport, as of the last frame.
+    #[must_use]
+    pub fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        let list = &self.frame.as_ref()?.layers.first()?.display_list;
+        self.hits.find(list, Point { x, y })
+    }
+
+    /// Scroll what is at a point of the viewport: the innermost element there that
+    /// the user can scroll and that is not at its end yet, or else the page.
+    pub fn scroll_at(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        let mut node = self.element_at(x, y);
+        while let Some(current) = node {
+            let can_scroll = |overflow| matches!(overflow, Overflow::Auto | Overflow::Scroll);
+            let (x_moves, y_moves) = self
+                .styles
+                .as_ref()
+                .and_then(|styles| styles.get(current))
+                .map_or((false, false), |style| {
+                    (can_scroll(style.overflow_x), can_scroll(style.overflow_y))
+                });
+            if x_moves || y_moves {
+                let offset =
+                    |renderer: &Self| renderer.layout.as_ref().map(|it| it.scroll_offset(current));
+                let before = offset(self);
+                let dx = if x_moves { dx } else { 0.0 };
+                let dy = if y_moves { dy } else { 0.0 };
+                self.scroll_by(current, dx, dy);
+                if offset(self) != before {
+                    return;
+                }
+            }
+            node = self
+                .document
+                .as_ref()
+                .and_then(|document| document.node(current).ok()?.parent());
+        }
+        self.scroll_viewport_by(dx, dy);
     }
 
     fn compute_styles(&self, document: &Document) -> Result<StyledDocument, RenderError> {

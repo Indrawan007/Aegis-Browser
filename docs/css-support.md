@@ -152,7 +152,10 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
   `inline-size`, `block-size`, dan `writing-mode` belum didukung.
 - Tabel dan daftar: `vertical-align` (`baseline`/`top`/`middle`/`bottom`),
   `border-collapse`, `border-spacing`, `list-style-type`, dan `list-style`.
-- Overflow: `overflow`, `overflow-x`, `overflow-y`.
+- Overflow: `overflow`, `overflow-x`, `overflow-y`. Pada `<html>` dan `<body>` nilainya
+  berlaku untuk viewport, dan halaman selalu dapat digulir, juga dengan `hidden`:
+  banyak situs mengunci halaman sampai skripnya siap.
+- `pointer-events`: `none` membuat elemen tidak menangkap klik.
 - Float: `float` dan `clear`, termasuk `inline-start` dan `inline-end`.
 - Flexbox: `flex-direction`, `flex-wrap`, `flex-flow`, `flex`,
   `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`,

@@ -1,0 +1,22 @@
+[package]
+name = "aegis-desktop"
+version.workspace = true
+edition.workspace = true
+# The window library needs a newer compiler than the engine.
+rust-version = "1.95"
+publish.workspace = true
+description = "Experimental browser window on top of the Aegis pipeline"
+
+[dependencies]
+aegis-core.workspace = true
+aegis-page.workspace = true
+aegis-text.workspace = true
+# Without `links`, which hands addresses to other programs, and without the
+# bundled fonts, because the interface uses those of `aegis-text`.
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "glow", "wayland", "x11"] }
+# Only to choose features: load the Wayland library at run time, and draw a frame
+# on desktops that leave it to the program.
+winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita-notitle", "wayland-dlopen"] }
+
+[lints]
+workspace = true

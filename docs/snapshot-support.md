@@ -2,7 +2,9 @@
 
 `apps/aegis-snapshot` mengambil satu halaman, menjalankan skripnya, dan menyimpan
 hasil render sebagai PNG. Ini jalur end-to-end pertama yang menyatukan jaringan
-ber-policy, JavaScript, dan renderer.
+ber-policy, JavaScript, dan renderer. Semuanya ada di `crates/aegis-page`, yang juga
+dipakai jendela browser (`docs/desktop-support.md`), jadi alur, keamanan, dan batas di
+bawah ini berlaku untuk keduanya.
 
 ## Alur
 

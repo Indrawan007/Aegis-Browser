@@ -7,23 +7,10 @@ publish.workspace = true
 description = "Experimental command-line tool that renders a web page to a PNG through the Aegis pipeline"
 
 [dependencies]
-aegis-browser.workspace = true
 aegis-compositor.workspace = true
 aegis-core.workspace = true
-aegis-css.workspace = true
-aegis-dom.workspace = true
-aegis-html.workspace = true
-aegis-ipc.workspace = true
-aegis-layout.workspace = true
-aegis-network.workspace = true
-aegis-privacy.workspace = true
-aegis-renderer.workspace = true
-aegis-security.workspace = true
-aegis-storage.workspace = true
-aegis-webapi.workspace = true
+aegis-page.workspace = true
 png = "0.18"
-thiserror.workspace = true
-tokio = { version = "1.54", features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3.17"
