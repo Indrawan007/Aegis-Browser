@@ -56,8 +56,9 @@ Crate workspace:
 cargo run -p aegis-snapshot -- --no-sandbox https://example.com halaman.png
 ```
 
-Opsi: `--width`, `--height`, `--full-page`, dan `--block <domain>` untuk memblokir
-domain tracker beserta subdomainnya. Lihat `docs/snapshot-support.md`.
+Pelacak umum diblokir secara bawaan. Opsi: `--width`, `--height`, `--full-page`,
+`--block <domain>` untuk memblokir domain lain beserta subdomainnya, dan
+`--allow <domain>` untuk pengecualian. Lihat `docs/snapshot-support.md`.
 
 **Belum ada sandbox OS.** Karena itu program menolak berjalan kecuali pada build
 debug dengan `--no-sandbox`. Gunakan hanya untuk halaman yang Anda percaya.

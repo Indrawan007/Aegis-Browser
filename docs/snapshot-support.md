@@ -27,7 +27,10 @@ ber-policy, JavaScript, dan renderer.
   `docs/security-policy.md`, program gagal tertutup. Hanya build debug yang
   menerima `--no-sandbox`, dan program menampilkan peringatan.
 - Setiap request, termasuk skrip, stylesheet, dan gambar, melewati `aegis-privacy`.
-- Daftar tracker bawaan kosong; isi lewat `--block`.
+- Pelacak umum diblokir di situs milik pihak lain, sebelum ada koneksi. Daftarnya ada
+  di `crates/aegis-privacy/src/trackers.txt`; tambah lewat `--block`, kecualikan lewat
+  `--allow`. Setiap permintaan yang diblokir dilaporkan, dan gambarnya tidak
+  meninggalkan kotak placeholder.
 - Profil hanya berada di memori. Cookie dan event privasi tidak disimpan ke disk.
 - Karakter kontrol pada teks dari halaman dibuang sebelum dicetak ke terminal.
 

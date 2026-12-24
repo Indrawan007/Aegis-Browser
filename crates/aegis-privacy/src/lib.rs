@@ -5,13 +5,14 @@
 //! It does not perform network I/O, does not own storage, and does not depend on
 //! DOM/renderer code.
 
-use std::collections::BTreeSet;
+mod trackers;
+
+pub use trackers::TrackerList;
 
 use aegis_core::{
     BlockReason, CachePartitionKey, CredentialMode, HeaderPolicy, PolicyDecision, ReferrerPolicy,
-    RequestAuthorization, RequestContext, ResourceType, StoragePartitionKey, UnixMillis,
+    RequestAuthorization, RequestContext, ResourceType, Site, StoragePartitionKey, UnixMillis,
 };
-use url::Url;
 
 /// Third-party cookie/credential policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,7 +31,7 @@ pub struct PrivacyConfig {
     pub block_trackers: bool,
     pub block_mixed_content: bool,
     pub referrer_policy: ReferrerPolicy,
-    pub tracker_domains: BTreeSet<String>,
+    pub trackers: TrackerList,
     pub authorization_ttl_secs: u64,
 }
 
@@ -41,24 +42,34 @@ impl Default for PrivacyConfig {
             block_trackers: true,
             block_mixed_content: true,
             referrer_policy: ReferrerPolicy::StrictOriginWhenCrossOrigin,
-            tracker_domains: BTreeSet::new(),
+            trackers: TrackerList::bundled(),
             authorization_ttl_secs: 30,
         }
     }
 }
 
 impl PrivacyConfig {
+    /// Block more domains with their subdomains.
     #[must_use]
-    pub fn with_tracker_domains<I, S>(mut self, domains: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.tracker_domains = domains
-            .into_iter()
-            .map(|d| normalize_domain(&d.into()))
-            .filter(|d| !d.is_empty())
-            .collect();
+    pub fn with_tracker_domains(
+        mut self,
+        domains: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        for domain in domains {
+            self.trackers.block(domain.as_ref());
+        }
+        self
+    }
+
+    /// Never block these domains with their subdomains as trackers.
+    #[must_use]
+    pub fn with_allowed_domains(
+        mut self,
+        domains: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        for domain in domains {
+            self.trackers.allow(domain.as_ref());
+        }
         self
     }
 }
@@ -91,7 +102,7 @@ impl PrivacyEngine {
             return PolicyDecision::Block(BlockReason::MixedContent);
         }
 
-        if self.config.block_trackers && self.is_tracker(&context.target) {
+        if self.config.block_trackers && self.is_tracker(context) {
             return PolicyDecision::Block(BlockReason::Tracker);
         }
 
@@ -126,15 +137,14 @@ impl PrivacyEngine {
         }
     }
 
-    fn is_tracker(&self, target: &Url) -> bool {
-        let Some(host) = target.host_str() else {
-            return false;
+    /// A tracker only follows people on the sites of others. Its own site keeps
+    /// working, also when it mixes `http` and `https`.
+    fn is_tracker(&self, context: &RequestContext) -> bool {
+        let is_own_site = || {
+            Site::from_url(&context.target)
+                .is_some_and(|site| site.host() == context.top_level_site.host())
         };
-        let host = normalize_domain(host);
-        self.config
-            .tracker_domains
-            .iter()
-            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        context.is_third_party && self.config.trackers.contains(&context.target) && !is_own_site()
     }
 }
 
@@ -160,14 +170,10 @@ fn default_removed_headers() -> Vec<String> {
     vec!["x-client-data".to_owned(), "x-device-id".to_owned()]
 }
 
-fn normalize_domain(value: &str) -> String {
-    value.trim().trim_start_matches('.').to_ascii_lowercase()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aegis_core::{Origin, RequestId, RequestMethod, Site};
+    use aegis_core::{Origin, RequestId, RequestMethod, Url};
 
     fn ctx(target: &str, third_party: bool, resource_type: ResourceType) -> RequestContext {
         RequestContext {
@@ -202,6 +208,22 @@ mod tests {
             decision,
             PolicyDecision::Block(BlockReason::Tracker)
         ));
+    }
+
+    #[test]
+    fn trackers_work_on_their_own_site() {
+        let engine = PrivacyEngine::default();
+        let mut context = ctx("https://www.hotjar.com/app.js", true, ResourceType::Script);
+        let is_blocked = |context: &RequestContext| {
+            let decision = engine.evaluate(context, UnixMillis(0));
+            matches!(decision, PolicyDecision::Block(BlockReason::Tracker))
+        };
+        assert!(is_blocked(&context));
+        // To the partitions, these are two sites.
+        context.top_level_site = Site::parse("http://hotjar.com").unwrap();
+        assert!(!is_blocked(&context));
+        context.is_third_party = false;
+        assert!(!is_blocked(&context));
     }
 
     #[test]

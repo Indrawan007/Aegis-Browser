@@ -201,6 +201,23 @@ fn blocked_tracker_is_never_contacted() {
     assert_eq!(blocked.image.pixel(10, 10), Some(GREEN));
     assert_eq!(tracker.requests().len(), 1);
     assert!(blocked.warnings.iter().any(|line| line.contains("Tracker")));
+
+    // Exceptions win, and the site of a tracker itself keeps working.
+    let own = SnapshotOptions {
+        blocked_domains: vec!["localhost".to_owned()],
+        ..options()
+    };
+    let excepted = SnapshotOptions {
+        allowed_domains: own.blocked_domains.clone(),
+        ..own.clone()
+    };
+    snapshot(&server.url(), &excepted).expect("snapshot");
+    assert_eq!(tracker.requests().len(), 2);
+    let mut url = tracker.url();
+    url.set_host(Some("localhost")).unwrap();
+    url.set_path("/missing");
+    snapshot(&url, &own).expect("snapshot");
+    assert_eq!(tracker.requests().len(), 3);
 }
 
 #[test]
@@ -286,7 +303,8 @@ fn images_load_once_and_obey_the_tracker_policy() {
     let html = format!(
         "<html><body style='margin:0'><img src=/red.png width=100 height=50>\
          <img src=/red.png width=50 height=50><img src=/missing.png width=1 height=1>\
-         <img src='http://localhost:{}/pixel.png' width=1 height=1><img></body></html>",
+         <img src='http://localhost:{}/pixel.png' style='position:absolute;left:0;top:60px'>\
+         <img width=1 height=1></body></html>",
         tracker.port
     );
     let server = Server::start_binary(vec![
@@ -306,6 +324,9 @@ fn images_load_once_and_obey_the_tracker_policy() {
 
     assert_eq!(page.image.pixel(99, 49), Some(RED));
     assert_eq!(page.image.pixel(120, 10), Some(RED));
+    // Nothing shows in place of the tracker.
+    assert_eq!(page.image.pixel(0, 60), Some(Rgba::WHITE));
+    assert_eq!(page.image.pixel(50, 100), Some(Rgba::WHITE));
     assert_eq!(server.requests(), ["/", "/red.png", "/missing.png"]);
     assert!(tracker.requests().is_empty());
     assert_eq!(page.warnings.len(), 2, "{:?}", page.warnings);

@@ -15,7 +15,9 @@ Options:
   --width <PX>       Viewport width (default 1024)
   --height <PX>      Viewport height (default 768)
   --full-page        Grow the image to the height of the page
-  --block <DOMAIN>   Block a tracker domain and its subdomains (repeatable)
+  --block <DOMAIN>   Block a tracker domain and its subdomains on other sites,
+                     besides the bundled list (repeatable)
+  --allow <DOMAIN>   Do not block a domain and its subdomains (repeatable)
   --no-sandbox       Debug builds only: run page content without an OS sandbox
   -h, --help         Show this help";
 
@@ -110,6 +112,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
             "--width" => options.width = pixels(&arg, &value()?)?,
             "--height" => options.height = pixels(&arg, &value()?)?,
             "--block" => options.blocked_domains.push(value()?),
+            "--allow" => options.allowed_domains.push(value()?),
             "--full-page" => options.full_page = true,
             "--no-sandbox" => no_sandbox = true,
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
@@ -161,12 +164,15 @@ mod tests {
             "--full-page",
             "--block",
             "b.example",
+            "--allow",
+            "c.example",
         ])
         .expect("valid arguments");
         assert_eq!(args.url.as_str(), "https://example.com/");
         assert_eq!(args.output, PathBuf::from("out.png"));
         assert_eq!((args.options.width, args.options.height), (320, 768));
         assert_eq!(args.options.blocked_domains, ["a.example", "b.example"]);
+        assert_eq!(args.options.allowed_domains, ["c.example"]);
         assert!(args.options.full_page);
         assert!(!args.no_sandbox);
     }

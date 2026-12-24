@@ -1045,7 +1045,7 @@ Karena ini aplikasi desktop, tidak ada alert server. Gate operasional:
 2. **OOPIF:** Apakah cross-site iframe harus terisolasi sejak alpha? Jika ya, Phase 6 membesar dan MVP harus menunggu.
 3. **Enkripsi at-rest:** SQLCipher atau per-partition DEK + crypto-erasure? Ini memengaruhi schema, dependency, dan key management.
 4. **UI toolkit:** egui, iced, atau custom? Memengaruhi dependency dan tampilan/aksesibilitas.
-5. **Tracker list:** sumber, lisensi, dan mekanisme update? Memengaruhi privacy core dan transparency.
+5. **Tracker list:** mekanisme update? Daftar awal ditulis sendiri untuk proyek ini, jadi tidak terikat lisensi daftar lain. Memengaruhi privacy core dan transparency.
 6. **Disk cache:** Apakah diperlukan untuk target performa MVP? Jika ya, partitioning/deletion/enkripsi cache harus lebih awal.
 7. **Reference hardware:** Perangkat apa yang dipakai untuk target startup/render? Tanpa ini, benchmark tidak dapat diinterpretasikan.
 8. **Canvas/WebGL:** Diimplementasikan atau distub dengan proteksi fingerprint? Memengaruhi GPU scope dan test privasi.
