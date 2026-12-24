@@ -44,10 +44,10 @@ impl Hits {
         Some((transforms.pop().unwrap_or_default(), hit.rect))
     }
 
-    /// The element of the topmost box at `point`. `list` must be the display list
-    /// that was painted together with the boxes.
-    pub(crate) fn find(&self, list: &DisplayList, point: Point) -> Option<NodeId> {
-        let mut found = None;
+    /// The elements of the boxes at `point`, the topmost one last. `list` must be
+    /// the display list that was painted together with the boxes.
+    pub(crate) fn find(&self, list: &DisplayList, point: Point) -> Vec<NodeId> {
+        let mut found = Vec::new();
         let mut transforms = vec![Transform::default()];
         // Whether the point is inside of each clip, and those around it.
         let mut clips = vec![true];
@@ -57,7 +57,7 @@ impl Hits {
             let is_visible = clips.last().copied().unwrap_or(true);
             while let Some(hit) = hits.next_if(|hit| hit.items <= index) {
                 if is_visible && contains(transform.apply_rect(hit.rect), point) {
-                    found = Some(hit.node);
+                    found.push(hit.node);
                 }
             }
             match list.items().get(index) {

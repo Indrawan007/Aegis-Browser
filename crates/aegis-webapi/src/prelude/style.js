@@ -26,19 +26,14 @@ const writeDeclarations = (declarations) => (
 
 class CSSStyleDeclaration {
   #element;
-  #isReadOnly;
 
-  constructor(key, element, isReadOnly = false) {
+  constructor(key, element) {
     if (key !== constructing) throw new TypeError('Illegal constructor');
     this.#element = element;
-    this.#isReadOnly = isReadOnly;
   }
 
   #read() { return parseDeclarations(this.#element.getAttribute('style') ?? ''); }
   #write(declarations) {
-    if (this.#isReadOnly) {
-      throw new DOMException('computed styles are read-only', 'NoModificationAllowedError');
-    }
     this.#element.setAttribute('style', writeDeclarations(declarations));
   }
 
@@ -122,10 +117,40 @@ function camelCase(property) {
   ));
 }
 
-// The cascade runs after the scripts. Only what the element itself says is known.
-define('getComputedStyle', (element) => {
+/** What the stylesheets make of an element. Always up to date. */
+class ComputedStyle extends CSSStyleDeclaration {
+  #element;
+  #isPseudo;
+
+  constructor(key, element, isPseudo) {
+    super(key, element);
+    this.#element = element;
+    this.#isPseudo = isPseudo;
+  }
+
+  #refuse() {
+    throw new DOMException('computed styles are read-only', 'NoModificationAllowedError');
+  }
+
+  get cssText() { return ''; }
+  set cssText(text) { this.#refuse(); }
+  get length() { return this.#names().length; }
+  item(index) { return this.#names()[index] ?? ''; }
+  #names() { return host.isConnected(handleOf(this.#element)) ? host.styleNames() : []; }
+  getPropertyValue(name) {
+    name = cssName(String(name));
+    // There are no `::before` and `::after`.
+    if (this.#isPseudo) return name === 'content' ? 'none' : '';
+    return host.styleValue(handleOf(this.#element), name) ?? '';
+  }
+  getPropertyPriority() { return ''; }
+  setProperty() { this.#refuse(); }
+  [Symbol.iterator]() { return this.#names().values(); }
+}
+define('getComputedStyle', (element, pseudo) => {
   handleOf(element);
-  return new CSSStyleDeclaration(constructing, element, true);
+  const isPseudo = /^::?(before|after|marker|placeholder)$/i.test(pseudo ?? '');
+  return new ComputedStyle(constructing, element, isPseudo);
 });
 
 define('CSS', {

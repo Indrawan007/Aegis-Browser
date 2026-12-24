@@ -10,6 +10,7 @@ mod layers;
 mod logical;
 mod matching;
 mod parse;
+mod serialize;
 mod transform;
 
 pub mod computed;
@@ -27,6 +28,7 @@ pub use layers::{
     BoxArea, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize, ImageUrl,
 };
 pub use matching::matches_selector;
+pub use serialize::{COMPUTED_PROPERTIES, UsedSizes};
 
 use aegis_dom::NodeId;
 

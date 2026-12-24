@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use aegis_core::FetchRequest;
 use aegis_css::MediaContext;
@@ -8,6 +10,7 @@ use aegis_ipc::page::Navigation;
 use aegis_js::{FunctionId, JsError};
 use url::Url;
 
+use crate::layout::PageLayout;
 use crate::modules::ImportMap;
 
 const MAX_ERRORS: usize = 4_096;
@@ -57,6 +60,7 @@ pub(crate) struct WebState {
     /// The part of the page that is visible, as far as scripts know.
     pub(crate) scroll: (f32, f32),
     pub(crate) scroll_request: Option<ScrollRequest>,
+    pub(crate) layout: Option<Rc<RefCell<dyn PageLayout>>>,
     /// Sizes of the images that are there. Those that failed have none.
     pub(crate) image_sizes: HashMap<NodeId, (u32, u32)>,
     /// A list whose options the user wants to see.
@@ -106,6 +110,7 @@ pub(crate) enum Hook {
     EditText,
     Focus,
     ChooseOption,
+    CheckObservers,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -145,9 +150,18 @@ impl WebState {
             navigations: Vec::new(),
             scroll: (0.0, 0.0),
             scroll_request: None,
+            layout: None,
             image_sizes: HashMap::new(),
             open_select: None,
         }
+    }
+
+    /// How the page looks after all changes so far. `None` if the host does not
+    /// know it.
+    pub(crate) fn current_layout(&mut self) -> Option<Rc<RefCell<dyn PageLayout>>> {
+        let layout = self.layout.clone()?;
+        layout.borrow_mut().update(&mut self.document);
+        Some(layout)
     }
 
     pub(crate) fn handle(&mut self, node: NodeId) -> u32 {

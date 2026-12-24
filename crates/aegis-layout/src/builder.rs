@@ -1991,7 +1991,8 @@ impl<'a> Builder<'a> {
             return;
         }
         // Post-order traversal so each box's scrollable overflow includes
-        // nested descendants that extend past their immediate parent.
+        // nested descendants that extend past their immediate parent, unless a
+        // box in between cuts them off.
         let mut order = Vec::with_capacity(count);
         let mut visited = vec![false; count];
         let mut stack: Vec<(usize, bool)> =
@@ -2019,52 +2020,70 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let mut overflow_right = vec![0.0_f32; count];
-        let mut overflow_bottom = vec![0.0_f32; count];
+        let overflow_of = |box_: &LayoutBox| {
+            let style = box_.node.and_then(|node| self.styles.get(node));
+            style.map_or((Overflow::Visible, Overflow::Visible), |style| {
+                (style.overflow_x, style.overflow_y)
+            })
+        };
+        // How far the content of each box reaches, and what others see of it.
+        let mut content_ends = vec![(0.0_f32, 0.0_f32); count];
+        let mut visible_ends = vec![(0.0_f32, 0.0_f32); count];
         for &index in &order {
             let Some(box_) = self.boxes.get(index) else {
                 continue;
             };
-            let mut right = box_.content_rect.right().max(box_.rect.right());
-            let mut bottom = box_.content_rect.bottom().max(box_.rect.bottom());
+            let (overflow_x, overflow_y) = overflow_of(box_);
+            let (clips_x, clips_y) = (
+                overflow_x != Overflow::Visible,
+                overflow_y != Overflow::Visible,
+            );
+            // Space at the end can be scrolled to as well.
+            let end_x = if clips_x { box_.padding.right } else { 0.0 };
+            let end_y = if clips_y { box_.padding.bottom } else { 0.0 };
+            let inner = box_.padding_box();
+            let (mut right, mut bottom) = (inner.right(), inner.bottom());
             for &child_id in &box_.children {
                 let child_index = child_id.0 as usize;
                 if let Some(child) = self.boxes.get(child_index) {
+                    let in_flow = child
+                        .node
+                        .and_then(|node| self.styles.get(node))
+                        .is_none_or(|style| {
+                            !matches!(style.position, Position::Absolute | Position::Fixed)
+                        });
+                    let (end_x, end_y) = if in_flow { (end_x, end_y) } else { (0.0, 0.0) };
                     let margin_box = child.margin_box();
-                    right = right.max(margin_box.right());
-                    bottom = bottom.max(margin_box.bottom());
+                    right = right.max(margin_box.right() + end_x);
+                    bottom = bottom.max(margin_box.bottom() + end_y);
                 }
-                if child_index < count {
-                    right = right.max(overflow_right[child_index]);
-                    bottom = bottom.max(overflow_bottom[child_index]);
+                if let Some(&(child_right, child_bottom)) = visible_ends.get(child_index) {
+                    right = right.max(child_right);
+                    bottom = bottom.max(child_bottom);
                 }
             }
-            overflow_right[index] = right;
-            overflow_bottom[index] = bottom;
+            content_ends[index] = (right, bottom);
+            let (own_right, own_bottom) = (box_.rect.right(), box_.rect.bottom());
+            visible_ends[index] = (
+                if clips_x { own_right } else { right.max(own_right) },
+                if clips_y { own_bottom } else { bottom.max(own_bottom) },
+            );
         }
 
-        for index in 0..count {
+        for (index, (right, bottom)) in content_ends.into_iter().enumerate() {
             let Some(box_) = self.boxes.get(index) else {
                 continue;
             };
-            let right = overflow_right[index];
-            let bottom = overflow_bottom[index];
-            let scroll_width = finite_nonneg(right - box_.content_rect.x)
-                .max(finite_nonneg(box_.content_rect.width));
-            let scroll_height = finite_nonneg(bottom - box_.content_rect.y)
-                .max(finite_nonneg(box_.content_rect.height));
-            let (overflow_x, overflow_y) = box_
-                .node
-                .and_then(|node| self.styles.get(node))
-                .map_or((Overflow::Visible, Overflow::Visible), |style| {
-                    (style.overflow_x, style.overflow_y)
-                });
+            let inner = box_.padding_box();
+            let scroll_width = finite_nonneg(right - inner.x).max(finite_nonneg(inner.width));
+            let scroll_height = finite_nonneg(bottom - inner.y).max(finite_nonneg(inner.height));
+            let (overflow_x, overflow_y) = overflow_of(box_);
             let scrollable_x = overflow_allows_scroll(overflow_x)
                 && (overflow_x == Overflow::Scroll
-                    || scroll_width > box_.content_rect.width + EPSILON);
+                    || scroll_width > inner.width + EPSILON);
             let scrollable_y = overflow_allows_scroll(overflow_y)
                 && (overflow_y == Overflow::Scroll
-                    || scroll_height > box_.content_rect.height + EPSILON);
+                    || scroll_height > inner.height + EPSILON);
             if let Some(box_) = self.boxes.get_mut(index) {
                 box_.scroll_width = scroll_width;
                 box_.scroll_height = scroll_height;

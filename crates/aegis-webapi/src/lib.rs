@@ -11,6 +11,8 @@
 //! - timers on a virtual clock, the console, URLs, and media queries
 //! - inline and external `<script>` loading, with modules, through a host-provided
 //!   [`ScriptLoader`] (scripts never receive filesystem or socket access)
+//! - places, sizes, and final styles of elements, from a host-provided
+//!   [`PageLayout`]
 //! - `fetch` and `XMLHttpRequest`, whose requests the host takes, sends, and answers
 //!
 //! See `docs/js-webapi-support.md` for the supported subset and deviations.
@@ -19,6 +21,7 @@
 
 mod error;
 mod host;
+mod layout;
 mod markup;
 mod modules;
 mod query;
@@ -26,6 +29,7 @@ mod state;
 
 pub use aegis_js::ModuleSource;
 pub use error::WebError;
+pub use layout::{ElementBox, PageLayout};
 pub use state::{FetchId, ScrollRequest};
 
 use std::cell::{Ref, RefCell, RefMut};
@@ -49,6 +53,7 @@ const PRELUDE: &str = concat!(
     include_str!("prelude/dom.js"),
     include_str!("prelude/style.js"),
     include_str!("prelude/elements.js"),
+    include_str!("prelude/layout.js"),
     include_str!("prelude/fetch.js"),
     include_str!("prelude/xhr.js"),
     include_str!("prelude/forms.js"),
@@ -222,6 +227,24 @@ impl WebContext {
             loader: Rc::clone(&loader),
         }));
         self.loader = Some(loader);
+    }
+
+    /// Let scripts find out how the page looks. Without this, no element has a
+    /// size or a style.
+    pub fn set_layout(&mut self, layout: Rc<RefCell<dyn PageLayout>>) {
+        self.state.borrow_mut().layout = Some(layout);
+    }
+
+    /// Tell observers of scripts which elements have another size or came into view.
+    /// The host calls this when the page is about to be shown.
+    pub fn check_observers(&mut self) {
+        self.call_hook(Hook::CheckObservers, &[], "observer");
+    }
+
+    /// Tell scripts that the content of an element was scrolled.
+    pub fn tell_scrolled(&mut self, node: NodeId) {
+        let args = [self.handle(node), "scroll".into(), false.into(), false.into()];
+        self.call_hook(Hook::DispatchEvent, &args, "event listener");
     }
 
     /// Tell scripts the address of the page and the size of its viewport.

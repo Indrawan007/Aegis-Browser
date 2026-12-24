@@ -107,7 +107,7 @@ impl OpenPage {
         let Some((node, kind)) = self.focused_text() else {
             return;
         };
-        let Some(document) = self.renderer.document() else {
+        let Some(document) = self.surface.renderer.document() else {
             return;
         };
         let selection = document.text_selection(node);
@@ -124,7 +124,7 @@ impl OpenPage {
 
     /// The text control that has the focus.
     fn focused_text(&self) -> Option<(NodeId, ControlKind)> {
-        let document = self.renderer.document()?;
+        let document = self.surface.renderer.document()?;
         let node = document.focus()?.node;
         let kind = document.control_kind(node).filter(|it| it.has_text())?;
         Some((node, kind))
@@ -173,13 +173,13 @@ impl OpenPage {
             }
             _ => {}
         }
-        let Some(document) = self.renderer.document() else {
+        let Some(document) = self.surface.renderer.document() else {
             return;
         };
         let text = document.control_text(node);
         let selection = document.text_selection(node);
         let is_collapsed = selection.is_empty() || press.shift || word;
-        let by_line = |step| self.renderer.move_text_cursor(node, selection.cursor, step);
+        let by_line = |step| self.surface.renderer.move_text_cursor(node, selection.cursor, step);
         let place = match press.key {
             Key::Letter('a') if press.control => {
                 let all = TextSelection {
@@ -212,11 +212,12 @@ impl OpenPage {
     }
 
     fn scroll(&mut self, press: &KeyPress) {
-        let viewport = self.renderer.viewport();
+        let viewport = self.surface.renderer.viewport();
         let page = viewport.height * PAGE_PART;
         let (dx, dy) = match press.key {
             Key::Home | Key::End => {
                 let x = self
+                    .surface
                     .renderer
                     .layout()
                     .map_or(0.0, |it| it.viewport_scroll().x);
@@ -225,7 +226,7 @@ impl OpenPage {
                 } else {
                     f32::MAX
                 };
-                self.renderer.scroll_viewport_to(x, y);
+                self.surface.renderer.scroll_viewport_to(x, y);
                 return;
             }
             Key::Up => (0.0, -LINE_PIXELS),
@@ -240,11 +241,11 @@ impl OpenPage {
         };
         // Pages often scroll an element that fills them.
         let (x, y) = (viewport.width / 2.0, viewport.height / 2.0);
-        self.renderer.scroll_at(x, y, dx, dy);
+        self.surface.renderer.scroll_at(x, y, dx, dy);
     }
 
     fn select(&mut self, node: NodeId, selection: TextSelection) {
-        if let Some(document) = self.renderer.document_mut() {
+        if let Some(document) = self.surface.renderer.document_mut() {
             document.set_text_selection(node, selection);
         }
     }
@@ -254,7 +255,7 @@ impl OpenPage {
         let Some((node, kind)) = self.focused_text() else {
             return;
         };
-        let document = self.renderer.document();
+        let document = self.surface.renderer.document();
         if !document.is_some_and(|document| document.is_editable(node)) {
             return;
         }
@@ -267,7 +268,7 @@ impl OpenPage {
         }
         // A script can have changed everything.
         let is_same = self.focused_text() == Some((node, kind));
-        let Some(document) = self.renderer.document_mut().filter(|_| is_same) else {
+        let Some(document) = self.surface.renderer.document_mut().filter(|_| is_same) else {
             return;
         };
         let text = document.control_text(node);
@@ -300,7 +301,7 @@ impl OpenPage {
 
     /// Move the focus to the next element that can have it, or back.
     fn step_focus(&mut self, is_back: bool) {
-        let Some(document) = self.renderer.document() else {
+        let Some(document) = self.surface.renderer.document() else {
             return;
         };
         let current = document.focus().map(|focus| focus.node);
@@ -321,24 +322,25 @@ impl OpenPage {
         };
         self.with_scripts(|context| context.move_focus(Some(next)));
         if let Some((node, _)) = self.focused_text().filter(|&(node, _)| node == next)
-            && let Some(document) = self.renderer.document_mut()
+            && let Some(document) = self.surface.renderer.document_mut()
         {
             let cursor = document.control_text(node).len();
             document.set_text_selection(node, TextSelection { anchor: 0, cursor });
         }
-        let viewport = self.renderer.viewport();
+        let viewport = self.surface.renderer.viewport();
         let is_hidden = self
+            .surface
             .renderer
             .element_area(next)
             .is_some_and(|area| area.y < 0.0 || area.bottom() > viewport.height);
         if is_hidden {
-            scroll_to_node(&mut self.renderer, next);
+            scroll_to_node(&mut self.surface.renderer, next);
         }
     }
 
     /// Whether an element is on the page at all.
     fn is_visible(&self, node: NodeId) -> bool {
-        let (Some(document), Some(styles)) = (self.renderer.document(), self.renderer.styles())
+        let (Some(document), Some(styles)) = (self.surface.renderer.document(), self.surface.renderer.styles())
         else {
             return false;
         };

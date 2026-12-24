@@ -71,7 +71,15 @@ class Document extends Node {
   }
   getElementById(id) { return wrap(host.byId(handleOf(this), String(id))); }
   getElementsByName(name) { return this.querySelectorAll(`[name="${CSS.escape(name)}"]`); }
-  elementFromPoint() { return null; }
+  elementFromPoint(x, y) { return this.elementsFromPoint(x, y)[0] ?? null; }
+  elementsFromPoint(x, y) {
+    const [width, height] = host.viewport();
+    const isInside = x >= 0 && y >= 0 && x < width && y < height;
+    if (this !== document || !isInside) return [];
+    const elements = wrapAll(host.elementsAt(Number(x), Number(y)));
+    const root = this.documentElement;
+    return root && !elements.includes(root) ? [...elements, root] : elements;
+  }
   hasFocus() { return true; }
   execCommand() { return false; }
   getSelection() { return null; }
@@ -441,46 +449,6 @@ define('matchMedia', (media) => {
   return list;
 });
 
-/** The page is painted as a whole, so everything counts as visible. */
-class IntersectionObserver {
-  #callback;
-  #targets = new Set();
-
-  constructor(callback, options = {}) {
-    if (typeof callback !== 'function') throw new TypeError('the callback must be a function');
-    this.#callback = callback;
-    this.root = options.root ?? null;
-    this.rootMargin = options.rootMargin ?? '0px';
-    this.thresholds = [options.threshold ?? 0].flat();
-  }
-
-  observe(target) {
-    handleOf(target);
-    if (this.#targets.has(target)) return;
-    this.#targets.add(target);
-    setTimeout(() => {
-      if (!this.#targets.has(target)) return;
-      const rect = target.getBoundingClientRect();
-      this.#callback.call(this, [{
-        target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: rect,
-        intersectionRect: rect, rootBounds: null, time: performance.now(),
-      }], this);
-    });
-  }
-  unobserve(target) { this.#targets.delete(target); }
-  disconnect() { this.#targets.clear(); }
-  takeRecords() { return []; }
-}
-defineClass('IntersectionObserver', IntersectionObserver);
-
-/** Never calls back, because sizes are only known after the scripts. */
-class ResizeObserver {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
-defineClass('ResizeObserver', ResizeObserver);
-
 // Console.
 
 const toText = (value) => {
@@ -732,9 +700,12 @@ host.setHooks(
   function click(handle, clientX, clientY, textPlace) {
     const target = wrap(handle);
     const [scrollX, scrollY] = host.scroll();
+    const inner = target.getBoundingClientRect();
     const init = {
       ...CLICK, detail: 1, clientX, clientY, screenX: clientX, screenY: clientY,
       pageX: clientX + scrollX, pageY: clientY + scrollY,
+      offsetX: clientX - inner.left - target.clientLeft,
+      offsetY: clientY - inner.top - target.clientTop,
     };
     const pointer = { ...init, detail: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
     const hasMouse = fire(target, 'pointerdown', { ...pointer, buttons: 1 }, PointerEvent);
@@ -768,4 +739,5 @@ host.setHooks(
     moveFocus(wrap(handle), true);
   },
   chooseOption,
+  checkObservers,
 );
