@@ -11,10 +11,14 @@ owns no storage.
 
 ## Implemented
 
-- **FR-PRIVACY-002 tracker domain classification (minimal):** configurable
-  tracker-domain set with exact/suffix host matching.
-- **FR-PRIVACY-001/003 tracker/request blocking:** tracker matches return
-  `Block(Tracker)`.
+- **FR-PRIVACY-002 tracker domain classification:** `TrackerList` with a bundled
+  list of common trackers (`crates/aegis-privacy/src/trackers.txt`), to which users
+  can add domains and exceptions. A rule counts for subdomains; the rule of the
+  closest domain decides. Some rules only cover a path, such as the pixel of a
+  social network, so that its other features work.
+- **FR-PRIVACY-001/003 tracker/request blocking:** requests of a page to a tracker
+  on another site return `Block(Tracker)` before any DNS query. This includes
+  redirects. Visits to the site of a tracker are not blocked.
 - **FR-PRIVACY-006 mixed-content protection (active baseline):** secure
   top-level sites block insecure `http` active resource types (script,
   stylesheet, document/fetch/xhr/other). Passive-image handling can be tightened
@@ -35,8 +39,10 @@ owns no storage.
 
 ## Not implemented yet
 
-- Blocklist packaging/update/signature flow.
-- User per-site exceptions and privacy modes (Standard/Strict UI).
+- Blocklist update/signature flow. The bundled list is small and written by hand.
+  It does not find trackers behind a subdomain of the page itself (CNAME cloaking),
+  or scripts of the page that send data to its own server.
+- Exceptions for single sites, and privacy modes (Standard/Strict UI).
 - Full mixed-content classification matrix (passive display vs active, upgrades).
 - Request interception wiring in browser/network process lifecycle.
 - Fingerprinting resistance (FR-PRIVACY-013..019).
@@ -46,3 +52,5 @@ owns no storage.
 ## Verification
 
 - `RUSTUP_TOOLCHAIN=stable cargo test -p aegis-privacy`
+- `python3 scripts/check_trackers.py` checks the format of the list, and with `--dns`
+  whether the domains still exist.

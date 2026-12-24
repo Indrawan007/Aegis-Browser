@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{
-    CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode, RequestMethod,
-    ResourceType, Site, Url,
+    BlockReason, CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode,
+    RequestMethod, ResourceType, Site, Url,
 };
 use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
@@ -50,6 +50,8 @@ const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
 /// Time for all of them together, so that a server that never answers leaves
 /// some for the stylesheets and images.
 const MAX_FETCH_TIME: Duration = Duration::from_secs(15);
+/// Stands for an image of a tracker.
+const EMPTY_IMAGE: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>";
 /// Longest part of a page-supplied URL quoted in a warning.
 const MAX_QUOTED_URL_CHARS: usize = 200;
 /// Scripts may insert further scripts; bound how often the document is rescanned.
@@ -68,8 +70,11 @@ pub struct SnapshotOptions {
     pub height: u32,
     /// Grow the image to the document height, up to the rasterizer limit.
     pub full_page: bool,
-    /// Domains (including their subdomains) treated as trackers.
+    /// Domains (including their subdomains) treated as trackers, besides the
+    /// bundled list.
     pub blocked_domains: Vec<String>,
+    /// Domains (including their subdomains) never treated as trackers.
+    pub allowed_domains: Vec<String>,
     /// Wall-clock budget for all network requests together.
     pub network_budget: Duration,
 }
@@ -81,6 +86,7 @@ impl Default for SnapshotOptions {
             height: 768,
             full_page: false,
             blocked_domains: Vec::new(),
+            allowed_domains: Vec::new(),
             network_budget: Duration::from_secs(60),
         }
     }
@@ -209,10 +215,8 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
     for url in renderer.missing_style_images() {
         let base = url.base.as_deref().and_then(|base| Url::parse(base).ok());
         let base = base.as_ref().unwrap_or(&page_url);
-        match images.load(&url.url, base) {
-            Ok(Some(image)) => renderer.set_style_image(url, image),
-            Ok(None) => {}
-            Err(warning) => warnings.push(warning),
+        if let Some(image) = images.load(&url.url, base, &mut warnings) {
+            renderer.set_style_image(url, image);
         }
     }
     renderer.render()?;
@@ -238,6 +242,15 @@ pub fn encode_png(image: &RasterImage) -> Result<Vec<u8>, png::EncodingError> {
     Ok(out)
 }
 
+/// Why a subresource is missing. The texts are for the user.
+#[derive(Debug, thiserror::Error)]
+enum LoadError {
+    #[error("{0}")]
+    Tracker(String),
+    #[error("{0}")]
+    Other(String),
+}
+
 /// Blocking loader that sends every request through the browser policy layer.
 struct PageLoader {
     runtime: tokio::runtime::Runtime,
@@ -260,8 +273,9 @@ impl PageLoader {
             .build()?;
         // `:memory:` is SQLite's name for a database without a backing file.
         let storage = StorageService::open(StorageConfig::new(":memory:"))?;
-        let privacy =
-            PrivacyConfig::default().with_tracker_domains(options.blocked_domains.iter().cloned());
+        let privacy = PrivacyConfig::default()
+            .with_tracker_domains(&options.blocked_domains)
+            .with_allowed_domains(&options.allowed_domains);
         let browser = BrowserNetwork::new(
             privacy,
             NetworkConfig::default(),
@@ -310,14 +324,16 @@ impl PageLoader {
         }
         self.subresources_left -= 1;
         self.fetch_subresource(url, resource_type)
+            .map_err(|error| error.to_string())
     }
 
-    fn image(&mut self, url: Url) -> Result<Vec<u8>, String> {
+    fn image(&mut self, url: Url) -> Result<Vec<u8>, LoadError> {
         if url.scheme() == "data" {
-            return data_url::decode(url.as_str());
+            return data_url::decode(url.as_str()).map_err(LoadError::Other);
         }
         if self.images_left == 0 {
-            return Err(format!("page exceeds {MAX_IMAGES} images"));
+            let message = format!("page exceeds {MAX_IMAGES} images");
+            return Err(LoadError::Other(message));
         }
         self.images_left -= 1;
         Ok(self.fetch_subresource(url, ResourceType::Image)?.body)
@@ -367,7 +383,7 @@ impl PageLoader {
         &self,
         url: Url,
         resource_type: ResourceType,
-    ) -> Result<NetworkResponse, String> {
+    ) -> Result<NetworkResponse, LoadError> {
         let response = self
             .fetch(BrowserRequest {
                 top_level_site: self.top_level_site.clone(),
@@ -381,9 +397,14 @@ impl PageLoader {
                 headers: Vec::new(),
                 body: Vec::new(),
             })
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| match error {
+                SnapshotError::Browser(BrowserError::Blocked(BlockReason::Tracker)) => {
+                    LoadError::Tracker(error.to_string())
+                }
+                _ => LoadError::Other(error.to_string()),
+            })?;
         if !(200..300).contains(&response.status) {
-            return Err(format!("HTTP {}", response.status));
+            return Err(LoadError::Other(format!("HTTP {}", response.status)));
         }
         Ok(response)
     }
@@ -588,26 +609,41 @@ impl<'a> ImageLoader<'a> {
     }
 
     /// Load the image at `address`, which can be relative to `base`. The first
-    /// attempt that fails returns a warning, later ones nothing.
-    fn load(&mut self, address: &str, base: &Url) -> Result<Option<LoadedImage>, String> {
-        let warning = |error: String| {
+    /// attempt that fails leaves a warning, later ones nothing.
+    fn load(
+        &mut self,
+        address: &str,
+        base: &Url,
+        warnings: &mut Vec<String>,
+    ) -> Option<LoadedImage> {
+        let mut warn = |error: &dyn std::fmt::Display| {
             let quoted: String = address.chars().take(MAX_QUOTED_URL_CHARS).collect();
-            format!("failed to load image {quoted}: {error}")
+            warnings.push(format!("failed to load image {quoted}: {error}"));
         };
-        let url = base
-            .join(address)
-            .map_err(|error| warning(error.to_string()))?;
+        let url = base.join(address).map_err(|error| warn(&error)).ok()?;
         if let Some(image) = self.loaded.get(&url) {
-            return Ok(image.clone());
+            return image.clone();
         }
         let image = self.loader.image(url.clone()).and_then(|bytes| {
-            load_image(&bytes, self.pixels_left).map_err(|error| error.to_string())
+            load_image(&bytes, self.pixels_left)
+                .map_err(|error| LoadError::Other(error.to_string()))
         });
         if let Ok(LoadedImage::Bitmap(bitmap)) = &image {
             self.pixels_left -= u64::from(bitmap.width()) * u64::from(bitmap.height());
         }
-        self.loaded.insert(url, image.as_ref().ok().cloned());
-        image.map(Some).map_err(warning)
+        let image = match image {
+            Ok(image) => Some(image),
+            Err(error) => {
+                warn(&error);
+                // Trackers count visitors with invisible images. A placeholder
+                // would make them visible.
+                matches!(error, LoadError::Tracker(_))
+                    .then(|| load_image(EMPTY_IMAGE, 1).ok())
+                    .flatten()
+            }
+        };
+        self.loaded.insert(url, image.clone());
+        image
     }
 }
 
@@ -624,10 +660,8 @@ fn load_images(
         let Some(src) = image_source(document, node) else {
             continue;
         };
-        match loader.load(src, page_url) {
-            Ok(Some(image)) => images.push((node, image)),
-            Ok(None) => {}
-            Err(warning) => warnings.push(warning),
+        if let Some(image) = loader.load(src, page_url, warnings) {
+            images.push((node, image));
         }
     }
     Ok(images)
