@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
 use aegis_core::{
     CredentialMode, FetchMode, FetchRequest, Origin, RedirectMode, RequestMethod, ResourceType,
-    ResponseKind, Site, UnixMillis,
+    ResponseKind, Site, SiteSettings, UnixMillis,
 };
 use aegis_network::{NetworkConfig, TlsTrust};
 use aegis_privacy::PrivacyConfig;
@@ -236,6 +236,61 @@ async fn browser_network_blocks_tracker_domain() {
         err,
         BrowserError::Blocked(aegis_core::BlockReason::Tracker)
     ));
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sites_get_no_cookies_if_the_user_turned_them_off() {
+    let (addr, shutdown) = spawn_http_server(|req| async move {
+        let has_cookie = req.headers().contains_key("cookie");
+        Response::builder()
+            .header("set-cookie", "new=1; Max-Age=600")
+            .body(Full::new(Bytes::from(has_cookie.to_string())))
+            .unwrap()
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(
+        PrivacyConfig::default(),
+        NetworkConfig::default(),
+        storage.clone(),
+    )
+    .expect("browser");
+    let url = Url::parse(&format!("http://localhost:{}/", addr.port())).unwrap();
+    let site = Site::from_url(&url).unwrap();
+    // The settings are read for each request.
+    for (cookies, sent, stored) in [
+        (false, "false", 0),
+        (true, "false", 1),
+        (true, "true", 1),
+        (false, "false", 1),
+    ] {
+        let settings = SiteSettings {
+            cookies,
+            ..SiteSettings::default()
+        };
+        let set = storage.lock().unwrap().set_site_settings(&site, settings);
+        set.expect("settings");
+        let request = BrowserRequest {
+            top_level_site: site.clone(),
+            initiator: Origin::from_url(&url),
+            url: url.clone(),
+            method: RequestMethod::Get,
+            resource_type: ResourceType::Document,
+            is_user_initiated: true,
+            is_top_level_navigation: true,
+            is_from_other_site: false,
+            credentials: CredentialMode::Include,
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let response = browser.fetch(request).await.expect("response");
+        assert_eq!(response.body, sent.as_bytes());
+        let usage = storage.lock().unwrap().site_usage(&site).expect("usage");
+        assert_eq!(usage.cookies, stored);
+    }
     let _ = shutdown.send(());
 }
 

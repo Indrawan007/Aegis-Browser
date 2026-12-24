@@ -63,7 +63,8 @@ pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke
             }
         }
         Icon::Lock => {
-            let body = Rect::from_center_size(center + vec2(0.0, 2.5) * scale, vec2(10.0, 7.0) * scale);
+            let body =
+                Rect::from_center_size(center + vec2(0.0, 2.5) * scale, vec2(10.0, 7.0) * scale);
             painter.rect_filled(body, 1.5 * scale, stroke.color);
             let bow: Vec<_> = (0..=12)
                 .map(|step| {

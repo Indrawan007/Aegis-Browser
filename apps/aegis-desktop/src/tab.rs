@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use aegis_core::{Origin, Url};
 use aegis_page::{
-    BlockedTrackers, Choices, FormData, KeyPress, Navigation, PageView, PermissionType, Session, TabStorage, TextField, ViewChange,
+    BlockedTrackers, Choices, FormData, KeyPress, Navigation, PageView, PermissionType, Session,
+    TabStorage, TextField, ViewChange,
 };
 use eframe::egui::{ColorImage, Context, Id, Key, Modifiers, TextureHandle, TextureOptions, Vec2};
 

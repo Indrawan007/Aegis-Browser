@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use aegis_compositor::Rgba;
 use aegis_core::{Origin, Site, SiteSettings, Url};
 use aegis_page::{
-    ClickKind, FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, PermissionType, Session,
-    SessionOptions, Stopper, TabStorage, ViewChange, Visit,
+    ClickKind, FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, PermissionType,
+    Session, SessionOptions, Stopper, TabStorage, ViewChange, Visit,
 };
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
 

@@ -28,6 +28,16 @@ owns no storage.
   `strict-origin-when-cross-origin`).
 - **FR-PRIVACY-004 third-party cookie restriction (policy signal):** third-party
   requests get `CredentialMode::Omit` and header policy reflects that.
+- **Choices for single sites:** a `RequestContext` carries the `SiteSettings` of the
+  top-level site. Without tracker blocking, trackers load, but still without cookies.
+  Without cookies, no request of the site sends or stores any. `aegis-browser` reads
+  the settings for each request, and fails if it cannot. They never weaken security
+  rules such as the one for mixed content. JavaScript is turned off in two places: the
+  page process does not run it, and the main process does not load it, whatever the
+  page process says.
+- **FR-PRIVACY-020..024 (refusal):** pages get no camera, microphone, location,
+  notifications, or clipboard. They learn it at once, in the way the standards define,
+  and the browser window tells the user (`docs/desktop-support.md`).
 - **FR-PRIVACY-012 partition boundary in authorization:** allowed requests carry
   `StoragePartitionKey` and `CachePartitionKey`.
 - Invalid schemes are blocked (`file:`, etc.).
@@ -42,11 +52,11 @@ owns no storage.
 - Blocklist update/signature flow. The bundled list is small and written by hand.
   It does not find trackers behind a subdomain of the page itself (CNAME cloaking),
   or scripts of the page that send data to its own server.
-- Exceptions for single sites, and privacy modes (Standard/Strict UI).
+- Privacy modes (Standard/Strict UI).
 - Full mixed-content classification matrix (passive display vs active, upgrades).
 - Request interception wiring in browser/network process lifecycle.
 - Fingerprinting resistance (FR-PRIVACY-013..019).
-- Permission prompt workflow (FR-PRIVACY-020..026) beyond storage primitives.
+- Asking the user for permissions (FR-PRIVACY-020..026). Everything is refused.
 - Privacy event UI (`about:privacy`).
 
 ## Verification

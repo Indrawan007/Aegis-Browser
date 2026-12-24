@@ -3,8 +3,8 @@
 use aegis_page::{Area, ClickKind, PageView, ViewChange};
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CursorIcon, EventFilter, FontId, Frame, IMEPurpose, Id,
-    Key, Layout, Margin, Order, PointerButton, Pos2, Rect, ScrollArea, Sense, TextEdit,
-    Ui, Vec2, pos2, vec2,
+    Key, Layout, Margin, Order, PointerButton, Pos2, Rect, ScrollArea, Sense, TextEdit, Ui, Vec2,
+    pos2, vec2,
 };
 
 use crate::address::{MAX_ADDRESS_CHARS, short_text};

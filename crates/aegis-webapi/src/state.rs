@@ -5,8 +5,8 @@ use std::rc::Rc;
 use aegis_core::FetchRequest;
 use aegis_css::MediaContext;
 use aegis_dom::{Document, DomError, NodeId};
-use aegis_ipc::{ConsoleMessage, PermissionType};
 use aegis_ipc::page::Navigation;
+use aegis_ipc::{ConsoleMessage, PermissionType};
 use aegis_js::{FunctionId, JsError};
 use url::Url;
 

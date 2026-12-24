@@ -330,7 +330,10 @@ impl BlockedTrackers {
     #[must_use]
     pub fn hosts(&self) -> Vec<(String, u32)> {
         let hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        hosts.iter().map(|(host, &count)| (host.clone(), count)).collect()
+        hosts
+            .iter()
+            .map(|(host, &count)| (host.clone(), count))
+            .collect()
     }
 }
 

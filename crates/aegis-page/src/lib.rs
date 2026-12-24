@@ -39,8 +39,8 @@ use aegis_privacy::PrivacyConfig;
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
 use aegis_storage::{StorageConfig, StorageService};
 
-pub use browser::{BlockedTrackers, Stopper};
 use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
+pub use browser::{BlockedTrackers, Stopper};
 pub use process::run_page_process;
 pub use site_data::TabStorage;
 
