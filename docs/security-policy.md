@@ -37,7 +37,8 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - Identitas pengirim diambil dari channel, bukan dari field pesan; handshake memeriksa versi dan `renderer_id`/`site_instance`.
 - Payload tidak boleh berisi path, pointer, atau file descriptor mentah.
 - Proses halaman tetap tidak dipercaya setelah halaman tampil. Browser hanya menerima jawaban yang cocok
-  dengan pertanyaannya dan gambar seukuran viewport. Halaman hanya bisa mengganti alamat yang tampil dengan
+  dengan pertanyaannya dan gambar seukuran viewport, atau sebagian darinya yang seluruhnya berada di dalam
+  gambar sebelumnya. Halaman hanya bisa mengganti alamat yang tampil dengan
   alamat dari origin yang sama; batas jumlah dan ukuran file berlaku per 10 detik. Test ada di `crates/aegis-page/tests/hostile.rs`.
 - Formulir dari halaman hanya boleh punya tiga jenis isi yang dimiliki formulir HTML. Browser sendiri yang
   mengisi header `Origin` dari alamat halaman. Teks untuk papan klip hanya diterima sebagai jawaban atas

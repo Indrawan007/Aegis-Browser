@@ -23,6 +23,10 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
   halamannya dari jaringan lagi.
 - Halaman tetap hidup setelah tampil: timer berjalan, `fetch` dan file yang diminta belakangan
   tetap dimuat, dan halaman digambar ulang bila skrip mengubahnya.
+- Gambar GIF dan WebP bergerak selama terlihat, paling cepat 25 gambar per detik. Gambar yang
+  tergulir ke luar layar atau berada di tab lain berhenti. Hanya bagian yang bergerak yang
+  digambar dan dikirim ulang oleh proses halaman; jendela tetap menggambar seluruh isinya, jadi
+  tanpa kartu grafis prosesor bekerja keras.
 - Klik sampai ke skrip, jadi menu, tab di dalam halaman, dan tombol bereaksi. `<details>`
   membuka dan menutup, kotak centang dan pilihan radio berubah.
 - Skrip bisa menggulir, pindah halaman, dan mengganti alamat (`history.pushState`). Kembali dan
@@ -150,7 +154,7 @@ situs: keadaan sambungannya, pelacak yang diblokir, izin yang ditolak, dan data 
   untuk huruf Jepang) baru terlihat setelah selesai dipilih.
 - Menu yang terbuka saat penunjuk mouse di atasnya (`:hover`, `mouseover`), menyeret, dan klik
   kanan. Dari mouse, skrip hanya menerima klik dan gulir.
-- Animasi dan transisi CSS.
+- Animasi dan transisi CSS, dan tombol untuk menghentikan gambar bergerak.
 - Memindahkan tab ke jendela lain, menyematkan tab, ikon situs, dan membuka lagi tab setelah
   browser ditutup. Skrip tidak bisa tahu bahwa tabnya sedang tidak terlihat.
 - Formulir POST dengan `target` tetap terbuka di tab yang sama.
