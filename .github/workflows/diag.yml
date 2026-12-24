@@ -60,31 +60,31 @@ jobs:
           cargo test --color never --release -p aegis-page -p aegis-security -p aegis-snapshot --no-fail-fast > o.txt 2>&1 || true
           grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt >> k.txt || true
           python3 .github/emit.py release k.txt
-      - name: window
+      - name: full
         if: always()
         run: |
-          cargo build --release -p aegis-desktop 2>&1 | grep -A8 -E '^(warning|error)' > k.txt || true
-          cargo run --release -p aegis-page --example diagtime -- https://www.detik.com https://en.wikipedia.org/wiki/Makassar >> k.txt 2>/dev/null
-          sudo apt-get install -y openbox wmctrl xvfb xdotool imagemagick libgl1-mesa-dri libegl1 libglx-mesa0 libxkbcommon-x11-0 > /dev/null 2>&1
           pip install --break-system-packages pillow
-          bash .github/win.sh target/release/aegis-desktop >> k.txt 2>&1 || true
-          ls -l target/release/aegis-desktop wshot*.png >> k.txt
-          python3 .github/emit.py window k.txt
+          cargo build --release -p aegis-snapshot 2>&1 | tail -1 > k.txt
+          target/release/aegis-snapshot --width 1088 --height 756 --full-page https://www.detik.com f.png 2>&1 | tail -12 | cut -c1-300 >> k.txt
           python3 -c "
-          import glob
           from PIL import Image
-          for f in glob.glob('wshot*.png'):
-              Image.open(f).convert('RGB').resize((770,560)).quantize(16).save(f, optimize=True)"
-          for i in 1 2 3; do base64 -w0 wshot$i.png > w$i.b; done
-      - run: python3 .github/emit.py shot1png w1.b 0
-      - run: python3 .github/emit.py shot1bpng w1.b 1
-      - run: python3 .github/emit.py shot1cpng w1.b 2
-      - run: python3 .github/emit.py shot1dpng w1.b 3
-      - run: python3 .github/emit.py shot2png w2.b 0
-      - run: python3 .github/emit.py shot2bpng w2.b 1
-      - run: python3 .github/emit.py shot2cpng w2.b 2
-      - run: python3 .github/emit.py shot2dpng w2.b 3
-      - run: python3 .github/emit.py shot3png w3.b 0
-      - run: python3 .github/emit.py shot3bpng w3.b 1
-      - run: python3 .github/emit.py shot3cpng w3.b 2
-      - run: python3 .github/emit.py shot3dpng w3.b 3
+          i=Image.open('f.png').convert('RGB'); print(i.size)
+          i.resize((272,i.height//4)).quantize(16).save('f2.png',optimize=True)
+          for y in range(0,i.height,400): print(y,len(i.crop((0,y,i.width,min(y+400,i.height))).getcolors(1<<24)))" >> k.txt 2>&1 || true
+          python3 - >> k.txt <<'E'
+          import urllib.request,re
+          t=urllib.request.urlopen(urllib.request.Request('https://www.detik.com',headers={'User-Agent':'Aegis/0.1'})).read().decode('utf8','replace')
+          print(len(t)); 
+          for m in re.finditer(r'<(body|main|div|link|section)[^>]*>',t): 
+              if m.start()>t.find('<body') -200 and len(m[0])<200: print(m[0]); 
+              if m.start()>t.find('<body')+45000: break
+          for u in re.findall(r'href="([^"]+css[^"]*)"',t)[:8]:
+              print('CSS',u)
+              try: c=urllib.request.urlopen(urllib.request.Request(u if u.startswith('http') else 'https:'+u,headers={'User-Agent':'x'})).read().decode('utf8','replace')
+              except Exception as e: print(e); continue
+              for m in re.finditer(r'[^{}]*(html|body|container|content)[^{}]*\{[^{}]*(overflow|height|position)[^{}]*\}',c): print('  ',m[0][:200])
+          E
+          python3 .github/emit.py window k.txt; base64 -w0 f2.png > f.b
+      - run: python3 .github/emit.py shot1png f.b
+      - run: python3 .github/emit.py shot1bpng f.b 1
+      - run: python3 .github/emit.py shot1cpng f.b 2

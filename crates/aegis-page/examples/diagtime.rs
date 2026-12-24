@@ -44,10 +44,23 @@ fn main() {
         }
         let l = t.elapsed().as_micros() / 300;
         for top in [0, 1000, 3000, 6000, 12000, 20000] {
-            p.change_view(ViewChange::ScrollTo { x: 0, y: top }).unwrap();
-            let mut n = 0; let mut c = std::collections::BTreeSet::new();
-            for x in 0..100 { for y in 0..70 { if let Some(u) = p.link_at(x * 10, y * 10).unwrap() { n += 1; c.insert(u.to_string()); } } }
-            println!("{u} at {top}: {n} points, {} links {:?}", c.len(), c.iter().next());
+            p.change_view(ViewChange::ScrollTo { x: 0, y: top })
+                .unwrap();
+            let mut n = 0;
+            let mut c = std::collections::BTreeSet::new();
+            for x in 0..100 {
+                for y in 0..70 {
+                    if let Some(u) = p.link_at(x * 10, y * 10).unwrap() {
+                        n += 1;
+                        c.insert(u.to_string());
+                    }
+                }
+            }
+            println!(
+                "{u} at {top}: {n} points, {} links {:?}",
+                c.len(),
+                c.iter().next()
+            );
         }
         let t = Instant::now();
         p.change_view(ViewChange::Resize {
