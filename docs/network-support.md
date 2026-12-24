@@ -27,6 +27,9 @@ authorization before sending bytes.
   HTTPS->HTTP downgrades are flagged (`https_downgrade = true`).
 - **FR-NET-008 Resource loading**: GET/HEAD/POST/PUT/DELETE/OPTIONS/PATCH and
   other methods (except CONNECT/TRACE) with bounded response body/header sizes.
+- **Compressed bodies**: `gzip` and `deflate` responses are decoded, also from
+  servers that compress without being asked. Every request sends
+  `Accept-Encoding: gzip, deflate`, or `identity` when it asks for a `Range`.
 - **FR-NET-009 Request interception**: `RequestInterceptor` can continue
   (after re-sanitizing mutated headers), block, or synthesize a local response.
 - **FR-NET-010 Network policy integration**: every request requires
@@ -48,7 +51,8 @@ authorization before sending bytes.
 ## Limits / safety
 
 - Connect/response/body timeouts are configured and enforced.
-- Response body and header count are bounded.
+- Response body and header count are bounded. The body limit counts before and after
+  decompression.
 - URLs with embedded credentials are rejected.
 - Request/response header values containing control bytes/CRLF are rejected.
 - Invalid URLs/schemes/redirects return typed errors; no panics on malformed
@@ -61,6 +65,7 @@ authorization before sending bytes.
   `aegis-storage`) can provide `Cookie` headers and receive `Set-Cookie`
   responses without giving the network crate direct DB/profile access.
 - No HTTP/3/QUIC.
+- No `br` or `zstd` decompression; such responses give an error.
 - No automatic redirect following, no HSTS persistence, no proxy support.
 - DoH implementation is intentionally minimal (A/AAAA, no DNSSEC validation,
   no EDNS0 padding/options, no caching beyond HTTP cache layer).

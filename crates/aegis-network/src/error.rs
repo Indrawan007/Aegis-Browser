@@ -49,6 +49,9 @@ pub enum NetworkError {
     #[error("HTTP response error: {0}")]
     Response(String),
 
+    #[error("cannot decode the response body: {0}")]
+    Encoding(String),
+
     #[error("invalid redirect: {0}")]
     InvalidRedirect(String),
 

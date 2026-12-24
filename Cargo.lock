@@ -114,6 +114,7 @@ dependencies = [
  "aegis-core",
  "aegis-ipc",
  "bytes",
+ "flate2",
  "http",
  "http-body-util",
  "hyper",
