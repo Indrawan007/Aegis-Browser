@@ -19,6 +19,7 @@ aegis-network.workspace = true
 aegis-privacy.workspace = true
 aegis-renderer.workspace = true
 aegis-security.workspace = true
+aegis-style.workspace = true
 aegis-storage.workspace = true
 aegis-webapi.workspace = true
 thiserror.workspace = true

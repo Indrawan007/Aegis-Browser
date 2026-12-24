@@ -5,76 +5,15 @@ permissions:
 jobs:
   diag:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: diff
-        run: |
-          cargo metadata --format-version 1 > /dev/null || true
-          cargo update -p smithay-clipboard --precise 0.7.2 || true
-          git diff | gzip -9 | base64 -w0 > lock.b; python3 .github/emit.py lock lock.b; cargo --version
-      - name: lockb
-        if: always()
-        run: python3 .github/emit.py lockb lock.b 1
-      - name: lockc
-        if: always()
-        run: python3 .github/emit.py lockc lock.b 2
-      - name: lockd
-        if: always()
-        run: python3 .github/emit.py lockd lock.b 3
-      - name: fmt
-        if: always()
-        run: |
-          git stash -q || true
-          cargo fmt --all || true
-          git diff -- '*.rs' | gzip -9 | base64 -w0 > fmt.b; python3 .github/emit.py fmt fmt.b
-      - name: clippy
-        if: always()
-        run: |
-          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading|Adding|Locking|Updating) |unused dependency|manifest' > o.txt || true
-          (python3 scripts/check_deps.py | head -3) >> o.txt 2>&1 || true
-          cargo check --color never --manifest-path fuzz/Cargo.toml --bins 2>&1 | grep -E -A12 '^(error|warning)' >> o.txt || true
-          python3 .github/emit.py clippy o.txt
-      - name: test
-        if: always()
-        run: |
-          cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
-          grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt | awk '{p+=$4;f+=$6} END{print "passed",p,"failed",f}' >> k.txt; python3 .github/emit.py test k.txt
-      - name: deny
-        if: always()
-        run: |
-          curl -sL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | grep -oE 'https://[^"]*x86_64-unknown-linux-musl.tar.gz' | head -1 | xargs curl -sL | tar xz --strip-components=1
-          ./cargo-deny --color never check --hide-inclusion-graph > a.txt 2>&1 && r=0 || r=$?
-          grep -vE '^warning.duplicate' a.txt | grep -E -A25 '^error|unmaintained|advisories' > o.txt || true; echo "exit $r" >> o.txt
-          python3 .github/emit.py deny o.txt
-  release:
-    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with: {shared-key: sites}
       - run: |
-          cargo test --color never --release -p aegis-page -p aegis-security -p aegis-snapshot --no-fail-fast > o.txt 2>&1 || true
-          grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt >> k.txt || true
-          python3 .github/emit.py release k.txt
-      - name: full
-        if: always()
-        run: |
-          python3 - >> k.txt <<'E'
-          import urllib.request,re
-          t=urllib.request.urlopen(urllib.request.Request('https://www.detik.com',headers={'User-Agent':'Aegis/0.1'})).read().decode('utf8','replace')
-          def rules(n,c):
-              c=re.sub(r'/\*.*?\*/','',c,flags=re.S)
-              for m in re.finditer(r'([^{}]*)\{([^{}]*)\}',c):
-                  if re.search(r'(^|[,\s>])(html|body)([.#:\[][^\s,>]*)?\s*(,|$)',m[1]): print(n,m[0].strip()[:300])
-          for u in re.findall(r'href="([^"]+css[^"]*)"',t):
-              try: c=urllib.request.urlopen(urllib.request.Request(u if u.startswith('http') else 'https:'+u,headers={'User-Agent':'x'})).read().decode('utf8','replace')
-              except Exception as e: print(e); continue
-              rules(u[-40:],c)
-          for c in re.findall(r'<style[^>]*>(.*?)</style>',t,re.S): rules('inline',c)
-          print(re.search(r'<html[^>]*>',t)[0])
-          E
+          cargo run -q -p aegis-page --example diagtime -- https://www.detik.com > o.txt 2>&1 || true
+          grep -aE 'SCROLL|BOX|^error|panick' o.txt | cut -c1-420 > k.txt
           python3 .github/emit.py window k.txt

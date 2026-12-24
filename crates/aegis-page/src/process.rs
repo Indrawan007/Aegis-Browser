@@ -156,6 +156,17 @@ fn change_view(renderer: &mut Renderer, change: ViewChange) -> Result<RasterImag
         ViewChange::ScrollToFragment(fragment) => scroll_to_fragment(renderer, &fragment),
     }
     renderer.render()?;
+    {
+        let d = renderer.document().unwrap(); let l = renderer.layout().unwrap(); let st = renderer.styles().unwrap();
+        eprintln!("SCROLL {:?}", l.viewport_scroll());
+        for b in l.boxes() { if let Some(n) = b.node { if let Some(s) = st.get(n) {
+            let depth = d.ancestors(n).unwrap().count();
+            if s.overflow_y != aegis_style::Overflow::Visible && b.rect.height > 300.0 || depth < 4 && b.kind != aegis_layout::BoxKind::Text {
+                let anc: Vec<String> = d.ancestors(n).unwrap().take(5).filter_map(|a| Some(format!("{}.{}", d.tag_name(a).ok()?, d.attribute(a,"class").ok()?.unwrap_or("")))).collect();
+                eprintln!("BOX {} id {:?} class {:?} {:?} {:?} {:?} pos {:?} vis {} op {} scroll {} {} < {:?}", d.tag_name(n).unwrap(), d.attribute(n,"id").unwrap(), d.attribute(n,"class").unwrap(), b.rect, s.overflow_x, s.overflow_y, s.position, s.visible, s.opacity, b.scroll_height, l.scroll_offset(n).y, anc);
+            }
+        }}}
+    }
     Ok(renderer.rasterize()?)
 }
 
