@@ -1026,9 +1026,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::MaxHeight => SpecifiedValue::Size(parse_max_size_spec(values)?),
         Longhand::AspectRatio => SpecifiedValue::AspectRatio(parse_aspect_ratio(values)?),
         Longhand::ObjectFit => SpecifiedValue::ObjectFit(ObjectFit::parse(parse_ident(values)?)?),
-        Longhand::ObjectPosition => {
-            SpecifiedValue::ObjectPosition(parse_object_position(values)?)
-        }
+        Longhand::ObjectPosition => SpecifiedValue::ObjectPosition(parse_object_position(values)?),
         Longhand::BoxSizing => SpecifiedValue::BoxSizing(BoxSizing::parse(parse_ident(values)?)?),
         Longhand::MarginTop
         | Longhand::MarginRight
@@ -1131,6 +1129,12 @@ const MARGIN_LONGHANDS: &[Longhand] = &[
     Longhand::MarginRight,
     Longhand::MarginBottom,
     Longhand::MarginLeft,
+];
+const INSET_LONGHANDS: &[Longhand] = &[
+    Longhand::Top,
+    Longhand::Right,
+    Longhand::Bottom,
+    Longhand::Left,
 ];
 const PADDING_LONGHANDS: &[Longhand] = &[
     Longhand::PaddingTop,
@@ -1236,6 +1240,7 @@ const GAP_LONGHANDS: &[Longhand] = &[Longhand::RowGap, Longhand::ColumnGap];
 fn shorthand_longhands(name: &str) -> Option<&'static [Longhand]> {
     Some(match name {
         "margin" => MARGIN_LONGHANDS,
+        "inset" => INSET_LONGHANDS,
         "padding" => PADDING_LONGHANDS,
         "border" => BORDER_ALL_LONGHANDS,
         "border-top" => BORDER_TOP_LONGHANDS,
@@ -1707,6 +1712,7 @@ pub fn parse_declaration_value(
     }
     match name {
         "margin" => parse_margin_or_padding(values, MARGIN_LONGHANDS, true),
+        "inset" => parse_margin_or_padding(values, INSET_LONGHANDS, true),
         "padding" => parse_margin_or_padding(values, PADDING_LONGHANDS, false),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
         | "border-width" | "border-style" | "border-color" => parse_border_shorthand(name, values),

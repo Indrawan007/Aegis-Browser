@@ -62,7 +62,12 @@ fn matches_at(
     scope: Option<NodeId>,
     compound_index: usize,
 ) -> Result<bool, StyleError> {
-    if !matches_compound(document, element, &selector.compounds[compound_index], scope)? {
+    if !matches_compound(
+        document,
+        element,
+        &selector.compounds[compound_index],
+        scope,
+    )? {
         return Ok(false);
     }
     if compound_index == 0 {

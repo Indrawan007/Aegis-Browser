@@ -3,10 +3,11 @@
 use aegis_css::{Calc, Color};
 
 use crate::computed::{
-    AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear, ComputedStyle,
-    ContentSize, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
-    GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, ObjectFit,
-    Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear,
+    ComputedStyle, ContentSize, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
+    ObjectFit, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
+    VerticalAlign, WhiteSpace,
 };
 use crate::layers::{BoxArea, ImageLayers, ImagePosition, ImageRepeat, ImageSize};
 
@@ -316,7 +317,11 @@ impl ComputedStyle {
                 ObjectFit::ScaleDown => "scale-down",
             }
             .into(),
-            "object-position" => self.object_position.each_ref().map(image_position).join(" "),
+            "object-position" => self
+                .object_position
+                .each_ref()
+                .map(image_position)
+                .join(" "),
             "opacity" => number(self.opacity),
             "order" => self.order.to_string(),
             "overflow-x" => overflow(self.overflow_x).into(),

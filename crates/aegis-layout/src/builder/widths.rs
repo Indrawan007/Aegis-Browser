@@ -10,8 +10,8 @@ use super::breaks::{BreakState, OBJECT};
 use super::inline::ends;
 use super::white_space::{Piece, expand_tabs, lines, pieces};
 use super::{
-    Builder, Shape, box_sizing_extra, content_height, content_width, finite_nonneg, is_inline_display, resolve_edges,
-    resolve_padding_value,
+    Builder, Shape, box_sizing_extra, content_height, content_width, finite_nonneg,
+    is_inline_display, resolve_edges, resolve_padding_value,
 };
 use crate::error::LayoutError;
 

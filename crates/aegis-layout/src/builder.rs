@@ -2241,8 +2241,7 @@ impl<'a> Builder<'a> {
             .or_else(|| self.view_box_size(element))
             .and_then(of_content);
         let styled_shape = Shape::of(style, container_width);
-        let is_styled =
-            styled_shape.is_some() && (own_shape.is_none() || !style.aspect_ratio.auto);
+        let is_styled = styled_shape.is_some() && (own_shape.is_none() || !style.aspect_ratio.auto);
         let shape = if is_styled { styled_shape } else { own_shape }.or_else(|| {
             // Without the image, its attributes still tell the shape.
             of_content((
@@ -2264,8 +2263,7 @@ impl<'a> Builder<'a> {
             _ => natural_width,
         });
         let mut used_width = limit_width(used_width, style, container_width);
-        let shape =
-            shape.filter(|_| own_shape.is_some() || is_styled || width.is_some());
+        let shape = shape.filter(|_| own_shape.is_some() || is_styled || width.is_some());
         let used_height = if let Some(height) = height {
             limit_height(height)
         } else {

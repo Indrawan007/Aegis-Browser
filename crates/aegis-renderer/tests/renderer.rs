@@ -1512,14 +1512,16 @@ fn images_fit_into_their_boxes() {
     let row = [[255, 0, 0, 255].repeat(10), [0, 0, 255, 255].repeat(10)].concat();
     let bitmap = ImageBitmap::from_rgba8(20, 10, &row.repeat(10)).expect("bitmap");
     let bitmap = LoadedImage::from(Arc::new(bitmap));
-    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>\
-                   <path fill='#f00' d='M0 0h10v10H0z'/><path fill='#00f' d='M10 0h10v10H10z'/></svg>";
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10' \
+                   viewBox='0 0 20 10' preserveAspectRatio='none'><path fill='#f00' d='M0 0h10v10H0z'/><path fill='#00f' d='M10 0h10v10H10z'/></svg>";
     let drawing = load_image(drawing.as_bytes(), 0).expect("SVG");
     for image in [bitmap, drawing] {
         let pixels = |css: &str, places: [(u32, u32); 3]| {
             let mut renderer = renderer(
                 "<!doctype html><img id=x>",
-                &format!("* {{ margin: 0 }} img {{ display: block; width: 10px; height: 10px; {css} }}"),
+                &format!(
+                    "* {{ margin: 0 }} img {{ display: block; width: 10px; height: 10px; {css} }}"
+                ),
                 40.0,
                 40.0,
             );

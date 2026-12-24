@@ -1712,7 +1712,10 @@ fn boxes_can_have_a_shape() {
     let high = "<p style='height:50px'></p>";
     let square = "aspect-ratio: 1; width: 20px;";
     assert_eq!(size(square, high), (20.0, 50.0));
-    assert_eq!(size(&format!("{square} overflow: hidden"), high), (20.0, 20.0));
+    assert_eq!(
+        size(&format!("{square} overflow: hidden"), high),
+        (20.0, 20.0)
+    );
     assert_eq!(size(&format!("{square} min-height: 0"), high), (20.0, 20.0));
 
     // Percentages inside refer to it.

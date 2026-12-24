@@ -73,7 +73,7 @@ jobs:
           import glob
           from PIL import Image
           for f in glob.glob('wshot*.png'):
-              i=Image.open(f).convert('RGB'); (i.resize((770,560)) if i.size==(1100,800) else i).quantize(24).save(f, optimize=True)"
+              i=Image.open(f).convert('RGB'); (i.resize((770,560)) if i.size==(1100,800) else i).quantize(20).save(f, optimize=True)"
           for i in 1 2 3 4 5 6; do base64 -w0 wshot$i.png > w$i.b || true; done
       - run: python3 .github/emit.py shot1png w1.b 0
       - run: python3 .github/emit.py shot1bpng w1.b 1

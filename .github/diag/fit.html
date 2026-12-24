@@ -8,11 +8,11 @@ header { background: #1b4f8f; color: white; padding: 12px 24px } main { padding:
 .card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; margin: auto }
 .card b { position: absolute; left: 8px; bottom: 8px; background: #1b4f8f; color: white; padding: 4px 8px }
 </style><header><b>object-fit dan aspect-ratio</b></header><main><h3>Satu gambar di kotak persegi</h3><div class=fit>
-<div><img src=foto.svg><p>fill</div><div><img src=foto.svg style="object-fit:contain"><p>contain</div>
-<div><img src=foto.svg style="object-fit:cover"><p>cover</div><div><img src=foto.svg style="object-fit:cover;object-position:right"><p>cover, right</div>
-<div><img src=foto.svg style="object-fit:none"><p>none</div></div>
-<h3>Kartu berita 16 : 9</h3><div class=cards><div class=card><img src=foto.svg><b>Satu</b></div>
-<div class=card><img src=foto.svg style="object-position:left"><b>Dua</b></div><div class=card><img src=foto.svg style="object-fit:contain"><b>Tiga</b></div></div>
+<div><img src=foto.png><p>fill</div><div><img src=foto.png style="object-fit:contain"><p>contain</div>
+<div><img src=foto.png style="object-fit:cover"><p>cover</div><div><img src=foto.png style="object-fit:cover;object-position:right"><p>cover, right</div>
+<div><img src=foto.png style="object-fit:none"><p>none</div></div>
+<h3>Kartu berita 16 : 9</h3><div class=cards><div class=card><img src=foto.png><b>Satu</b></div>
+<div class=card><img src=foto.png style="object-position:left"><b>Dua</b></div><div class=card><img src=foto.png style="object-fit:contain"><b>Tiga</b></div></div>
 <p id=hasil></p></main><script>
 const kartu = document.querySelector('.cards');
 document.getElementById('hasil').textContent = kartu.querySelectorAll(':scope > .card').length + ' kartu, ' + getComputedStyle(kartu.firstElementChild).aspectRatio;

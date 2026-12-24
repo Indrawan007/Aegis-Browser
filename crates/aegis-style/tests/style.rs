@@ -1463,7 +1463,11 @@ fn shapes_and_fitting_of_images_are_parsed() {
         let css = format!("aspect-ratio: {specified}");
         assert_eq!(value(&css, "aspect-ratio"), expected, "{specified}");
     }
-    let ratio = |css: &str| computed(html, &format!("#a {{ {css} }}"), "a").aspect_ratio.value();
+    let ratio = |css: &str| {
+        computed(html, &format!("#a {{ {css} }}"), "a")
+            .aspect_ratio
+            .value()
+    };
     assert_eq!(ratio("aspect-ratio: 3 / 2"), Some(1.5));
     assert_eq!(ratio("aspect-ratio: 3 / 0"), None);
     assert_eq!(ratio("aspect-ratio: 0 / 3"), None);
@@ -1476,6 +1480,15 @@ fn shapes_and_fitting_of_images_are_parsed() {
     assert_eq!(position("top"), "50% 0%");
     assert_eq!(position("right 10px bottom 20%"), "calc(100% - 10px) 80%");
     assert_eq!(position("1em 2px"), "16px 2px");
+}
+
+#[test]
+fn inset_sets_all_offsets() {
+    let style = computed("<p id=a>", "#a { inset: 1px auto -3px; top: 5% }", "a");
+    assert_eq!(style.top, MarginValue::Percent(5.0));
+    assert_eq!(style.right, MarginValue::Auto);
+    assert_eq!(style.bottom, MarginValue::Px(-3.0));
+    assert_eq!(style.left, MarginValue::Auto);
 }
 
 #[test]
