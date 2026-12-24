@@ -99,6 +99,8 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
   formulir lagi, tetapi membuka alamat hasilnya dengan GET.
 - Tautan selain `http` dan `https` tidak dibuka, dan tidak diteruskan ke program lain.
 
+Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-support.md`.
+
 ## Data yang disimpan
 
 - Tempatnya `$XDG_DATA_HOME/aegis`, biasanya `~/.local/share/aegis`. Hanya akun Linux pemiliknya yang
@@ -118,8 +120,6 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 - Hanya satu jendela biasa bisa memakai profil. Jendela privat boleh berapa saja.
 - Berkas yang rusak disisihkan dan browser mulai tanpa data, dengan pemberitahuan. Berkas itu
   ikut terhapus oleh "Delete everything".
-
-Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-support.md`.
 
 ## Belum didukung
 
