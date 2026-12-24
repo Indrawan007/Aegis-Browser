@@ -2,7 +2,7 @@
 
 use aegis_dom::{NodeId, NodeKind};
 use aegis_style::{
-    Clear, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridTemplate, Position, Size,
+    Clear, ComputedStyle, ContentSize, Display, FlexDirection, FlexWrap, Float, GridTemplate, Position, Size,
     TrackSize,
 };
 
@@ -10,7 +10,7 @@ use super::breaks::{BreakState, OBJECT};
 use super::inline::ends;
 use super::white_space::{Piece, expand_tabs, lines, pieces};
 use super::{
-    Builder, content_width, finite_nonneg, is_inline_display, resolve_edges, resolve_padding_value,
+    Builder, box_sizing_extra, content_width, finite_nonneg, is_inline_display, resolve_edges, resolve_padding_value,
 };
 use crate::error::LayoutError;
 
@@ -121,6 +121,70 @@ impl FlowMeasure {
 }
 
 impl Builder<'_> {
+    /// Replace the widths that depend on the content of a box.
+    pub(super) fn resolve_content_sizes(&mut self) -> Result<(), LayoutError> {
+        let is_content = |size: &Size| matches!(size, Size::Content(_));
+        let nodes: Vec<NodeId> = self
+            .document
+            .descendants(self.document.root())?
+            .filter(|node| {
+                self.styles.get(*node).is_some_and(|style| {
+                    style.display != Display::None
+                        && [&style.width, &style.min_width, &style.max_width]
+                            .into_iter()
+                            .any(is_content)
+                })
+            })
+            .collect();
+        // Boxes can contain others of this kind, whose widths come first.
+        for node in nodes.into_iter().rev() {
+            let mut style = self.element_style(node)?;
+            // The widths of images and tables depend on their content anyway, and
+            // columns have none.
+            let has_own_width = matches!(
+                style.display,
+                Display::Table
+                    | Display::InlineTable
+                    | Display::TableColumn
+                    | Display::TableColumnGroup
+            ) || self.is_replaced(&style, node)?;
+            let widths = if has_own_width {
+                None
+            } else {
+                // Contents that are nested too deeply count as `auto`.
+                self.content_widths(node, 0).ok()
+            };
+            // Boxes in the flow would fill their container.
+            let fills = !is_inline_display(style.display)
+                && style.float == Float::None
+                && !matches!(style.position, Position::Absolute | Position::Fixed);
+            if style.width == Size::Content(ContentSize::Fit)
+                && widths.is_some()
+                && fills
+                && style.max_width == Size::Auto
+            {
+                style.max_width = Size::Percent(100.0);
+            }
+            let extra = box_sizing_extra(&style, 0.0).horizontal();
+            let resolve = |size: &mut Size, fits: bool| {
+                let Size::Content(kind) = size else {
+                    return;
+                };
+                *size = match (kind, widths) {
+                    (ContentSize::Min, Some(widths)) => Size::Px(widths.min + extra),
+                    (ContentSize::Max, Some(widths)) => Size::Px(widths.max + extra),
+                    (ContentSize::Fit, Some(widths)) if fits => Size::Px(widths.max + extra),
+                    _ => Size::Auto,
+                };
+            };
+            resolve(&mut style.width, fills);
+            resolve(&mut style.min_width, false);
+            resolve(&mut style.max_width, false);
+            self.sized_styles.insert(node, style);
+        }
+        Ok(())
+    }
+
     /// Widths of the contents of an element, without its own size, padding,
     /// and border. Percentages inside count as `auto`.
     pub(super) fn content_widths(

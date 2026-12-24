@@ -7,7 +7,7 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, Direction, Display,
+    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, ContentSize, Direction, Display,
     FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent, ListStyleType,
     Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
@@ -361,6 +361,7 @@ pub enum SpecifiedLineHeight {
 pub enum SpecifiedSize {
     Auto,
     Length(LengthPercentage),
+    Content(ContentSize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -623,6 +624,10 @@ fn parse_size_spec(values: &[ComponentValue]) -> Option<SpecifiedSize> {
         return Some(SpecifiedSize::Auto);
     }
     parse_non_negative_length_percentage(values).map(SpecifiedSize::Length)
+}
+
+fn parse_content_size(values: &[ComponentValue]) -> Option<SpecifiedSize> {
+    ContentSize::parse(parse_ident(values)?).map(SpecifiedSize::Content)
 }
 
 /// `max-width` and `max-height`: `none` is represented as `Auto`.
@@ -937,12 +942,20 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::Top | Longhand::Right | Longhand::Bottom | Longhand::Left => {
             SpecifiedValue::Margin(parse_margin_spec(values)?)
         }
-        Longhand::Width | Longhand::Height | Longhand::MinWidth | Longhand::MinHeight => {
-            SpecifiedValue::Size(parse_size_spec(values)?)
+        Longhand::Width | Longhand::MinWidth => {
+            SpecifiedValue::Size(parse_content_size(values).or_else(|| parse_size_spec(values))?)
         }
-        Longhand::MaxWidth | Longhand::MaxHeight => {
-            SpecifiedValue::Size(parse_max_size_spec(values)?)
+        Longhand::MaxWidth => SpecifiedValue::Size(
+            parse_content_size(values).or_else(|| parse_max_size_spec(values))?,
+        ),
+        Longhand::Height | Longhand::MinHeight | Longhand::MaxHeight
+            if parse_content_size(values).is_some() =>
+        {
+            // Heights depend on the content anyway.
+            SpecifiedValue::Size(SpecifiedSize::Auto)
         }
+        Longhand::Height | Longhand::MinHeight => SpecifiedValue::Size(parse_size_spec(values)?),
+        Longhand::MaxHeight => SpecifiedValue::Size(parse_max_size_spec(values)?),
         Longhand::BoxSizing => SpecifiedValue::BoxSizing(BoxSizing::parse(parse_ident(values)?)?),
         Longhand::MarginTop
         | Longhand::MarginRight

@@ -212,6 +212,8 @@ pub(crate) struct Builder<'a> {
     ordinals: HashMap<NodeId, i32>,
     /// Floating boxes that affect the content being laid out.
     floats: Floats,
+    /// Styles whose widths depended on the content, with the widths in pixels.
+    sized_styles: HashMap<NodeId, ComputedStyle>,
     pending_out_of_flow: Vec<NodeId>,
     relative_offsets: Vec<(LayoutBoxId, (f32, f32))>,
     relative_applied: usize,
@@ -243,6 +245,7 @@ impl<'a> Builder<'a> {
             measured_boxes: 0,
             ordinals: HashMap::new(),
             floats: Floats::default(),
+            sized_styles: HashMap::new(),
             pending_out_of_flow: Vec::new(),
             relative_offsets: Vec::new(),
             relative_applied: 0,
@@ -252,6 +255,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn build(mut self) -> Result<LayoutTree, LayoutError> {
+        self.resolve_content_sizes()?;
         let mut roots = Vec::new();
         let viewport_rect = self.viewport.rect();
         let root_context = ContainingBlock::new(viewport_rect, Some(self.viewport.height));
@@ -338,8 +342,9 @@ impl<'a> Builder<'a> {
     }
 
     fn element_style(&self, node: NodeId) -> Result<ComputedStyle, LayoutError> {
-        self.styles
-            .get(node)
+        self.sized_styles
+            .get(&node)
+            .or_else(|| self.styles.get(node))
             .cloned()
             .ok_or(LayoutError::MissingStyle(node))
     }
@@ -2524,7 +2529,8 @@ fn finite_nonneg(value: f32) -> f32 {
 
 fn resolve_size_width(size: &Size, basis: f32) -> Option<f32> {
     match size {
-        Size::Auto => None,
+        // Those that depend on the content are pixels already, where possible.
+        Size::Auto | Size::Content(_) => None,
         Size::Px(value) => Some(finite_extent(*value)),
         Size::Percent(percent) if percent.is_finite() => {
             Some(finite_extent(basis * percent / 100.0))

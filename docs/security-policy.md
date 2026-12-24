@@ -35,7 +35,8 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - Identitas pengirim diambil dari channel, bukan dari field pesan; handshake memeriksa versi dan `renderer_id`/`site_instance`.
 - Payload tidak boleh berisi path, pointer, atau file descriptor mentah.
 - Proses halaman tetap tidak dipercaya setelah halaman tampil. Browser hanya menerima jawaban yang cocok
-  dengan pertanyaannya dan gambar seukuran viewport. Test ada di `crates/aegis-page/tests/hostile.rs`.
+  dengan pertanyaannya dan gambar seukuran viewport. Halaman hanya bisa mengganti alamat yang tampil dengan
+  alamat dari origin yang sama; batas jumlah dan ukuran file berlaku per 10 detik. Test ada di `crates/aegis-page/tests/hostile.rs`.
 - Pesan yang gagal validasi menutup channel dan dicatat sebagai security event lokal.
 
 ## 5. Sandbox

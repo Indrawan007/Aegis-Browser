@@ -179,7 +179,7 @@ fn tile_size(size: &ImageSize, image: &LoadedImage, area: [f32; 2]) -> [f32; 2] 
 
 fn resolve_size(size: &StyleSize, basis: f32) -> Option<f32> {
     match size {
-        StyleSize::Auto => None,
+        StyleSize::Auto | StyleSize::Content(_) => None,
         StyleSize::Px(value) => Some(*value),
         StyleSize::Percent(percent) => Some(basis * percent / 100.0),
         StyleSize::Calc(calc) => Some(calc.resolve(basis).max(0.0)),

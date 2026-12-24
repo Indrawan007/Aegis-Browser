@@ -16,7 +16,7 @@ pub mod computed;
 pub mod engine;
 
 pub use computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, BoxSizing, Clear,
+    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, BoxSizing, Clear, ContentSize,
     ComputedStyle, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
     GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
     PaddingValue, Position, Size, TextAlign, TextDecorationLine, TrackSize, UnicodeBidi,

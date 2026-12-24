@@ -1701,6 +1701,7 @@ fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
 pub(crate) fn resolve_size(value: &SpecifiedSize, context: &LengthContext) -> Size {
     match value {
         SpecifiedSize::Auto => Size::Auto,
+        SpecifiedSize::Content(size) => Size::Content(*size),
         SpecifiedSize::Length(length) => match length.compute(context) {
             LengthPercentage::Length(length) => Size::Px(length.value.max(0.0)),
             LengthPercentage::Percent(percent) => Size::Percent(percent.max(0.0)),

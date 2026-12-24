@@ -1121,6 +1121,7 @@ fn layers(css: &str) -> Vec<String> {
         Size::Px(value) => format!("{value}px"),
         Size::Percent(value) => format!("{value}%"),
         Size::Calc(_) => "calc".to_owned(),
+        Size::Content(size) => format!("{size:?}"),
     };
     let style = computed("<div id=a></div>", &format!("#a {{ {css} }}"), "a");
     let describe = |layer: aegis_style::ImageLayer<'_>| {

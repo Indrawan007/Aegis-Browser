@@ -15,7 +15,8 @@ dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
 (cookie/localStorage/permission/privacy event) sebagai library.
 `aegis-desktop` adalah jendela browser pertama: cukup untuk membaca berita, blog, dan
-dokumentasi, belum untuk mengetik di halaman, login, atau tab. Setiap halaman berjalan di
+dokumentasi, dengan menu dan tombol yang bereaksi, belum untuk mengetik di halaman, login,
+atau tab. Setiap halaman berjalan di
 proses terpisah dalam sandbox Linux. Belum ada proses terpisah per situs, GPU/wgpu backend
 untuk halaman, atau policy engine penuh. Jendelanya didokumentasikan di `docs/desktop-support.md`.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
@@ -62,7 +63,7 @@ cargo run --release -p aegis-desktop -- https://news.ycombinator.com
 ```
 
 Membutuhkan Rust 1.95 atau lebih baru dan desktop Linux (X11 atau Wayland) dengan OpenGL.
-Tersedia: bilah alamat, kembali, maju, muat ulang, gulir, dan klik tautan. Lihat
+Tersedia: bilah alamat, kembali, maju, muat ulang, gulir, klik, dan skrip yang terus berjalan. Lihat
 `docs/desktop-support.md` untuk pintasan dan batasnya. Jangan dipakai untuk perbankan atau
 akun penting.
 
