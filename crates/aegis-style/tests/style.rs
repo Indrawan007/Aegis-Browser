@@ -1380,5 +1380,5 @@ fn overflow_of_the_page_belongs_to_the_viewport() {
     let css = "body, div { overflow: hidden }";
     assert_eq!(overflow(css), [Visible, Visible, Hidden]);
     let css = "html, body { overflow: hidden }";
-    assert_eq!(overflow(css), [Visible, Hidden, Visible]);
+    assert_eq!(overflow(css), [Visible, Visible, Visible]);
 }

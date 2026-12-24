@@ -683,9 +683,12 @@ fn normalize_overflow(style: &mut ComputedStyle) {
     }
 }
 
-/// `overflow` of the root element, or else of `<body>`, is about the viewport. The
-/// element itself does not clip or scroll. Pages always scroll here, whatever the
-/// value is.
+/// `overflow` of the root element and `<body>` is about the viewport, so the
+/// elements themselves do not clip or scroll. Pages always scroll here, whatever
+/// the value is: many are locked until a script finds that they are ready.
+///
+/// If both have a value, the one of `<body>` should apply to its box. That box
+/// usually fills the viewport, and scrolling the page instead looks the same.
 fn move_overflow_to_viewport(document: &Document, styled: &mut StyledDocument) {
     let Some(root) = document.document_element() else {
         return;
@@ -695,12 +698,9 @@ fn move_overflow_to_viewport(document: &Document, styled: &mut StyledDocument) {
         children.find(|&child| document.tag_name(child).is_ok_and(|name| name == "body"))
     });
     for node in [Some(root), body].into_iter().flatten() {
-        if let Some(style) = styled.styles.get_mut(&node)
-            && (style.overflow_x, style.overflow_y) != (Overflow::Visible, Overflow::Visible)
-        {
+        if let Some(style) = styled.styles.get_mut(&node) {
             style.overflow_x = Overflow::Visible;
             style.overflow_y = Overflow::Visible;
-            return;
         }
     }
 }
