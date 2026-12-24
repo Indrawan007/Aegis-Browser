@@ -254,12 +254,28 @@ pub(crate) const fn arabic_font_data() -> [&'static [u8]; 2] {
     ]
 }
 
+const SANS: &[u8] = include_bytes!("../fonts/Arimo-Regular.ttf");
+const CJK_DATA: &[u8] = include_bytes!("../fonts/NotoSansSC-Regular.ttf");
+const EMOJI_DATA: &[u8] = include_bytes!("../fonts/NotoEmoji-Regular.ttf");
+
+/// Names and files of the fonts for the interface of the browser, in the order in
+/// which they are searched for a character.
+#[must_use]
+pub const fn interface_fonts() -> [(&'static str, &'static [u8]); 4] {
+    [
+        ("Arimo", SANS),
+        ("Noto Sans Arabic", arabic_font_data()[0]),
+        ("Noto Sans SC", CJK_DATA),
+        ("Noto Emoji", EMOJI_DATA),
+    ]
+}
+
 /// Ordered by family, then slant, then weight; see [`Typeface::font`]. The
 /// fallback fonts come last.
 static FONTS: LazyLock<[LoadedFont; 16]> = LazyLock::new(|| {
     let [arabic, arabic_bold] = arabic_font_data();
     [
-        LoadedFont::load(include_bytes!("../fonts/Arimo-Regular.ttf")),
+        LoadedFont::load(SANS),
         LoadedFont::load(include_bytes!("../fonts/Arimo-Bold.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Arimo-Italic.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Arimo-BoldItalic.ttf")),
@@ -271,8 +287,8 @@ static FONTS: LazyLock<[LoadedFont; 16]> = LazyLock::new(|| {
         LoadedFont::load(include_bytes!("../fonts/Cousine-Bold.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Cousine-Italic.ttf")),
         LoadedFont::load(include_bytes!("../fonts/Cousine-BoldItalic.ttf")),
-        LoadedFont::load(include_bytes!("../fonts/NotoSansSC-Regular.ttf")),
-        LoadedFont::load(include_bytes!("../fonts/NotoEmoji-Regular.ttf")),
+        LoadedFont::load(CJK_DATA),
+        LoadedFont::load(EMOJI_DATA),
         LoadedFont::load(arabic),
         LoadedFont::load(arabic_bold),
     ]

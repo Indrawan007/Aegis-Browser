@@ -1340,3 +1340,45 @@ fn transforms_keep_only_movements() {
     let style = computed("<div id=a></div>", "#a { translate: 10px 20% }", "a");
     assert_eq!(style.translate, Some(vec![[Px(10.0), Percent(20.0)]]));
 }
+
+#[test]
+fn elements_can_let_the_pointer_through() {
+    let html = "<div id=a><p id=b></p></div>";
+    let css = "#a { pointer-events: none }";
+    assert!(!computed(html, css, "a").catches_pointer);
+    assert!(!computed(html, css, "b").catches_pointer);
+    let css = "#a { pointer-events: none } #b { pointer-events: auto }";
+    assert!(computed(html, css, "b").catches_pointer);
+}
+
+#[test]
+fn overflow_in_one_direction_affects_the_other() {
+    use aegis_style::Overflow::{Auto, Clip, Hidden, Visible};
+    let overflow = |css: &str| {
+        let style = computed("<body><div id=a></div>", &format!("#a {{ {css} }}"), "a");
+        (style.overflow_x, style.overflow_y)
+    };
+    assert_eq!(overflow("overflow-x: hidden"), (Hidden, Auto));
+    assert_eq!(overflow("overflow-y: auto"), (Auto, Auto));
+    assert_eq!(overflow("overflow-x: clip"), (Clip, Visible));
+}
+
+#[test]
+fn overflow_of_the_page_belongs_to_the_viewport() {
+    use aegis_style::Overflow::{Hidden, Visible};
+    let document =
+        parse_document("<html id=root><body id=body><div id=a></div></body></html>").unwrap();
+    let overflow = |css: &str| {
+        let mut engine = StyleEngine::new();
+        engine.add_author_css(css);
+        let styles = engine.compute_styles(&document).unwrap();
+        ["root", "body", "a"].map(|id| {
+            let node = document.get_element_by_id(id).unwrap();
+            styles.get(node).unwrap().overflow_y
+        })
+    };
+    let css = "body, div { overflow: hidden }";
+    assert_eq!(overflow(css), [Visible, Visible, Hidden]);
+    let css = "html, body { overflow: hidden }";
+    assert_eq!(overflow(css), [Visible, Hidden, Visible]);
+}

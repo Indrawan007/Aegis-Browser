@@ -1141,3 +1141,90 @@ fn deeply_nested_stacking_contexts_are_painted() {
     let page = renderer(&html, "", 50.0, 50.0);
     page.rasterize().expect("rasterize");
 }
+
+/// The `id` of the element at a point of the viewport.
+fn id_at(renderer: &Renderer, x: f32, y: f32) -> &str {
+    let Some(node) = renderer.element_at(x, y) else {
+        return "nothing";
+    };
+    let document = renderer.document().expect("document");
+    let id = document.attribute(node, "id").expect("element");
+    id.unwrap_or("no id")
+}
+
+#[test]
+fn the_topmost_visible_element_is_found() {
+    let mut renderer = renderer(
+        "<html id=root><body id=body><div id=low></div><div id=high></div>\
+         <div id=clip><div id=long></div></div><div id=open></div><div id=hidden></div>\
+         <div id=moved></div></body></html>",
+        "body { margin: 0 } div { height: 20px; width: 40px }
+         #low, #high { position: absolute; top: 0; left: 0 }
+         #low { z-index: 2; width: 20px } #high { z-index: 1 }
+         #clip { overflow: hidden; margin-top: 20px } #long { height: 100px }
+         #open { pointer-events: none } #hidden { visibility: hidden }
+         #moved { transform: translate(50px, 0) }",
+        100.0,
+        200.0,
+    );
+    renderer.render().expect("render");
+    assert_eq!(id_at(&renderer, 10.0, 10.0), "low");
+    assert_eq!(id_at(&renderer, 30.0, 10.0), "high");
+    assert_eq!(id_at(&renderer, 10.0, 30.0), "long");
+    // Behind the clip, then behind elements that the pointer does not see.
+    assert_eq!(id_at(&renderer, 10.0, 50.0), "body");
+    assert_eq!(id_at(&renderer, 10.0, 70.0), "body");
+    assert_eq!(id_at(&renderer, 10.0, 90.0), "body");
+    assert_eq!(id_at(&renderer, 60.0, 90.0), "moved");
+    assert_eq!(id_at(&renderer, 60.0, 500.0), "nothing");
+}
+
+#[test]
+fn words_of_links_are_found_also_after_scrolling() {
+    let mut renderer = renderer(
+        "<html><body><p id=p>word <a id=a href=x>link</a></p><div></div>\
+         <a id=fixed>fixed</a></body></html>",
+        "body { margin: 0 } p { margin: 0 0 0 0; padding-top: 50px } div { height: 500px }
+         #fixed { position: fixed; top: 0; left: 0 }",
+        200.0,
+        100.0,
+    );
+    renderer.render().expect("render");
+    let link = renderer.document().unwrap().get_element_by_id("a").unwrap();
+    let place = renderer.layout().unwrap().box_for_node(link).unwrap().rect;
+    let (x, y) = (place.x + 3.0, place.y + place.height / 2.0);
+    assert_eq!(id_at(&renderer, x, y), "a");
+    assert_eq!(id_at(&renderer, 3.0, y), "p");
+    assert_eq!(id_at(&renderer, 3.0, 8.0), "fixed");
+    renderer.scroll_viewport_to(0.0, 30.0);
+    renderer.render().expect("render");
+    assert_eq!(id_at(&renderer, x, y - 30.0), "a");
+    assert_eq!(id_at(&renderer, 3.0, 8.0), "fixed");
+}
+
+#[test]
+fn the_wheel_scrolls_what_is_below_it() {
+    let mut renderer = renderer(
+        "<html><body><div id=box><div></div></div><div id=cut><div></div></div><p></p></body></html>",
+        "body { margin: 0 } #box, #cut { height: 50px; overflow: auto } #cut { overflow: hidden }
+         #box div, #cut div { height: 80px } p { height: 500px }",
+        100.0,
+        100.0,
+    );
+    let mut scroll = |y, dy| {
+        renderer.render().expect("render");
+        renderer.scroll_at(10.0, y, 0.0, dy);
+        let element = renderer.document().unwrap().get_element_by_id("box");
+        let layout = renderer.layout().unwrap();
+        (
+            layout.scroll_offset(element.unwrap()).y,
+            layout.viewport_scroll().y,
+        )
+    };
+    assert_eq!(scroll(10.0, 20.0), (20.0, 0.0));
+    assert_eq!(scroll(10.0, 20.0), (30.0, 0.0));
+    // It is at its end.
+    assert_eq!(scroll(10.0, 5.0), (30.0, 5.0));
+    // The user cannot scroll what is only cut off.
+    assert_eq!(scroll(60.0, 5.0), (30.0, 10.0));
+}

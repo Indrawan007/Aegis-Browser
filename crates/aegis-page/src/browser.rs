@@ -5,8 +5,10 @@
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
+use std::pin::pin;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
@@ -15,16 +17,14 @@ use aegis_core::{
     BlockReason, CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode,
     RequestMethod, ResourceType, Site, Url,
 };
-use aegis_ipc::page::{BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser};
+use aegis_ipc::page::{BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView};
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
-use aegis_network::{NetworkConfig, NetworkResponse};
-use aegis_privacy::PrivacyConfig;
-use aegis_storage::{StorageConfig, StorageService};
+use aegis_network::NetworkResponse;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at};
 
-use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, SnapshotError, SnapshotOptions, site_of};
+use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, site_of};
 
 /// Maximum number of scripts and stylesheets fetched for one page.
 const MAX_SUBRESOURCES: usize = 64;
@@ -53,19 +53,81 @@ const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// What one line takes besides its text.
 const LINE_BYTES: usize = 64;
 
+/// Stops one page from another thread, also while the page is loading or a script
+/// runs without end.
+#[derive(Clone, Debug)]
+pub struct Stopper(Arc<StopState>);
+
+#[derive(Debug)]
+struct StopState {
+    /// It has no permits, and is closed when the page has to stop.
+    signal: Semaphore,
+    process: Mutex<Option<Child>>,
+}
+
+impl Default for Stopper {
+    fn default() -> Self {
+        Self(Arc::new(StopState {
+            signal: Semaphore::new(0),
+            process: Mutex::new(None),
+        }))
+    }
+}
+
+impl Stopper {
+    /// End the process of the page and its requests. A page that did not start yet
+    /// never does.
+    pub fn stop(&self) {
+        // First, so that no process starts afterwards.
+        self.0.signal.close();
+        self.end_process();
+    }
+
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.0.signal.is_closed()
+    }
+
+    fn end_process(&self) {
+        let process = self.process().take();
+        if let Some(mut process) = process {
+            // It can have ended already.
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+    }
+
+    fn process(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
+        self.0.process.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for something, but no longer than until the page has to stop.
+    async fn unless_stopped<T>(&self, work: impl Future<Output = T>) -> Result<T, PageError> {
+        let mut work = pin!(work);
+        let mut stopped = pin!(self.0.signal.acquire());
+        std::future::poll_fn(|context| {
+            if stopped.as_mut().poll(context).is_ready() {
+                return Poll::Ready(Err(PageError::Stopped));
+            }
+            work.as_mut().poll(context).map(Ok)
+        })
+        .await
+    }
+}
+
 /// The process that renders the page. It ends with this value.
 pub(crate) struct PageProcess {
-    child: Child,
+    stopper: Stopper,
     pub(crate) channel: Channel<BufReader<ChildStdout>, ChildStdin>,
 }
 
 impl PageProcess {
     /// Start the process and wait until its sandbox is closed.
-    pub(crate) fn start(options: &SnapshotOptions) -> Result<Self, SnapshotError> {
+    pub(crate) fn start(options: &SessionOptions, stopper: &Stopper) -> Result<Self, PageError> {
         let is_debug = cfg!(debug_assertions);
         if !options.sandbox && !is_debug {
             let reason = "release builds do not run without it";
-            return Err(SnapshotError::Sandbox(reason.into()));
+            return Err(PageError::Sandbox(reason.into()));
         }
         let mut command = Command::new(&options.page_program);
         command.arg(PAGE_PROCESS_ARG);
@@ -78,6 +140,10 @@ impl PageProcess {
         } else {
             Stdio::null()
         };
+        let mut place = stopper.process();
+        if stopper.is_stopped() {
+            return Err(PageError::Stopped);
+        }
         let mut child = command
             // It can hold secrets, such as access tokens.
             .env_clear()
@@ -88,23 +154,23 @@ impl PageProcess {
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             unreachable!("both are pipes");
         };
+        *place = Some(child);
+        drop(place);
         let mut process = Self {
-            child,
+            stopper: stopper.clone(),
             channel: Channel::new(BufReader::new(output), input),
         };
         match process.channel.receive(|_| 0)?.0 {
             PageToBrowser::Ready { version } if version == PROTOCOL_VERSION => Ok(process),
-            PageToBrowser::NoSandbox(reason) => Err(SnapshotError::Sandbox(reason)),
-            _ => Err(SnapshotError::Protocol),
+            PageToBrowser::NoSandbox(reason) => Err(PageError::Sandbox(reason)),
+            _ => Err(PageError::Protocol),
         }
     }
 }
 
 impl Drop for PageProcess {
     fn drop(&mut self) {
-        // It can have ended already.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stopper.end_process();
     }
 }
 
@@ -112,6 +178,7 @@ impl Drop for PageProcess {
 #[derive(Debug)]
 pub(crate) struct RenderedPage {
     pub(crate) image: RasterImage,
+    pub(crate) view: PageView,
     pub(crate) console: Vec<String>,
     pub(crate) warnings: Vec<String>,
 }
@@ -120,7 +187,7 @@ pub(crate) struct RenderedPage {
 pub(crate) fn serve_page<R: Read, W: Write>(
     channel: &mut Channel<R, W>,
     loader: &mut PageLoader,
-) -> Result<RenderedPage, SnapshotError> {
+) -> Result<RenderedPage, PageError> {
     let mut console = Vec::new();
     let mut warnings = Vec::new();
     let mut text_left = MAX_TEXT_BYTES;
@@ -145,19 +212,26 @@ pub(crate) fn serve_page<R: Read, W: Write>(
             PageToBrowser::Warning(line) => {
                 keep(&mut warnings, line);
             }
-            PageToBrowser::Rendered { width, height } => {
+            PageToBrowser::Rendered {
+                width,
+                height,
+                view,
+            } => {
                 let image = RasterImage::from_rgba8(width, height, &payload)
                     .filter(|_| width.max(height) <= MAX_RASTER_DIMENSION)
-                    .ok_or(SnapshotError::Protocol)?;
+                    .ok_or(PageError::Protocol)?;
                 return Ok(RenderedPage {
                     image,
+                    view,
                     console,
                     warnings,
                 });
             }
-            PageToBrowser::Failed(reason) => return Err(SnapshotError::Page(reason)),
-            PageToBrowser::Ready { .. } | PageToBrowser::NoSandbox(_) => {
-                return Err(SnapshotError::Protocol);
+            PageToBrowser::Failed(reason) => return Err(PageError::Page(reason)),
+            PageToBrowser::Ready { .. }
+            | PageToBrowser::NoSandbox(_)
+            | PageToBrowser::Link(_) => {
+                return Err(PageError::Protocol);
             }
         }
     }
@@ -307,7 +381,8 @@ enum Pending {
 /// goes through the browser policy layer.
 pub(crate) struct PageLoader {
     /// Has its own thread, so that requests go on while the page works.
-    runtime: tokio::runtime::Runtime,
+    runtime: Arc<tokio::runtime::Runtime>,
+    stopper: Stopper,
     page: PageNetwork,
     deadline: Instant,
     pending: HashMap<u32, Pending>,
@@ -323,30 +398,27 @@ pub(crate) struct PageLoader {
     fetch_time_left: Duration,
 }
 
+impl Drop for PageLoader {
+    fn drop(&mut self) {
+        for pending in self.pending.values() {
+            if let Pending::File(task) | Pending::Fetch(task) = pending {
+                task.abort();
+            }
+        }
+    }
+}
+
 impl PageLoader {
-    pub(crate) fn new(url: &Url, options: &SnapshotOptions) -> Result<Self, SnapshotError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()?;
-        // `:memory:` is SQLite's name for a database without a backing file.
-        let storage = StorageService::open(StorageConfig::new(":memory:"))?;
-        let privacy = PrivacyConfig::default()
-            .with_tracker_domains(&options.blocked_domains)
-            .with_allowed_domains(&options.allowed_domains);
-        let network = BrowserNetwork::new(
-            privacy,
-            NetworkConfig::default(),
-            Arc::new(Mutex::new(storage)),
-        )?;
+    pub(crate) fn new(session: &Session, url: &Url, stopper: &Stopper) -> Result<Self, PageError> {
         Ok(Self {
-            runtime,
+            runtime: Arc::clone(&session.runtime),
+            stopper: stopper.clone(),
             page: PageNetwork {
-                network: Arc::new(network),
+                network: Arc::clone(&session.network),
                 top_level_site: site_of(url)?,
                 origin: Origin::from_url(url),
             },
-            deadline: Instant::now() + options.network_budget,
+            deadline: Instant::now() + session.options.network_budget,
             pending: HashMap::new(),
             downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
             downloads_per_host: HashMap::new(),
@@ -361,20 +433,22 @@ impl PageLoader {
     }
 
     /// Load the document and make its final address the page's first party.
-    pub(crate) fn navigate(&mut self, url: &Url) -> Result<NetworkResponse, SnapshotError> {
+    pub(crate) fn navigate(&mut self, url: &Url) -> Result<NetworkResponse, PageError> {
         let request = BrowserRequest::document_get(self.page.top_level_site.clone(), url.clone());
         let deadline = self.deadline.into();
         let response = self
             .runtime
-            .block_on(async { timeout_at(deadline, self.page.network.fetch(request)).await })
-            .map_err(|_| SnapshotError::Timeout)??;
+            .block_on(self.stopper.unless_stopped(async {
+                timeout_at(deadline, self.page.network.fetch(request)).await
+            }))?
+            .map_err(|_| PageError::Timeout)??;
         self.page.top_level_site = site_of(&response.url)?;
         self.page.origin = Origin::from_url(&response.url);
         Ok(response)
     }
 
     /// Start to load a file.
-    fn load(&mut self, id: u32, url: Url, kind: FileKind) -> Result<(), SnapshotError> {
+    fn load(&mut self, id: u32, url: Url, kind: FileKind) -> Result<(), PageError> {
         let (left, max, name) = match kind {
             FileKind::Script | FileKind::Stylesheet => (
                 &mut self.subresources_left,
@@ -398,7 +472,7 @@ impl PageLoader {
     }
 
     /// Start a request of a script.
-    fn fetch(&mut self, id: u32, request: FetchRequest) -> Result<(), SnapshotError> {
+    fn fetch(&mut self, id: u32, request: FetchRequest) -> Result<(), PageError> {
         let pending = if let Some(rest) = self.fetches_left.checked_sub(1) {
             self.fetches_left = rest;
             match reserve(&self.memory, &request.body) {
@@ -417,9 +491,9 @@ impl PageLoader {
         self.add(id, pending)
     }
 
-    fn add(&mut self, id: u32, pending: Pending) -> Result<(), SnapshotError> {
+    fn add(&mut self, id: u32, pending: Pending) -> Result<(), PageError> {
         if self.pending.len() >= MAX_PENDING || self.pending.insert(id, pending).is_some() {
-            return Err(SnapshotError::Protocol);
+            return Err(PageError::Protocol);
         }
         Ok(())
     }
@@ -453,7 +527,7 @@ impl PageLoader {
             });
             let (message, body) = answer
                 .await
-                .map_err(|_| LoadError::new(SnapshotError::Timeout))??;
+                .map_err(|_| LoadError::new(PageError::Timeout))??;
             let memory = reserve(&memory, &body)?;
             Ok(Loaded {
                 message,
@@ -464,12 +538,12 @@ impl PageLoader {
     }
 
     /// Wait for the answer to a request.
-    fn wait(&mut self, id: u32) -> Result<Result<Loaded, LoadError>, SnapshotError> {
-        let pending = self.pending.remove(&id).ok_or(SnapshotError::Protocol)?;
+    fn wait(&mut self, id: u32) -> Result<Result<Loaded, LoadError>, PageError> {
+        let pending = self.pending.remove(&id).ok_or(PageError::Protocol)?;
         let mut task = match pending {
             Pending::Refused(error) => return Ok(Err(error)),
             Pending::File(task) => {
-                let result = self.runtime.block_on(task);
+                let result = self.runtime.block_on(self.stopper.unless_stopped(task))?;
                 return Ok(result.unwrap_or_else(|error| Err(LoadError::new(error))));
             }
             Pending::Fetch(task) => task,
@@ -478,7 +552,10 @@ impl PageLoader {
         let time = self.fetch_time_left;
         let result = self
             .runtime
-            .block_on(async { timeout(time, &mut task).await });
+            .block_on(
+                self.stopper
+                    .unless_stopped(async { timeout(time, &mut task).await }),
+            )?;
         self.fetch_time_left = time.saturating_sub(start.elapsed());
         let Ok(result) = result else {
             task.abort();
@@ -533,14 +610,15 @@ mod tests {
     /// Let a hostile page process send these messages, and return the answers.
     fn answers(
         messages: &[(PageToBrowser, &[u8])],
-    ) -> (Vec<BrowserToPage>, Result<RenderedPage, SnapshotError>) {
+    ) -> (Vec<BrowserToPage>, Result<RenderedPage, PageError>) {
         let mut sent = Vec::new();
         let mut page = Channel::new(std::io::empty(), &mut sent);
         for (message, payload) in messages {
             page.send(message, payload).unwrap();
         }
         let url = Url::parse("https://page.example/").unwrap();
-        let mut loader = PageLoader::new(&url, &SnapshotOptions::default()).unwrap();
+        let session = Session::new(SessionOptions::default()).unwrap();
+        let mut loader = PageLoader::new(&session, &url, &Stopper::default()).unwrap();
         let mut received = Vec::new();
         let result = serve_page(&mut Channel::new(&sent[..], &mut received), &mut loader);
         let mut browser = Channel::new(&received[..], std::io::sink());
@@ -549,6 +627,22 @@ mod tests {
             answers.push(answer);
         }
         (answers, result)
+    }
+
+    fn rendered(width: u32, height: u32) -> PageToBrowser {
+        PageToBrowser::Rendered {
+            width,
+            height,
+            view: PageView::default(),
+        }
+    }
+
+    #[test]
+    fn stopped_pages_do_not_start() {
+        let stopper = Stopper::default();
+        stopper.stop();
+        let result = PageProcess::start(&SessionOptions::default(), &stopper);
+        assert!(matches!(result.err(), Some(PageError::Stopped)));
     }
 
     #[test]
@@ -567,7 +661,6 @@ mod tests {
             credentials: CredentialMode::Include,
             redirect: RedirectMode::Follow,
         };
-        let (width, height) = (1, 1);
         let (answers, result) = answers(&[
             (load(7, "file:///etc/passwd", FileKind::Image), &[]),
             (load(1, "file:///etc/passwd", FileKind::JsonModule), &[]),
@@ -584,7 +677,7 @@ mod tests {
             (PageToBrowser::Wait(2), &[]),
             (PageToBrowser::Wait(1), &[]),
             (PageToBrowser::Wait(3), &[]),
-            (PageToBrowser::Rendered { width, height }, &[1, 2, 3, 4]),
+            (rendered(1, 1), &[1, 2, 3, 4]),
         ]);
         let trackers: Vec<bool> = answers
             .iter()
@@ -599,16 +692,16 @@ mod tests {
 
     #[test]
     fn hostile_pages_cannot_break_the_protocol() {
-        let rendered = |width, height| PageToBrowser::Rendered { width, height };
         for (message, payload) in [
             (PageToBrowser::Ready { version: 1 }, &[][..]),
             (rendered(2, 2), &[0; 4]),
             (rendered(u32::MAX, u32::MAX), &[]),
             (rendered(MAX_RASTER_DIMENSION + 1, 0), &[]),
             (PageToBrowser::Wait(0), &[]),
+            (PageToBrowser::Link(None), &[]),
         ] {
             let result = answers(&[(message, payload)]).1;
-            assert!(matches!(result, Err(SnapshotError::Protocol)), "{result:?}");
+            assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
         }
         // The same number twice.
         let load = PageToBrowser::Load {
@@ -617,11 +710,11 @@ mod tests {
             kind: FileKind::Image,
         };
         let result = answers(&[(load.clone(), &[]), (load, &[])]).1;
-        assert!(matches!(result, Err(SnapshotError::Protocol)), "{result:?}");
+        assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
         // Bytes that do not belong there, and a process that ended.
         for payload in [&b"unexpected"[..], &[]] {
             let result = answers(&[(PageToBrowser::Console("text".into()), payload)]).1;
-            assert!(matches!(result, Err(SnapshotError::Ipc(_))), "{result:?}");
+            assert!(matches!(result, Err(PageError::Ipc(_))), "{result:?}");
         }
     }
 
@@ -647,15 +740,14 @@ mod tests {
                 .map(|id| (load(id), &[][..]))
                 .collect::<Vec<_>>(),
         );
-        assert!(matches!(result.1, Err(SnapshotError::Protocol)));
+        assert!(matches!(result.1, Err(PageError::Protocol)));
     }
 
     #[test]
     fn output_of_pages_is_limited() {
         let line = "x".repeat(1024 * 1024 - 100);
         let mut messages = vec![(PageToBrowser::Console(line), &[][..]); 20];
-        let (width, height) = (0, 0);
-        messages.push((PageToBrowser::Rendered { width, height }, &[]));
+        messages.push((rendered(0, 0), &[]));
         let page = answers(&messages).1.unwrap();
         assert_eq!(page.console.len(), 16);
         assert!(page.warnings.is_empty());

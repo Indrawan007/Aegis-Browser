@@ -1,0 +1,28 @@
+[package]
+name = "aegis-page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Loads and renders web pages, each in a sandboxed process of its own"
+
+[dependencies]
+aegis-browser.workspace = true
+aegis-compositor.workspace = true
+aegis-core.workspace = true
+aegis-css.workspace = true
+aegis-dom.workspace = true
+aegis-html.workspace = true
+aegis-ipc.workspace = true
+aegis-layout.workspace = true
+aegis-network.workspace = true
+aegis-privacy.workspace = true
+aegis-renderer.workspace = true
+aegis-security.workspace = true
+aegis-storage.workspace = true
+aegis-webapi.workspace = true
+thiserror.workspace = true
+tokio = { version = "1.54", features = ["net", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

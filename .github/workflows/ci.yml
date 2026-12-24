@@ -25,7 +25,7 @@ jobs:
         run: cargo test --workspace
       # Release builds have no way around the sandbox.
       - name: Test the sandbox in a release build
-        run: cargo test --release -p aegis-security -p aegis-snapshot
+        run: cargo test --release -p aegis-page -p aegis-security -p aegis-snapshot
 
   deny:
     name: dependency policy

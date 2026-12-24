@@ -346,6 +346,7 @@ impl StyleEngine {
                 self.compute_subtree(document, child, None, None, &mut styled)?;
             }
         }
+        move_overflow_to_viewport(document, &mut styled);
         Ok(styled)
     }
 
@@ -661,11 +662,46 @@ impl StyleEngine {
         } else if style.float != Float::None {
             style.display = style.display.blockified();
         }
+        normalize_overflow(&mut style);
         style.clear_after = clear_after(&after);
         style.custom_properties = custom_properties;
         propagate_text_decorations(&mut style, element, parent);
 
         Ok((style, root_font_size))
+    }
+}
+
+/// An element that clips or scrolls in one direction cannot let its content
+/// overflow in the other one.
+fn normalize_overflow(style: &mut ComputedStyle) {
+    let is_open = |overflow| matches!(overflow, Overflow::Visible | Overflow::Clip);
+    let (x, y) = (style.overflow_x, style.overflow_y);
+    for (own, other) in [(&mut style.overflow_x, y), (&mut style.overflow_y, x)] {
+        if *own == Overflow::Visible && !is_open(other) {
+            *own = Overflow::Auto;
+        }
+    }
+}
+
+/// `overflow` of the root element, or else of `<body>`, is about the viewport. The
+/// element itself does not clip or scroll. Pages always scroll here, whatever the
+/// value is.
+fn move_overflow_to_viewport(document: &Document, styled: &mut StyledDocument) {
+    let Some(root) = document.document_element() else {
+        return;
+    };
+    let body = document.node(root).ok().and_then(|root| {
+        let mut children = root.children().iter().copied();
+        children.find(|&child| document.tag_name(child).is_ok_and(|name| name == "body"))
+    });
+    for node in [Some(root), body].into_iter().flatten() {
+        if let Some(style) = styled.styles.get_mut(&node)
+            && (style.overflow_x, style.overflow_y) != (Overflow::Visible, Overflow::Visible)
+        {
+            style.overflow_x = Overflow::Visible;
+            style.overflow_y = Overflow::Visible;
+            return;
+        }
     }
 }
 
@@ -1406,6 +1442,9 @@ fn apply_longhand(
             Arc::make_mut(&mut style.mask).set(field, value, context);
         }
         (Longhand::Visibility, SpecifiedValue::Visibility(value)) => style.visible = *value,
+        (Longhand::PointerEvents, SpecifiedValue::PointerEvents(value)) => {
+            style.catches_pointer = *value;
+        }
         (Longhand::ZIndex, SpecifiedValue::ZIndex(value)) => style.z_index = *value,
         (Longhand::Transform, SpecifiedValue::Transform(value)) => {
             style.transform = resolve_translations(value.as_deref(), context);
@@ -1780,6 +1819,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
             Arc::make_mut(&mut target.mask).copy_field(&source.mask, field);
         }
         Longhand::Visibility => target.visible = source.visible,
+        Longhand::PointerEvents => target.catches_pointer = source.catches_pointer,
         Longhand::ZIndex => target.z_index = source.z_index,
         Longhand::Transform => target.transform.clone_from(&source.transform),
         Longhand::Translate => target.translate.clone_from(&source.translate),

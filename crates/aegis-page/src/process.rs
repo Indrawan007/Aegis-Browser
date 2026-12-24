@@ -12,7 +12,8 @@ use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document};
 use aegis_ipc::page::{
-    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, RenderPage,
+    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView, RenderPage,
+    ViewChange,
 };
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_layout::Viewport;
@@ -21,6 +22,7 @@ use aegis_security::{LinuxSandbox, SandboxEnforcer, SandboxProfile};
 use aegis_webapi::{ModuleSource, ReadyState, ScriptFile, ScriptLoader, WebContext, WebError};
 
 use crate::data_url;
+use crate::view::{find_link, scroll_to_fragment, view_of};
 
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
@@ -33,6 +35,8 @@ const MAX_QUOTED_URL_CHARS: usize = 200;
 const MAX_PREPARED: usize = 384;
 /// Longest line that is sent to the browser.
 const MAX_LINE_CHARS: usize = 10_000;
+/// Longest address of a link that can be followed.
+const MAX_LINK_BYTES: usize = 64 * 1024;
 /// Scripts may insert further scripts; bound how often the document is rescanned.
 const MAX_SCRIPT_ROUNDS: usize = 8;
 /// Virtual time granted to timers before the page is painted.
@@ -44,7 +48,7 @@ const MAX_TIMER_CALLBACKS_PER_STEP: usize = 256;
 const STACK_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
-enum PageError {
+enum RenderFailure {
     #[error(transparent)]
     Html(#[from] HtmlError),
     #[error(transparent)]
@@ -55,8 +59,8 @@ enum PageError {
     Render(#[from] RenderError),
 }
 
-/// Render the page that the browser sends over standard input. Returns whether
-/// the browser got an answer.
+/// Render the page that the browser sends over standard input, until the browser
+/// closes the page. Returns whether the browser got an answer.
 ///
 /// Without `sandbox`, a page that takes over this process can do what the user
 /// can do. Release builds ignore this and always have a sandbox.
@@ -85,7 +89,7 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
     let browser = Rc::new(RefCell::new(Browser::new(channel)));
     let result = render(&page, &html, &browser);
     let channel = &mut browser.borrow_mut().channel;
-    match result {
+    let mut renderer = match result {
         Ok(output) => {
             for line in &output.console {
                 channel.send(&PageToBrowser::Console(shorten(line)), &[])?;
@@ -93,14 +97,66 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
             for line in &output.warnings {
                 channel.send(&PageToBrowser::Warning(shorten(line)), &[])?;
             }
-            let (width, height) = (output.image.width(), output.image.height());
-            channel.send(
-                &PageToBrowser::Rendered { width, height },
-                &output.image.to_rgba8(),
-            )
+            send_picture(channel, &output.image, view_of(&output.renderer))?;
+            output.renderer
         }
-        Err(error) => channel.send(&PageToBrowser::Failed(shorten(&error.to_string())), &[]),
+        Err(error) => return send_failure(channel, &error),
+    };
+    // The browser closes a page by leaving.
+    while let Ok((message, _)) = channel.receive(|_| 0) {
+        match message {
+            BrowserToPage::View(change) => match change_view(&mut renderer, change) {
+                Ok(image) => send_picture(channel, &image, view_of(&renderer))?,
+                Err(error) => return send_failure(channel, &error),
+            },
+            BrowserToPage::FindLink { x, y } => {
+                let link = find_link(&renderer, &page.url, x as f32, y as f32);
+                // One that is extremely long.
+                let link = link.filter(|link| link.as_str().len() <= MAX_LINK_BYTES);
+                channel.send(&PageToBrowser::Link(link), &[])?;
+            }
+            // The page did not ask for anything.
+            _ => break,
+        }
     }
+    Ok(())
+}
+
+type BrowserChannel = Channel<StdinLock<'static>, StdoutLock<'static>>;
+
+fn send_picture(
+    channel: &mut BrowserChannel,
+    image: &RasterImage,
+    view: PageView,
+) -> Result<(), IpcError> {
+    let message = PageToBrowser::Rendered {
+        width: image.width(),
+        height: image.height(),
+        view,
+    };
+    channel.send(&message, &image.to_rgba8())
+}
+
+fn send_failure(channel: &mut BrowserChannel, error: &RenderFailure) -> Result<(), IpcError> {
+    channel.send(&PageToBrowser::Failed(shorten(&error.to_string())), &[])
+}
+
+/// Draw another part of the page, or the page at another size.
+fn change_view(renderer: &mut Renderer, change: ViewChange) -> Result<RasterImage, RenderFailure> {
+    match change {
+        ViewChange::Resize { width, height } => {
+            renderer.set_viewport(Viewport::new(width as f32, height as f32));
+        }
+        ViewChange::ScrollTo { x, y } => {
+            renderer.scroll_viewport_to(x as f32, y as f32);
+        }
+        ViewChange::ScrollAt { x, y, dx, dy } => {
+            renderer.scroll_at(x as f32, y as f32, dx as f32, dy as f32);
+        }
+        ViewChange::ScrollToFragment(fragment) => scroll_to_fragment(renderer, &fragment),
+    }
+    renderer.render()?;
+    Ok(renderer.rasterize()?)
 }
 
 fn shorten(line: &str) -> String {
@@ -109,7 +165,7 @@ fn shorten(line: &str) -> String {
 
 /// The browser, as this process sees it.
 struct Browser {
-    channel: Channel<StdinLock<'static>, StdoutLock<'static>>,
+    channel: BrowserChannel,
     next_id: u32,
     /// Numbers of files that nothing waited for yet.
     prepared: HashMap<(FileKind, Url), u32>,
@@ -118,7 +174,7 @@ struct Browser {
 }
 
 impl Browser {
-    fn new(channel: Channel<StdinLock<'static>, StdoutLock<'static>>) -> Self {
+    fn new(channel: BrowserChannel) -> Self {
         Self {
             channel,
             next_id: 0,
@@ -259,6 +315,7 @@ fn decode_text(bytes: &[u8]) -> String {
 
 struct Output {
     image: RasterImage,
+    renderer: Renderer,
     console: Vec<String>,
     warnings: Vec<String>,
 }
@@ -268,7 +325,7 @@ fn render(
     page: &RenderPage,
     html: &[u8],
     browser: &Rc<RefCell<Browser>>,
-) -> Result<Output, PageError> {
+) -> Result<Output, RenderFailure> {
     let page_url = &page.url;
     let document = parse_document(&decode_text(html))?;
     let viewport = Viewport::new(page.width as f32, page.height as f32);
@@ -344,6 +401,7 @@ fn render(
 
     Ok(Output {
         image: renderer.rasterize()?,
+        renderer,
         console,
         warnings,
     })

@@ -19,8 +19,8 @@ ALLOWED_AEGIS_DEPENDENCIES = {
     "aegis-core": set(),
     "aegis-ipc": {"aegis-core"},
     "aegis-security": {"aegis-core"},
-    # Application that wires the whole engine together in two processes.
-    "aegis-snapshot": {
+    # Wires the whole engine together in two processes.
+    "aegis-page": {
         "aegis-browser",
         "aegis-compositor",
         "aegis-core",
@@ -36,6 +36,9 @@ ALLOWED_AEGIS_DEPENDENCIES = {
         "aegis-storage",
         "aegis-webapi",
     },
+    # Applications.
+    "aegis-desktop": {"aegis-core", "aegis-page", "aegis-text"},
+    "aegis-snapshot": {"aegis-compositor", "aegis-core", "aegis-page"},
     "aegis-storage": {"aegis-core"},
     "aegis-dom": {"aegis-core"},
     "aegis-html": {"aegis-core", "aegis-dom"},

@@ -25,6 +25,7 @@ pub enum Longhand {
     Mask(LayerField),
     Opacity,
     Visibility,
+    PointerEvents,
     ZIndex,
     Transform,
     Translate,
@@ -114,6 +115,7 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Mask(LayerField::Clip),
     Longhand::Opacity,
     Longhand::Visibility,
+    Longhand::PointerEvents,
     Longhand::ZIndex,
     Longhand::Transform,
     Longhand::Translate,
@@ -257,6 +259,7 @@ impl Longhand {
             "row-gap" => Self::RowGap,
             "column-gap" => Self::ColumnGap,
             "visibility" => Self::Visibility,
+            "pointer-events" => Self::PointerEvents,
             "z-index" => Self::ZIndex,
             "transform" | "-webkit-transform" => Self::Transform,
             "translate" => Self::Translate,
@@ -277,6 +280,7 @@ impl Longhand {
             self,
             Self::Color
                 | Self::Visibility
+                | Self::PointerEvents
                 | Self::FontFamily
                 | Self::FontSize
                 | Self::FontWeight
@@ -405,6 +409,8 @@ pub enum SpecifiedValue {
     Opacity(f32),
     /// Whether the element shows.
     Visibility(bool),
+    /// Whether the mouse pointer finds the element.
+    PointerEvents(bool),
     /// `None` stands for `auto`.
     ZIndex(Option<i32>),
     Transform(Option<SpecifiedTranslations>),
@@ -909,6 +915,10 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
                 "hidden" | "collapse" => false,
                 _ => return None,
             })
+        }
+        Longhand::PointerEvents => {
+            let value = parse_ident(values)?;
+            SpecifiedValue::PointerEvents(!value.eq_ignore_ascii_case("none"))
         }
         Longhand::ZIndex => {
             let is_auto = parse_ident(values).is_some_and(|it| it.eq_ignore_ascii_case("auto"));
