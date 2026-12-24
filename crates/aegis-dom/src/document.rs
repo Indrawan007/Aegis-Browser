@@ -281,6 +281,9 @@ impl Document {
     /// Remember that the page looks different when `node` belongs to it. Nobody
     /// sees changes to trees that are not in the document.
     fn mark_changed(&mut self, node: NodeId) {
+        if self.dirty.contains(DirtyFlags::ALL) {
+            return;
+        }
         let mut current = node;
         while let Some(parent) = self.node(current).ok().and_then(|node| node.parent) {
             current = parent;

@@ -75,9 +75,15 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Navigation {
     /// Open an address, `replace` instead of adding it to the history.
-    Open { url: Url, replace: bool },
+    Open {
+        url: Url,
+        replace: bool,
+    },
     /// The page has another address now, which has the same origin.
-    Show { url: Url, replace: bool },
+    Show {
+        url: Url,
+        replace: bool,
+    },
     Reload,
     /// Go this many steps through the history.
     Go(i32),

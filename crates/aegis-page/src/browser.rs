@@ -517,7 +517,8 @@ impl PageLoader {
     }
 
     fn deadline(&self) -> Instant {
-        self.deadline.unwrap_or_else(|| Instant::now() + REQUEST_TIME)
+        self.deadline
+            .unwrap_or_else(|| Instant::now() + REQUEST_TIME)
     }
 
     /// What is left for a page. One that is open gets more from time to time.

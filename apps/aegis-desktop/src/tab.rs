@@ -4,9 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
 use aegis_core::Url;
-use aegis_page::{
-    Navigation, Page, PageError, PageSize, PageView, Session, Stopper, ViewChange,
-};
+use aegis_page::{Navigation, Page, PageError, PageSize, PageView, Session, Stopper, ViewChange};
 
 /// What the window wants from a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,10 +226,7 @@ fn merge(commands: Vec<Command>) -> Vec<Command> {
                 last @ Command::View(ViewChange::ScrollTo { .. }),
                 command @ Command::View(ViewChange::ScrollTo { .. }),
             )
-            | (
-                last @ Command::FindLink { .. },
-                command @ Command::FindLink { .. },
-            ) => {
+            | (last @ Command::FindLink { .. }, command @ Command::FindLink { .. }) => {
                 *last = command;
             }
             (_, command) => merged.push(command),

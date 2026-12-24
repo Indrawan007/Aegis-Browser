@@ -170,7 +170,8 @@ impl BrowserWindow {
             }
             steps = self.automatic_steps + 1;
             if steps > MAX_AUTOMATIC_STEPS {
-                self.notice = Some("The page was stopped from loading others again and again".into());
+                self.notice =
+                    Some("The page was stopped from loading others again and again".into());
                 return;
             }
         }
