@@ -268,6 +268,17 @@ fn media_queries_evaluate_types_ranges_and_preferences() {
         ..MediaContext::default()
     }));
 
+    for text in ["(max-width: calc(1120px - 1px))", "(width <= min(1119px, 100em))"] {
+        let query = MediaQueryList::parse_str(text).expect("query");
+        let matches = |width| {
+            query.matches(&MediaContext {
+                width,
+                ..MediaContext::default()
+            })
+        };
+        assert_eq!([1119.0, 1120.0].map(matches), [true, false], "{text}");
+    }
+
     let query = MediaQueryList::parse_str("print, (prefers-color-scheme: dark)").expect("query");
     assert!(query.matches(&MediaContext {
         color_scheme: ColorScheme::Dark,

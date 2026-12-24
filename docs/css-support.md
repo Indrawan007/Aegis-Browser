@@ -66,6 +66,12 @@ diketahui. Belum ada JavaScript, networking, atau binary browser.
 - `StyleError`: `Dom(DomError)` atau `NotElement(NodeId)`. Node non-element
   ditolak tanpa panic.
 
+- `ComputedStyle::css_value(property, UsedSizes)` memberi nilai akhir sebagai teks, untuk
+  `getComputedStyle`. `COMPUTED_PROPERTIES` berisi nama properti yang dikenalnya.
+- Aturan dicari lewat ID, class, atau nama elemen di bagian terakhir selector, jadi setiap elemen
+  hanya dicocokkan dengan sebagian kecil aturan. Elemen tanpa custom property sendiri berbagi milik
+  induknya.
+
 ## 3. Selector matching
 
 Didukung:
@@ -198,7 +204,7 @@ sempit dari induknya (`-webkit-left`/`-webkit-right`/`-webkit-center`).
 - Query list dipisah koma (OR); `not`/`only` dan `and` didukung. Media type:
   `all`, `screen`, `print`, `speech`; type tak dikenal tidak match.
 - Feature: `width`, `height` dengan `min-`/`max-` serta range syntax
-  (`>=`, `<=`, `>`, `<`, `=`), `orientation`, `prefers-color-scheme`;
+  (`>=`, `<=`, `>`, `<`, `=`), juga dengan `calc()`, `orientation`, `prefers-color-scheme`;
   feature tak dikenal dievaluasi false.
 - `MediaContext::default()` = 1024x768, `Screen`, `Light`.
 

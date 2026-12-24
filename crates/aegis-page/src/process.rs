@@ -447,10 +447,6 @@ impl OpenPage {
             }
             Action::Press(keys) => keys.iter().for_each(|key| self.press(key)),
             Action::Type(text) => self.type_text(&text),
-            Action::Paste(text) if text.starts_with("DIAG:") => {
-                let r = self.with_scripts(|context| context.eval(&text[5..]).map(|_| ()));
-                self.surface.warnings.push(format!("DIAG {r:?}"));
-            }
             Action::Paste(text) => self.paste(&text),
             Action::Copy { cut } => self.copy(cut),
             Action::Choose(option) => {

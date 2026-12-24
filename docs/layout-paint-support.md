@@ -81,6 +81,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `set_background`, `add_author_css`, `clear_author_css`, `load_html`,
   `load_document`, `set_image`, `document_mut`, `render`, `rasterize`, serta
   `scroll_to`/`scroll_by` dan `scroll_viewport_to`/`scroll_viewport_by`.
+- `update_layout()` berhenti sebelum menggambar, untuk pertanyaan skrip tentang ukuran.
+  `needs_layout()` memberi tahu apakah ada yang berubah, dan `layout_version()` naik setiap kali
+  elemen bisa berpindah, termasuk karena gulir.
 - `render()` mengembalikan `RenderUpdate { restyled, relaid_out, repainted }`.
   Dirty flag dari DOM digabung dengan dirty internal; style hanya dihitung
   ulang bila perlu, layout hanya bila style/ukuran berubah, dan paint hanya
@@ -193,8 +196,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - `display: inline` dan `display: contents` di-flatten ke run inline induk.
   Margin, border, dan padding horizontal elemen inline menempati ruang: sisi kiri
   pada bagian pertama dan sisi kanan pada bagian terakhir bila elemen terpotong
-  baris. Sisi vertikalnya digambar tetapi tidak menambah tinggi baris. Elemen hanya
-  mendapat box `Inline` bila ada sisi, background, atau opacity yang terlihat.
+  baris. Sisi vertikalnya digambar tetapi tidak menambah tinggi baris. Setiap elemen inline
+  yang punya isi atau sisi mendapat box `Inline`.
   `inline-block`, `inline-flex`, `inline-grid`, `inline-table`, replaced inline
   (`img`), dan elemen `inline` yang diposisikan absolute/fixed menjadi atomic
   box pada line box.
