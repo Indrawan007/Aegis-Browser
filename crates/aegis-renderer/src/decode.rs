@@ -79,6 +79,28 @@ pub fn load_image(bytes: &[u8], max_pixels: u64) -> Result<LoadedImage, ImageErr
     }
 }
 
+/// Refuse a WebP file with a picture that is larger than the image it belongs to. The
+/// decoder compares them only after it decoded the picture, and has no limit for it.
+pub(crate) fn check_webp_pictures(file: &[u8], width: u32, height: u32) -> Result<(), ImageError> {
+    // Name and length of the chunk, flags, start code, width, height.
+    for chunk in file.windows(18) {
+        if &chunk[..4] != b"VP8 " || chunk[11..14] != [0x9d, 0x01, 0x2a] {
+            continue;
+        }
+        // The upper bits tell how to scale it.
+        let side = |index| u32::from(u16::from_le_bytes([chunk[index], chunk[index + 1]]) & 0x3fff);
+        let picture = (side(14), side(16));
+        if picture.0 > width || picture.1 > height {
+            return Err(ImageError::TooLarge {
+                width: picture.0,
+                height: picture.1,
+                limit: u64::from(width) * u64::from(height),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Decode a PNG, JPEG, WebP, or GIF file with at most `max_pixels` pixels. Of one
 /// that moves, this is the first frame; [`crate::Animation`] has the others.
 ///
@@ -108,6 +130,9 @@ pub fn decode_image(bytes: &[u8], max_pixels: u64) -> Result<ImageBitmap, ImageE
     };
     if u64::from(width) * u64::from(height) > max_pixels {
         return Err(too_large);
+    }
+    if format == ImageFormat::WebP {
+        check_webp_pictures(bytes, width, height)?;
     }
     // The picture is there without it, too.
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);

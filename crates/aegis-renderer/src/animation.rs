@@ -12,7 +12,7 @@ use image::{
     AnimationDecoder, Frames, ImageDecoder, ImageFormat, ImageResult, Limits, Rgba, RgbaImage,
 };
 
-use crate::decode::DECODER_OVERHEAD;
+use crate::decode::{DECODER_OVERHEAD, check_webp_pictures};
 
 /// Largest image that moves. Others would take too long for each frame.
 const MAX_PIXELS: u64 = 4 * 1024 * 1024;
@@ -152,6 +152,10 @@ fn open(file: &Arc<[u8]>, format: ImageFormat) -> ImageResult<Option<Opened>> {
             let Some(pixels) = pixels.filter(|_| decoder.has_animation() && !is_turned) else {
                 return Ok(None);
             };
+            let (width, height) = decoder.dimensions();
+            if check_webp_pictures(file, width, height).is_err() {
+                return Ok(None);
+            }
             // Otherwise frames that should disappear stay. Browsers do not use the
             // color in the file either.
             decoder.set_background_color(Rgba([0; 4]))?;

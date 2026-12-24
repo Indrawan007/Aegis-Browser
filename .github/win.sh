@@ -16,7 +16,7 @@ kill $P; sleep 1
 for s in www.detik.com www.kompas.com www.tempo.co; do
   ./target/release/aegis-snapshot --width 1100 --height 800 --full-page https://$s /tmp/s.png > s.log 2>&1
   echo "$s: $(grep -c 'failed to load image' s.log) images failed"; grep 'failed to load image' s.log | sed -E 's/.*: ([^:]*(: [^:]*)?)$/\1/' | sort | uniq -c | sort -rn | head -5
-  grep 'failed to load image' s.log | cut -c1-170 | head -4
+  sort s.log | cut -c1-230 | uniq -c | sort -rn | head -14
   python3 -c "
 from PIL import Image
 i=Image.open('/tmp/s.png'); print(i.size); i.crop((0,0,1100,2400)).resize((550,1200)).save('wshot'+{'www.detik.com':'3','www.kompas.com':'4','www.tempo.co':'5'}['$s']+'.png')"

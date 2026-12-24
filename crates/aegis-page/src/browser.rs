@@ -330,7 +330,9 @@ fn send_answer<R: Read, W: Write>(
 /// Bytes that may follow a message of a page.
 fn max_payload(message: &PageToBrowser) -> u64 {
     match message {
-        PageToBrowser::Rendered { .. } | PageToBrowser::Moved { .. } => 4 * u64::from(MAX_RASTER_DIMENSION).pow(2),
+        PageToBrowser::Rendered { .. } | PageToBrowser::Moved { .. } => {
+            4 * u64::from(MAX_RASTER_DIMENSION).pow(2)
+        }
         PageToBrowser::Fetch { .. } => MAX_UPLOAD_BYTES,
         PageToBrowser::WriteCookie => MAX_COOKIE_TEXT_BYTES,
         PageToBrowser::ChangeStorage(_) => MAX_STORAGE_CHANGE_BYTES,
@@ -931,7 +933,9 @@ mod tests {
             })
             .collect();
         assert_eq!(trackers, [false, true, false, false]);
-        let (image, _) = result.unwrap().picture.unwrap();
+        let Picture::Whole(image, _) = result.unwrap().picture else {
+            panic!("the whole picture was sent");
+        };
         assert_eq!(image.to_rgba8(), [1, 2, 3, 4]);
     }
 

@@ -34,7 +34,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use aegis_compositor::{
-    CompositorFrame, ImageBitmap, ImageStore, RasterImage, RasterPart, Rgba, SoftwareRasterizer, visible_images,
+    CompositorFrame, ImageBitmap, ImageStore, RasterImage, RasterPart, Rgba, SoftwareRasterizer,
+    visible_images,
 };
 use aegis_core::{Point, Rect};
 use aegis_css::MediaContext;

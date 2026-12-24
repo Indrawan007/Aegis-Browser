@@ -519,11 +519,7 @@ impl OpenPage {
     }
 
     /// Do what the user wants and what is due. Returns what changed.
-    fn act(
-        &mut self,
-        action: Action,
-        elapsed_ms: u64,
-    ) -> Result<Picture, RenderFailure> {
+    fn act(&mut self, action: Action, elapsed_ms: u64) -> Result<Picture, RenderFailure> {
         self.surface.allow_layouts();
         self.surface.pass_time(elapsed_ms);
         // The time passed before the action, so that scripts measure right.

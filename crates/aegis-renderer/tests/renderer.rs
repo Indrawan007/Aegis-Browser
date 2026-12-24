@@ -624,6 +624,32 @@ fn webp_images_can_be_lossy_and_transparent() {
 }
 
 #[test]
+fn webp_pictures_cannot_be_larger_than_the_image() {
+    // Width and height of the picture are the last four bytes of its header.
+    let mut picture = LOSSY[12..].to_vec();
+    picture[14..18].copy_from_slice(&[0xff, 0x3f, 0xff, 0x3f]);
+    // The image has one pixel.
+    let mut file = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+    file.extend(&picture);
+    let length = u32::try_from(file.len() - 8).expect("small file");
+    file[4..8].copy_from_slice(&length.to_le_bytes());
+    assert!(matches!(
+        decode_image(&file, 1_000_000_000),
+        Err(ImageError::TooLarge {
+            width: 16383,
+            height: 16383,
+            limit: 1
+        })
+    ));
+
+    let mut moving = MOVING_WEBP.to_vec();
+    moving.extend(&LOSSY[12..]);
+    assert!(Animation::new(moving.clone()).is_some());
+    moving.extend(&picture);
+    assert!(Animation::new(moving).is_none());
+}
+
+#[test]
 fn moving_images_show_their_frames_in_turn() {
     let (red, green) = (Rgba::new(255, 0, 0, 255), Rgba::new(0, 255, 0, 255));
     // The second frame is only the right half. The third one shows nothing there.
