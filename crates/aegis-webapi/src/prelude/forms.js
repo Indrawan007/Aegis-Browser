@@ -164,6 +164,7 @@ const useKey = (element, key) => {
 const pressKey = (type, key, code, keyCode, isRepeated, [altKey, ctrlKey, metaKey, shiftKey]) => {
   const target = focusedElement() ?? document.body ?? document.documentElement;
   if (!target) return false;
+  userTime = performance.now();
   const init = {
     ...CLICK, key, code, keyCode, which: keyCode, repeat: isRepeated, altKey, ctrlKey, metaKey,
     shiftKey,
@@ -372,6 +373,7 @@ const sendForm = (form, submitter) => {
   const attribute = (name) => (
     submitter?.getAttribute(`form${name}`) ?? form.getAttribute(name) ?? ''
   );
+  const target = attribute('target') || defaultTarget();
   const url = URL.parse(attribute('action').trim() || pageUrl.href, pageUrl.href);
   const method = attribute('method').toLowerCase();
   if (method === 'dialog') {
@@ -384,7 +386,7 @@ const sendForm = (form, submitter) => {
   if (!url) return;
   if (method !== 'post' || !url.protocol.startsWith('http')) {
     if (url.protocol.startsWith('http')) url.search = String(new URLSearchParams(entries));
-    openUrl(url);
+    openTarget(url, target);
     return;
   }
   const encoding = attribute('enctype').toLowerCase();

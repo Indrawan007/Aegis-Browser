@@ -29,6 +29,18 @@ pub struct RenderPage {
     pub full_page: bool,
 }
 
+/// How the user clicked. All but the first open links in another tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClickKind {
+    /// With the main button of the mouse.
+    #[default]
+    Main,
+    /// Like that, while the control key was held.
+    Control,
+    /// With the button in the middle.
+    Middle,
+}
+
 /// What the user does with a page that is rendered. Everything is in CSS pixels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewChange {
@@ -68,6 +80,7 @@ pub enum Action {
     Click {
         x: u32,
         y: u32,
+        kind: ClickKind,
     },
     /// The user pressed and released keys, one after another.
     Press(Vec<KeyPress>),
@@ -165,6 +178,10 @@ pub enum Navigation {
     Open {
         url: Url,
         replace: bool,
+    },
+    /// Open an address in another tab.
+    OpenTab {
+        url: Url,
     },
     /// The page has another address now, which has the same origin.
     Show {

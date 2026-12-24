@@ -5,7 +5,7 @@ use aegis_core::{CredentialMode, FetchMode, FetchResponse, ResponseKind};
 use aegis_dom::NodeId;
 use aegis_html::parse_document;
 use aegis_ipc::ConsoleLevel;
-use aegis_ipc::page::Navigation;
+use aegis_ipc::page::{ClickKind, Navigation};
 use aegis_js::{HostValue, JsError, JsLimits};
 use aegis_webapi::{
     KeyPress, MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig,
@@ -1123,7 +1123,7 @@ fn log(ctx: &mut WebContext) -> String {
 
 fn click(ctx: &mut WebContext, id: &str) {
     let node = ctx.document().get_element_by_id(id).expect(id);
-    ctx.click(node, 3.0, 4.0, None);
+    ctx.click(node, 3.0, 4.0, None, ClickKind::Main);
     assert_eq!(ctx.take_errors(), [""; 0]);
 }
 
@@ -1147,6 +1147,70 @@ fn clicks_reach_scripts_like_those_of_a_mouse() {
     assert!(!log(&mut ctx).contains("click"));
     ctx.eval("$('b').click()").expect("click");
     assert_eq!(log(&mut ctx), "attribute click b 0 0 0 true");
+}
+
+#[test]
+fn links_open_in_other_tabs() {
+    let mut ctx = page(
+        "<!doctype html><head><base target=_top></head><body><a id=self href=/self>x</a>
+         <a id=tab href=/tab target=_blank>x</a><a id=no href=/no onclick='return false'>x</a>
+         <a id=run href='javascript:log.push(`run`)' target=_blank>x</a><p id=p>x</p>
+         <form id=f action=/find target=other><input name=q value=1><button id=b>y</button></form>
+         </body>",
+        "for (const type of ['click', 'auxclick', 'mousedown']) {
+           addEventListener(type, (event) => log.push(type, event.button, event.ctrlKey));
+         }",
+    );
+    let mut opened = |script: &str, id: &str, kind| {
+        ctx.eval(script).expect("script");
+        let node = ctx.document().get_element_by_id(id).expect(id);
+        ctx.click(node, 3.0, 4.0, None, kind);
+        assert_eq!(ctx.take_errors(), [""; 0]);
+        let places = ctx.take_navigations().into_iter().map(|place| match place {
+            Navigation::Open { url, .. } => format!("here {}", url.path()),
+            Navigation::OpenTab { url } => format!("tab {}", &url[url::Position::BeforePath..]),
+            other => panic!("{other:?}"),
+        });
+        (places.collect::<Vec<_>>().join(" "), log(&mut ctx))
+    };
+    let main = "mousedown 0 false click 0 false";
+    let control = "mousedown 0 true click 0 true";
+    let middle = "mousedown 1 false auxclick 1 false";
+    for (id, kind, place, events) in [
+        ("self", ClickKind::Main, "here /self", main),
+        ("self", ClickKind::Control, "tab /self", control),
+        ("self", ClickKind::Middle, "tab /self", middle),
+        ("tab", ClickKind::Main, "tab /tab", main),
+        ("no", ClickKind::Control, "", control),
+        ("p", ClickKind::Middle, "", middle),
+        ("b", ClickKind::Middle, "", middle),
+        ("b", ClickKind::Main, "tab /find?q=1", main),
+    ] {
+        let expected = (place.to_owned(), events.to_owned());
+        assert_eq!(opened("", id, kind), expected, "{id} {kind:?}");
+    }
+    assert_eq!(opened("", "run", ClickKind::Main).0, "");
+
+    // Scripts only open tabs for the user, and get nothing of them.
+    let mut run = |script: &str| {
+        let script = format!("$('p').onclick = () => {{ {script} }}");
+        opened(&script, "p", ClickKind::Main).0
+    };
+    assert_eq!(
+        run("open('/new'); open('/self', '_self')"),
+        "tab /new here /self"
+    );
+    assert_eq!(
+        run("const tab = open(); tab.location = '/later'; tab.location.href = '/again'"),
+        "tab /later"
+    );
+    assert_eq!(
+        run("globalThis.tab = open('/x'); if (tab.document) throw 1"),
+        "tab /x"
+    );
+    ctx.advance_time(6000, 9).expect("timers");
+    assert_eq!(ctx.eval("open('/y')").expect("open").value, HostValue::Null);
+    assert_eq!(ctx.take_navigations(), []);
 }
 
 #[test]

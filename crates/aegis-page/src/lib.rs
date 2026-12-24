@@ -30,7 +30,7 @@ use aegis_core::{Origin, Site, Url};
 use aegis_ipc::IpcError;
 use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
 pub use aegis_ipc::page::{
-    Area, Choice, Choices, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
+    Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
 };
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
@@ -308,7 +308,12 @@ impl Page {
 
     /// Click at a point of the viewport. Returns whether the image changed.
     pub fn click(&mut self, x: u32, y: u32) -> Result<bool, PageError> {
-        self.act(Action::Click { x, y })
+        self.click_with(x, y, ClickKind::Main)
+    }
+
+    /// Like [`Self::click`], but in another way.
+    pub fn click_with(&mut self, x: u32, y: u32, kind: ClickKind) -> Result<bool, PageError> {
+        self.act(Action::Click { x, y, kind })
     }
 
     /// Press and release keys, one after another. Returns whether the image changed.

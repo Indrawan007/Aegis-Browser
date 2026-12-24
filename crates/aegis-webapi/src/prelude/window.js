@@ -195,6 +195,57 @@ const openUrl = (url, replaces = false) => {
   }
 };
 
+/** Whether a link with this target opens in another tab. All pages are alone in theirs. */
+const isOtherTab = (target) => (
+  target !== '' && !['_self', '_parent', '_top'].includes(target.toLowerCase())
+);
+
+/** Go to the address of a link or a form with this target. */
+const openTarget = (url, target) => {
+  if (url.protocol !== 'javascript:' && isOtherTab(target)) host.navigate('tab', url.href);
+  else openUrl(url);
+};
+
+const defaultTarget = () => document.querySelector('base[target]')?.getAttribute('target') ?? '';
+
+/** When the user clicked or pressed a key the last time. */
+let userTime = -Infinity;
+
+/** What scripts get of another tab, which they cannot reach: only its first address. */
+const otherTab = (address) => {
+  let isUsed = false;
+  const go = (url) => {
+    const next = parseTarget(String(url));
+    if (isUsed || ['about:', 'javascript:'].includes(next.protocol)) return;
+    isUsed = true;
+    host.navigate('tab', next.href);
+  };
+  go(address);
+  const place = {
+    assign: go, replace: go, toString: () => 'about:blank',
+    get href() { return 'about:blank'; },
+    set href(url) { go(url); },
+  };
+  return {
+    get location() { return place; },
+    set location(url) { go(url); },
+    closed: false, name: '', opener: null,
+    blur() {}, close() {}, focus() {}, postMessage() {},
+  };
+};
+
+const openWindow = (url = '', target = '_blank') => {
+  const address = String(url) || 'about:blank';
+  target = String(target) || '_blank';
+  if (!isOtherTab(target)) {
+    if (url) openUrl(parseTarget(address));
+    return globalThis;
+  }
+  // The browser would not open the tab either.
+  if (performance.now() - userTime > 5000) return null;
+  return otherTab(address);
+};
+
 const openPlace = (url, replaces) => {
   const oldURL = pageUrl.href;
   showAddress(url, replaces || url.href === oldURL);
@@ -543,7 +594,7 @@ define('scrollTo', (...place) => scrollPage(place));
 define('scrollBy', (...way) => scrollPage(way, host.scroll()));
 define('confirm', () => false);
 define('getSelection', () => null);
-define('open', () => null);
+define('open', openWindow);
 define('prompt', () => null);
 const defineGetters = (getters) => {
   for (const [name, get] of Object.entries(getters)) {
@@ -638,7 +689,8 @@ function clickOn(target, event) {
       case 'a':
       case 'area': {
         const url = URL.parse(element.href);
-        if (url) openUrl(url);
+        const target = element.getAttribute('target') ?? defaultTarget();
+        if (url) openTarget(url, event.ctrlKey ? '_blank' : target);
         break;
       }
       case 'button':
@@ -697,20 +749,22 @@ host.setHooks(
     }
   },
   finishFetch,
-  function click(handle, clientX, clientY, textPlace) {
+  function click(handle, clientX, clientY, textPlace, button, ctrlKey) {
     const target = wrap(handle);
+    userTime = performance.now();
     const [scrollX, scrollY] = host.scroll();
     const inner = target.getBoundingClientRect();
     const init = {
-      ...CLICK, detail: 1, clientX, clientY, screenX: clientX, screenY: clientY,
+      ...CLICK, button, ctrlKey, detail: 1, clientX, clientY, screenX: clientX, screenY: clientY,
       pageX: clientX + scrollX, pageY: clientY + scrollY,
       offsetX: clientX - inner.left - target.clientLeft,
       offsetY: clientY - inner.top - target.clientTop,
     };
     const pointer = { ...init, detail: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-    const hasMouse = fire(target, 'pointerdown', { ...pointer, buttons: 1 }, PointerEvent);
-    const isAccepted = !hasMouse || fire(target, 'mousedown', { ...init, buttons: 1 }, MouseEvent);
-    if (isAccepted) {
+    const buttons = button === 1 ? 4 : 1;
+    const hasMouse = fire(target, 'pointerdown', { ...pointer, buttons }, PointerEvent);
+    const isAccepted = !hasMouse || fire(target, 'mousedown', { ...init, buttons }, MouseEvent);
+    if (isAccepted && button === 0) {
       const focus = wrap(host.focusableAt(handle));
       moveFocus(focus);
       if (focus === target && textPlace !== null) host.placeTextCursor(handle, textPlace);
@@ -718,7 +772,12 @@ host.setHooks(
     }
     fire(target, 'pointerup', pointer, PointerEvent);
     if (hasMouse) fire(target, 'mouseup', init, MouseEvent);
-    clickOn(target, createTrusted('click', { ...pointer, detail: 1 }, PointerEvent));
+    if (button === 0) {
+      clickOn(target, createTrusted('click', { ...pointer, detail: 1 }, PointerEvent));
+    } else if (fire(target, 'auxclick', { ...pointer, detail: 1 }, PointerEvent)) {
+      const url = URL.parse(target.closest('a[href], area[href]')?.href ?? '');
+      if (url) openTarget(url, '_blank');
+    }
   },
   function resize() {
     fire(globalThis, 'resize');

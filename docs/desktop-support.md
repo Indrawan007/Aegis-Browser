@@ -3,15 +3,19 @@
 `apps/aegis-desktop` adalah jendela browser eksperimental untuk membaca halaman web.
 
 ```sh
-cargo run --release -p aegis-desktop -- [OPSI] [ALAMAT]
+cargo run --release -p aegis-desktop -- [OPSI] [ALAMAT]...
 ```
 
-Opsi: `--block <domain>` dan `--allow <domain>` seperti di `aegis-snapshot`, dan
+Setiap alamat dibuka di tab sendiri. Opsi: `--block <domain>` dan `--allow <domain>` seperti di `aegis-snapshot`, dan
 `--no-sandbox` yang hanya ada di build debug. Program membutuhkan Rust 1.95 atau lebih baru
 untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 
 ## Yang bisa dilakukan
 
+- Tab: buka, tutup, pindah, dan geser untuk mengubah urutan. `Ctrl`+klik atau klik tengah
+  membuka tautan di tab baru tanpa berpindah ke sana. Tautan dengan `target="_blank"` dan
+  `window.open` membuka tab yang langsung tampil. Tab yang ditutup bisa dibuka lagi (20
+  terakhir) dengan riwayatnya; halamannya dimuat ulang. Menutup tab terakhir menutup jendela.
 - Bilah alamat. Tanpa `https://`, alamat dibuka lewat HTTPS, kecuali `localhost`,
   `127.0.0.1`, dan `[::1]`. Belum ada pencarian: teks berspasi ditolak.
 - Kembali, maju, muat ulang, dan berhenti. Kembali mengingat posisi gulir, tetapi memuat
@@ -40,6 +44,12 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 
 | Tombol | Fungsi |
 |---|---|
+| `Ctrl+T` | Tab baru |
+| `Ctrl+W`, klik tengah pada tab | Tutup tab |
+| `Ctrl+Shift+T` | Buka lagi tab yang terakhir ditutup |
+| `Ctrl+Tab`, `Ctrl+PageDown` | Tab berikutnya |
+| `Ctrl+Shift+Tab`, `Ctrl+PageUp` | Tab sebelumnya |
+| `Ctrl+1` sampai `Ctrl+8`, `Ctrl+9` | Tab ke-1 sampai ke-8, tab terakhir |
 | `Ctrl+L`, `Alt+D` | Ke bilah alamat |
 | `Alt+←`, `Alt+→`, tombol samping mouse | Kembali, maju |
 | `F5`, `Ctrl+R` | Muat ulang |
@@ -56,6 +66,12 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 - Setiap halaman punya satu thread di program utama dan satu proses dalam sandbox, yang
   berakhir ketika halaman lain menggantikannya. Jendela tidak menunggu keduanya, jadi halaman
   yang macet tetap bisa ditinggalkan.
+- Setiap tab punya halaman, riwayat, dan proses sendiri. Halaman yang rusak atau macet hanya
+  menghentikan tabnya, dan tidak dimuat ulang sendiri. Semua tab memakai cookie yang sama.
+- Skrip di tab yang tidak terlihat bekerja paling banyak sekali per detik.
+- Satu klik atau tombol membuka paling banyak satu tab, dan skrip tidak bisa membuka tab tanpa
+  pengguna. Tab baru tidak bisa saling menjangkau dengan tab pembukanya. Paling banyak ada 50
+  tab.
 - Halaman lama tetap tampil sampai yang baru siap.
 - Ukuran gambar dari proses halaman harus sama dengan ukuran yang diminta. Judul, alamat, dan
   pesan dari halaman dipotong dan dibersihkan dari karakter kontrol sebelum tampil.
@@ -85,7 +101,10 @@ Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-suppor
 - Menu yang terbuka saat penunjuk mouse di atasnya (`:hover`, `mouseover`), menyeret, dan klik
   kanan. Dari mouse, skrip hanya menerima klik dan gulir.
 - Animasi dan transisi CSS.
-- Tab, bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
+- Memindahkan tab ke jendela lain, menyematkan tab, ikon situs, dan membuka lagi tab setelah
+  browser ditutup. Skrip tidak bisa tahu bahwa tabnya sedang tidak terlihat.
+- Formulir POST dengan `target` tetap terbuka di tab yang sama.
+- Bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat
   seperti detik.com butuh lebih dari 20 detik.
 - `position: sticky`: elemennya ikut tergulir seperti elemen biasa.
