@@ -10,7 +10,7 @@ use super::breaks::{BreakState, OBJECT};
 use super::inline::ends;
 use super::white_space::{Piece, expand_tabs, lines, pieces};
 use super::{
-    Builder, box_sizing_extra, content_width, finite_nonneg, is_inline_display, resolve_edges,
+    Builder, Shape, box_sizing_extra, content_height, content_width, finite_nonneg, is_inline_display, resolve_edges,
     resolve_padding_value,
 };
 use crate::error::LayoutError;
@@ -440,7 +440,19 @@ impl Builder<'_> {
                     max: width,
                 }
             } else {
-                self.content_widths(element, depth)?
+                let shape = Shape::of(&style, 0.0).filter(|_| style.width == Size::Auto);
+                let height = content_height(&style, &style.height, None, 0.0);
+                match (shape, height) {
+                    (Some(shape), Some(height)) => {
+                        let width =
+                            self.shaped_width(element, &style, shape, height, None, 0.0, depth)?;
+                        ContentWidths {
+                            min: width,
+                            max: width,
+                        }
+                    }
+                    _ => self.content_widths(element, depth)?,
+                }
             }
         };
         let limit = |size: &Size| {

@@ -7,14 +7,14 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, ContentSize, Direction,
-    Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent,
-    ListStyleType, Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi, VerticalAlign,
-    WhiteSpace,
+    AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear, ContentSize,
+    Direction, Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent,
+    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi,
+    VerticalAlign, WhiteSpace,
 };
 use crate::layers::{
-    LayerField, LayerKind, SpecifiedLayers, parse_layer_positions, parse_layer_shorthand,
-    parse_layers, position_entries,
+    LayerField, LayerKind, SpecifiedLayers, SpecifiedPosition, parse_layer_positions,
+    parse_layer_shorthand, parse_layers, parse_object_position, position_entries,
 };
 use crate::transform::{SpecifiedTranslations, parse_transform, parse_translate};
 
@@ -46,6 +46,9 @@ pub enum Longhand {
     MaxWidth,
     MinHeight,
     MaxHeight,
+    AspectRatio,
+    ObjectFit,
+    ObjectPosition,
     BoxSizing,
     MarginTop,
     MarginRight,
@@ -138,6 +141,9 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::MaxWidth,
     Longhand::MinHeight,
     Longhand::MaxHeight,
+    Longhand::AspectRatio,
+    Longhand::ObjectFit,
+    Longhand::ObjectPosition,
     Longhand::BoxSizing,
     Longhand::MarginTop,
     Longhand::MarginRight,
@@ -212,6 +218,9 @@ impl Longhand {
             "max-width" => Self::MaxWidth,
             "min-height" => Self::MinHeight,
             "max-height" => Self::MaxHeight,
+            "aspect-ratio" => Self::AspectRatio,
+            "object-fit" => Self::ObjectFit,
+            "object-position" => Self::ObjectPosition,
             "box-sizing" | "-webkit-box-sizing" | "-moz-box-sizing" => Self::BoxSizing,
             "margin-top" => Self::MarginTop,
             "margin-right" => Self::MarginRight,
@@ -431,6 +440,9 @@ pub enum SpecifiedValue {
     Float(Float),
     Clear(Clear),
     Size(SpecifiedSize),
+    AspectRatio(AspectRatio),
+    ObjectFit(ObjectFit),
+    ObjectPosition([SpecifiedPosition; 2]),
     BoxSizing(BoxSizing),
     Margin(SpecifiedMargin),
     Padding(LengthPercentage),
@@ -475,6 +487,34 @@ fn parse_opacity(values: &[ComponentValue]) -> Option<f32> {
         None => f64::from(parse_percentage(values)?) / 100.0,
     };
     Some(value.clamp(0.0, 1.0) as f32)
+}
+
+/// `auto`, a ratio like `16 / 9`, or both in any order.
+fn parse_aspect_ratio(values: &[ComponentValue]) -> Option<AspectRatio> {
+    let is_auto = |value: &ComponentValue| {
+        value
+            .as_ident()
+            .is_some_and(|name| name.eq_ignore_ascii_case("auto"))
+    };
+    let (auto, ratio) = match values {
+        [first, rest @ ..] if is_auto(first) => (true, trim(rest)),
+        [rest @ .., last] if is_auto(last) => (true, trim(rest)),
+        _ => (false, values),
+    };
+    if auto && ratio.is_empty() {
+        return Some(AspectRatio::AUTO);
+    }
+    let number = |values: &[ComponentValue]| {
+        let number = parse_number(values)? as f32;
+        (number.is_finite() && number >= 0.0).then_some(number)
+    };
+    let mut parts = ratio.split(|value| matches!(value.as_token(), Some(Token::Delim('/'))));
+    let width = number(trim(parts.next()?))?;
+    let height = parts.next().map_or(Some(1.0), |part| number(trim(part)))?;
+    parts.next().is_none().then_some(AspectRatio {
+        auto,
+        ratio: Some([width, height]),
+    })
 }
 
 fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
@@ -984,6 +1024,11 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         }
         Longhand::Height | Longhand::MinHeight => SpecifiedValue::Size(parse_size_spec(values)?),
         Longhand::MaxHeight => SpecifiedValue::Size(parse_max_size_spec(values)?),
+        Longhand::AspectRatio => SpecifiedValue::AspectRatio(parse_aspect_ratio(values)?),
+        Longhand::ObjectFit => SpecifiedValue::ObjectFit(ObjectFit::parse(parse_ident(values)?)?),
+        Longhand::ObjectPosition => {
+            SpecifiedValue::ObjectPosition(parse_object_position(values)?)
+        }
         Longhand::BoxSizing => SpecifiedValue::BoxSizing(BoxSizing::parse(parse_ident(values)?)?),
         Longhand::MarginTop
         | Longhand::MarginRight

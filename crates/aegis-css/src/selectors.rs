@@ -158,6 +158,8 @@ pub enum AttributeOperator {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PseudoClass {
     Root,
+    /// The element that a script starts its search at.
+    Scope,
     Empty,
     FirstChild,
     LastChild,
@@ -399,6 +401,7 @@ fn parse_compound(
 fn parse_simple_pseudo(name: &str) -> Option<PseudoClass> {
     Some(match name {
         "root" => PseudoClass::Root,
+        "scope" => PseudoClass::Scope,
         "empty" => PseudoClass::Empty,
         "first-child" => PseudoClass::FirstChild,
         "last-child" => PseudoClass::LastChild,

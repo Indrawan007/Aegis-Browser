@@ -34,6 +34,13 @@ pub struct ImagePosition {
     pub offset: MarginValue,
 }
 
+impl ImagePosition {
+    pub(crate) const CENTER: Self = Self {
+        from_end: false,
+        offset: MarginValue::Percent(50.0),
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImageSize {
     Cover,
@@ -152,10 +159,7 @@ impl ImageLayers {
         match (field, value) {
             (LayerField::Image, SpecifiedLayers::Images(images)) => self.images.clone_from(images),
             (LayerField::PositionX | LayerField::PositionY, SpecifiedLayers::Positions(list)) => {
-                let positions = list.iter().map(|position| ImagePosition {
-                    from_end: position.from_end,
-                    offset: resolve_distance(&position.offset, context),
-                });
+                let positions = list.iter().map(|position| position.compute(context));
                 let axis = usize::from(field == LayerField::PositionY);
                 self.positions[axis] = positions.collect();
             }
@@ -239,6 +243,13 @@ impl SpecifiedPosition {
         Self {
             from_end: false,
             offset: LengthPercentage::Percent(percent),
+        }
+    }
+
+    pub(crate) fn compute(&self, context: &LengthContext) -> ImagePosition {
+        ImagePosition {
+            from_end: self.from_end,
+            offset: resolve_distance(&self.offset, context),
         }
     }
 }
@@ -386,6 +397,15 @@ pub(crate) fn parse_layer_positions(
         positions[1].push(y);
     }
     Some(positions)
+}
+
+/// The value of `object-position`.
+pub(crate) fn parse_object_position(values: &[ComponentValue]) -> Option<[SpecifiedPosition; 2]> {
+    let items: Option<Vec<_>> = whitespace_parts(values)
+        .into_iter()
+        .map(PositionItem::parse)
+        .collect();
+    parse_position(&items?)
 }
 
 enum ImageValue {

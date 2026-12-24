@@ -3,10 +3,10 @@
 use aegis_css::{Calc, Color};
 
 use crate::computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderStyle, BoxSizing, Clear, ComputedStyle,
+    AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear, ComputedStyle,
     ContentSize, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
-    GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
+    GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, ObjectFit,
+    Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 use crate::layers::{BoxArea, ImageLayers, ImagePosition, ImageRepeat, ImageSize};
 
@@ -14,6 +14,7 @@ use crate::layers::{BoxArea, ImageLayers, ImagePosition, ImageRepeat, ImageSize}
 pub const COMPUTED_PROPERTIES: &[&str] = &[
     "align-items",
     "align-self",
+    "aspect-ratio",
     "background-clip",
     "background-color",
     "background-image",
@@ -69,6 +70,8 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "max-width",
     "min-height",
     "min-width",
+    "object-fit",
+    "object-position",
     "opacity",
     "order",
     "overflow-x",
@@ -114,7 +117,6 @@ const WITHOUT_EFFECT: &[(&str, &str)] = &[
     ("cursor", "auto"),
     ("filter", "none"),
     ("letter-spacing", "normal"),
-    ("object-fit", "fill"),
     ("outline-width", "0px"),
     ("perspective", "none"),
     ("resize", "none"),
@@ -191,6 +193,14 @@ impl ComputedStyle {
         Some(match property {
             "align-items" => align_items(self.align_items).into(),
             "align-self" => align_self(self.align_self).into(),
+            "aspect-ratio" => {
+                let AspectRatio { auto, ratio } = self.aspect_ratio;
+                let ratio = ratio.map(|[width, height]| format!("{width} / {height}"));
+                match (auto, ratio) {
+                    (true, Some(ratio)) => format!("auto {ratio}"),
+                    (_, ratio) => ratio.unwrap_or_else(|| "auto".into()),
+                }
+            }
             "background-clip" => layers(&self.background, |layer| area(layer.clip).into()),
             "background-color" => color(self.background_color),
             "background-image" => layer_images(&self.background),
@@ -298,6 +308,15 @@ impl ComputedStyle {
             "max-width" => size(&self.max_width, "none"),
             "min-height" => size(&self.min_height, "auto"),
             "min-width" => size(&self.min_width, "auto"),
+            "object-fit" => match self.object_fit {
+                ObjectFit::Fill => "fill",
+                ObjectFit::Contain => "contain",
+                ObjectFit::Cover => "cover",
+                ObjectFit::None => "none",
+                ObjectFit::ScaleDown => "scale-down",
+            }
+            .into(),
+            "object-position" => self.object_position.each_ref().map(image_position).join(" "),
             "opacity" => number(self.opacity),
             "order" => self.order.to_string(),
             "overflow-x" => overflow(self.overflow_x).into(),

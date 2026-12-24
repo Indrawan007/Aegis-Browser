@@ -505,6 +505,34 @@ fn finds_and_moves_elements() {
 }
 
 #[test]
+fn scope_is_where_a_search_starts() {
+    let mut ctx = WebContext::new(document(
+        "<!doctype html><body><div id=a><p class=x>1<b class=x>2</b></p><p class=x>3</p></div></body>",
+    ))
+    .expect("context");
+    let result = ctx
+        .eval(
+            r#"
+            const a = document.getElementById('a');
+            const b = a.querySelector('b');
+            const loose = document.createElement('div');
+            loose.innerHTML = '<i><i></i></i>';
+            [a.querySelectorAll(':scope > .x').length, a.querySelector(':scope > b') === null,
+             document.querySelector(':scope') === document.documentElement,
+             document.querySelectorAll(':scope > body').length,
+             b.matches(':scope'), b.matches('p > :scope'), b.closest(':not(:scope)').textContent,
+             a.querySelectorAll(':is(:scope > p) > b').length,
+             loose.querySelectorAll(':scope > i').length].join('|');
+            "#,
+        )
+        .expect("script");
+    assert_eq!(
+        result.value,
+        HostValue::String("2|true|true|1|true|true|12|1|1".into())
+    );
+}
+
+#[test]
 fn svg_markup_keeps_its_rules_inside_a_drawing() {
     let mut ctx = WebContext::new(document(
         "<!doctype html><body><svg id=s></svg><div id=d></div></body>",

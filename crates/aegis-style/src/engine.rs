@@ -208,7 +208,7 @@ fn collect_declarations<'a>(
             let matches = if is_after {
                 matches_with_after(document, element, selector)?
             } else {
-                matches_selector(document, element, selector)?
+                matches_selector(document, element, selector, None)?
             };
             if matches {
                 let best = &mut specificity[usize::from(is_after)];
@@ -1590,6 +1590,11 @@ fn apply_longhand(
         (Longhand::TextDecorationLine, SpecifiedValue::TextDecorationLine(value)) => {
             style.text_decoration_line = *value;
         }
+        (Longhand::AspectRatio, SpecifiedValue::AspectRatio(value)) => style.aspect_ratio = *value,
+        (Longhand::ObjectFit, SpecifiedValue::ObjectFit(value)) => style.object_fit = *value,
+        (Longhand::ObjectPosition, SpecifiedValue::ObjectPosition(value)) => {
+            style.object_position = value.each_ref().map(|value| value.compute(context));
+        }
         (Longhand::OverflowX, SpecifiedValue::Overflow(value)) => style.overflow_x = *value,
         (Longhand::OverflowY, SpecifiedValue::Overflow(value)) => style.overflow_y = *value,
         (Longhand::FlexDirection, SpecifiedValue::FlexDirection(value)) => {
@@ -1827,6 +1832,9 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::MaxWidth => target.max_width = source.max_width.clone(),
         Longhand::MinHeight => target.min_height = source.min_height.clone(),
         Longhand::MaxHeight => target.max_height = source.max_height.clone(),
+        Longhand::AspectRatio => target.aspect_ratio = source.aspect_ratio,
+        Longhand::ObjectFit => target.object_fit = source.object_fit,
+        Longhand::ObjectPosition => target.object_position = source.object_position.clone(),
         Longhand::BoxSizing => target.box_sizing = source.box_sizing,
         Longhand::VerticalAlign => target.vertical_align = source.vertical_align,
         Longhand::BorderCollapse => target.border_collapse = source.border_collapse,

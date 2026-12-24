@@ -8,16 +8,18 @@ use aegis_dom::{ControlKind, Document, NodeId, NodeKind};
 
 use crate::StyleError;
 
-/// Evaluate a complex selector against `element`.
+/// Evaluate a complex selector against `element`. `:scope` stands for `scope`, or
+/// for the root element if there is none.
 pub fn matches_selector(
     document: &Document,
     element: NodeId,
     selector: &ComplexSelector,
+    scope: Option<NodeId>,
 ) -> Result<bool, StyleError> {
     if selector.has_pseudo_element() {
         return Ok(false);
     }
-    matches_originating_element(document, element, selector)
+    matches_originating_element(document, element, selector, scope)
 }
 
 /// Whether `selector` stands for the `::after` pseudo-element of `element`.
@@ -32,27 +34,35 @@ pub(crate) fn matches_with_after(
             .iter()
             .any(|simple| matches!(simple, SimpleSelector::PseudoElement(name) if name == "after"))
     });
-    Ok(is_after && matches_originating_element(document, element, selector)?)
+    Ok(is_after && matches_originating_element(document, element, selector, None)?)
 }
 
 fn matches_originating_element(
     document: &Document,
     element: NodeId,
     selector: &ComplexSelector,
+    scope: Option<NodeId>,
 ) -> Result<bool, StyleError> {
     if selector.compounds.is_empty() || selector.compounds.len() != selector.combinators.len() + 1 {
         return Ok(false);
     }
-    matches_at(document, element, selector, selector.compounds.len() - 1)
+    matches_at(
+        document,
+        element,
+        selector,
+        scope,
+        selector.compounds.len() - 1,
+    )
 }
 
 fn matches_at(
     document: &Document,
     element: NodeId,
     selector: &ComplexSelector,
+    scope: Option<NodeId>,
     compound_index: usize,
 ) -> Result<bool, StyleError> {
-    if !matches_compound(document, element, &selector.compounds[compound_index])? {
+    if !matches_compound(document, element, &selector.compounds[compound_index], scope)? {
         return Ok(false);
     }
     if compound_index == 0 {
@@ -62,7 +72,7 @@ fn matches_at(
     match combinator {
         Combinator::Child => {
             if let Some(parent) = parent_element(document, element)? {
-                matches_at(document, parent, selector, compound_index - 1)
+                matches_at(document, parent, selector, scope, compound_index - 1)
             } else {
                 Ok(false)
             }
@@ -70,7 +80,7 @@ fn matches_at(
         Combinator::Descendant => {
             let mut current = parent_element(document, element)?;
             while let Some(ancestor) = current {
-                if matches_at(document, ancestor, selector, compound_index - 1)? {
+                if matches_at(document, ancestor, selector, scope, compound_index - 1)? {
                     return Ok(true);
                 }
                 current = parent_element(document, ancestor)?;
@@ -79,7 +89,7 @@ fn matches_at(
         }
         Combinator::NextSibling => {
             if let Some(sibling) = previous_element_sibling(document, element)? {
-                matches_at(document, sibling, selector, compound_index - 1)
+                matches_at(document, sibling, selector, scope, compound_index - 1)
             } else {
                 Ok(false)
             }
@@ -87,7 +97,7 @@ fn matches_at(
         Combinator::SubsequentSibling => {
             let mut current = previous_element_sibling(document, element)?;
             while let Some(sibling) = current {
-                if matches_at(document, sibling, selector, compound_index - 1)? {
+                if matches_at(document, sibling, selector, scope, compound_index - 1)? {
                     return Ok(true);
                 }
                 current = previous_element_sibling(document, sibling)?;
@@ -101,9 +111,10 @@ fn matches_compound(
     document: &Document,
     element: NodeId,
     compound: &CompoundSelector,
+    scope: Option<NodeId>,
 ) -> Result<bool, StyleError> {
     for simple in &compound.simples {
-        if !matches_simple(document, element, simple)? {
+        if !matches_simple(document, element, simple, scope)? {
             return Ok(false);
         }
     }
@@ -114,6 +125,7 @@ fn matches_simple(
     document: &Document,
     element: NodeId,
     simple: &SimpleSelector,
+    scope: Option<NodeId>,
 ) -> Result<bool, StyleError> {
     match simple {
         SimpleSelector::Universal => Ok(true),
@@ -125,7 +137,7 @@ fn matches_simple(
             .attribute(element, "class")?
             .is_some_and(|value| value.split_ascii_whitespace().any(|token| token == class))),
         SimpleSelector::Attribute(attribute) => matches_attribute(document, element, attribute),
-        SimpleSelector::PseudoClass(pseudo) => matches_pseudo(document, element, pseudo),
+        SimpleSelector::PseudoClass(pseudo) => matches_pseudo(document, element, pseudo, scope),
         // The rest of the compound is about the element it belongs to.
         SimpleSelector::PseudoElement(_) => Ok(true),
     }
@@ -180,9 +192,14 @@ fn matches_pseudo(
     document: &Document,
     element: NodeId,
     pseudo: &PseudoClass,
+    scope: Option<NodeId>,
 ) -> Result<bool, StyleError> {
+    let is_root = || -> Result<bool, StyleError> {
+        Ok(document.node(element)?.parent() == Some(document.root()))
+    };
     match pseudo {
-        PseudoClass::Root => Ok(document.node(element)?.parent() == Some(document.root())),
+        PseudoClass::Root => is_root(),
+        PseudoClass::Scope => scope.map_or_else(is_root, |scope| Ok(scope == element)),
         PseudoClass::Empty => {
             for &child in document.node(element)?.children() {
                 match document.node(child)?.kind() {
@@ -220,7 +237,7 @@ fn matches_pseudo(
             document, element, *pattern, true, true,
         )?),
         PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
-            let matched = matches_selector_list(document, element, list)?;
+            let matched = matches_selector_list(document, element, list, scope)?;
             Ok(if matches!(pseudo, PseudoClass::Not(_)) {
                 !matched
             } else {
@@ -278,9 +295,10 @@ fn matches_selector_list(
     document: &Document,
     element: NodeId,
     list: &SelectorList,
+    scope: Option<NodeId>,
 ) -> Result<bool, StyleError> {
     for selector in &list.0 {
-        if matches_selector(document, element, selector)? {
+        if matches_selector(document, element, selector, scope)? {
             return Ok(true);
         }
     }

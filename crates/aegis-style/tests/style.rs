@@ -1439,3 +1439,49 @@ fn overflow_of_the_page_belongs_to_the_viewport() {
     let css = "html, body { overflow: hidden }";
     assert_eq!(overflow(css), [Visible, Visible, Visible]);
 }
+
+#[test]
+fn shapes_and_fitting_of_images_are_parsed() {
+    let html = "<div id=a>";
+    let value = |css: &str, property: &str| {
+        let style = computed(html, &format!("#a {{ {css} }}"), "a");
+        style.css_value(property, None).expect("value")
+    };
+    for (specified, expected) in [
+        ("16/9", "16 / 9"),
+        ("1.5", "1.5 / 1"),
+        ("auto", "auto"),
+        ("auto 4 / 3", "auto 4 / 3"),
+        ("4 / 3 auto", "auto 4 / 3"),
+        // Invalid values change nothing.
+        ("-1 / 2", "auto"),
+        ("1 / 2 / 3", "auto"),
+        ("4px / 3", "auto"),
+        ("auto auto", "auto"),
+        ("1 /", "auto"),
+    ] {
+        let css = format!("aspect-ratio: {specified}");
+        assert_eq!(value(&css, "aspect-ratio"), expected, "{specified}");
+    }
+    let ratio = |css: &str| computed(html, &format!("#a {{ {css} }}"), "a").aspect_ratio.value();
+    assert_eq!(ratio("aspect-ratio: 3 / 2"), Some(1.5));
+    assert_eq!(ratio("aspect-ratio: 3 / 0"), None);
+    assert_eq!(ratio("aspect-ratio: 0 / 3"), None);
+
+    assert_eq!(value("", "object-fit"), "fill");
+    assert_eq!(value("object-fit: Scale-Down", "object-fit"), "scale-down");
+    assert_eq!(value("object-fit: big", "object-fit"), "fill");
+    assert_eq!(value("", "object-position"), "50% 50%");
+    let position = |css: &str| value(&format!("object-position: {css}"), "object-position");
+    assert_eq!(position("top"), "50% 0%");
+    assert_eq!(position("right 10px bottom 20%"), "calc(100% - 10px) 80%");
+    assert_eq!(position("1em 2px"), "16px 2px");
+}
+
+#[test]
+fn scope_is_the_root_element_in_stylesheets() {
+    let html = "<html id=root><body><p id=a>";
+    let css = ":scope { opacity: 0.5 } :scope > body > p { opacity: 0.25 }";
+    assert_eq!(computed(html, css, "root").opacity, 0.5);
+    assert_eq!(computed(html, css, "a").opacity, 0.25);
+}

@@ -23,13 +23,17 @@ fn is_element(document: &Document, node: NodeId) -> bool {
     document.node(node).is_ok_and(|node| node.is_element())
 }
 
+/// Whether an element matches one of the selectors. `:scope` stands for `scope`,
+/// or for the root element if that is the document.
 fn matches_list(
     document: &Document,
     element: NodeId,
     list: &SelectorList,
+    scope: NodeId,
 ) -> Result<bool, JsError> {
+    let scope = (scope != document.root()).then_some(scope);
     for selector in &list.0 {
-        if matches_selector(document, element, selector).map_err(error)? {
+        if matches_selector(document, element, selector, scope).map_err(error)? {
             return Ok(true);
         }
     }
@@ -52,7 +56,7 @@ pub(crate) fn select(
     let list = parse(selector)?;
     let mut found = Vec::new();
     for node in elements(&state.document, root)? {
-        if matches_list(&state.document, node, &list)? {
+        if matches_list(&state.document, node, &list, root)? {
             found.push(node);
         }
     }
@@ -66,7 +70,7 @@ pub(crate) fn select_first(
 ) -> Result<Option<NodeId>, JsError> {
     let list = parse(selector)?;
     for node in elements(&state.document, root)? {
-        if matches_list(&state.document, node, &list)? {
+        if matches_list(&state.document, node, &list, root)? {
             return Ok(Some(node));
         }
     }
@@ -75,7 +79,7 @@ pub(crate) fn select_first(
 
 pub(crate) fn matches(state: &WebState, node: NodeId, selector: &str) -> Result<bool, JsError> {
     let list = parse(selector)?;
-    Ok(is_element(&state.document, node) && matches_list(&state.document, node, &list)?)
+    Ok(is_element(&state.document, node) && matches_list(&state.document, node, &list, node)?)
 }
 
 pub(crate) fn closest(
@@ -85,9 +89,10 @@ pub(crate) fn closest(
 ) -> Result<Option<NodeId>, JsError> {
     let list = parse(selector)?;
     let ancestors = state.document.ancestors(node).map_err(error)?;
+    let scope = node;
     for node in std::iter::once(node).chain(ancestors) {
         let is_candidate = is_element(&state.document, node) && !state.roots.contains_key(&node);
-        if is_candidate && matches_list(&state.document, node, &list)? {
+        if is_candidate && matches_list(&state.document, node, &list, scope)? {
             return Ok(Some(node));
         }
     }

@@ -3,14 +3,25 @@
 
 use aegis_core::{Point, Rect};
 use aegis_dom::NodeId;
-use aegis_style::{AlignItems, ComputedStyle, Display, Position, Size};
+use aegis_style::{AlignItems, ComputedStyle, Display, MarginValue, Position, Size};
 
 use super::inline::line_alignment;
 use super::{
-    Builder, ContainingBlock, is_inline_display, resolve_align, resolve_edges, resolve_inset,
+    Builder, ContainingBlock, Shape, content_height, is_inline_display, resolve_align,
+    resolve_edges, resolve_inset,
 };
 use crate::error::LayoutError;
 use crate::tree::LayoutBoxId;
+
+/// The margins at the start and end that make up `free` space, if they are `auto`.
+fn share_space(free: f32, start_is_auto: bool, end_is_auto: bool) -> (f32, f32) {
+    match (start_is_auto, end_is_auto) {
+        (true, true) => (free / 2.0, free / 2.0),
+        (true, false) => (free, 0.0),
+        (false, true) => (0.0, free),
+        (false, false) => (0.0, 0.0),
+    }
+}
 
 /// An element that waits until the rest is laid out.
 #[derive(Clone, Copy, Debug)]
@@ -208,36 +219,58 @@ impl Builder<'_> {
             // Where it would be without `position`, for a side without offsets.
             let (origin, to_right, to_bottom) = self.static_place(&item, containing_block)?;
 
-            let forced_width = if style.width == Size::Auto {
-                let space = match (left, right) {
-                    (None, None) if to_right <= 0.0 => containing_block.right() - origin.x,
-                    (None, None) if to_right >= 1.0 => origin.x - containing_block.x,
-                    _ => containing_block.width - left.unwrap_or(0.0) - right.unwrap_or(0.0),
-                };
-                let available = (space - edges.horizontal_outer()).max(0.0);
-                if left.is_some() && right.is_some() {
-                    Some(available)
-                } else {
-                    let widest = self.intrinsic_width(element, available, 0)?;
-                    // Its longest word fits even if there is no space.
-                    let narrowest = if self.is_replaced(&style, element)? {
-                        0.0
-                    } else {
-                        self.content_widths(element, 0)?.min
-                    };
-                    Some(widest.min(available.max(narrowest)))
-                }
-            } else {
-                None
-            };
-            let forced_height = if style.height == Size::Auto {
-                if let (Some(top), Some(bottom)) = (top, bottom) {
+            let is_replaced = self.is_replaced(&style, element)?;
+            let shape = Shape::of(&style, containing_block.width).filter(|_| !is_replaced);
+            let has_width = style.width != Size::Auto || left.is_some() && right.is_some();
+            // Images keep their own size, and a shape follows from the width.
+            let forced_height = match (top, bottom) {
+                (Some(top), Some(bottom))
+                    if style.height == Size::Auto
+                        && !is_replaced
+                        && (shape.is_none() || !has_width) =>
+                {
                     Some((containing_block.height - top - bottom - edges.vertical_outer()).max(0.0))
+                }
+                _ => None,
+            };
+            let own_height = forced_height.or_else(|| {
+                let basis = Some(containing_block.height);
+                content_height(&style, &style.height, basis, containing_block.width)
+            });
+
+            let space = match (left, right) {
+                (None, None) if to_right <= 0.0 => containing_block.right() - origin.x,
+                (None, None) if to_right >= 1.0 => origin.x - containing_block.x,
+                _ => containing_block.width - left.unwrap_or(0.0) - right.unwrap_or(0.0),
+            };
+            let available = (space - edges.horizontal_outer()).max(0.0);
+            let forced_width = if style.width != Size::Auto {
+                None
+            } else if is_replaced {
+                // A drawing without a size of its own fills the space.
+                let fills = own_height.is_none() && self.view_box_size(element).is_some();
+                if fills {
+                    Some(self.intrinsic_width(element, available, 0)?)
                 } else {
                     None
                 }
+            } else if has_width {
+                Some(available)
+            } else if let (Some(shape), Some(height)) = (shape, own_height) {
+                Some(self.shaped_width(
+                    element,
+                    &style,
+                    shape,
+                    height,
+                    Some(containing_block.height),
+                    containing_block.width,
+                    0,
+                )?)
             } else {
-                None
+                let widest = self.intrinsic_width(element, available, 0)?;
+                // Its longest word fits even if there is no space.
+                let narrowest = self.content_widths(element, 0)?.min;
+                Some(widest.min(available.max(narrowest)))
             };
 
             let child = self.layout_element(
@@ -252,9 +285,38 @@ impl Builder<'_> {
             let child_box = self.box_ref(child)?;
             let outer_width = child_box.outer_width();
             let outer_height = child_box.outer_height();
+            // Between two offsets, `auto` margins share the free space.
+            let is_auto = |margin: &MarginValue| *margin == MarginValue::Auto;
+            let (auto_left, auto_right) =
+                (is_auto(&style.margin_left), is_auto(&style.margin_right));
+            let free_x = match (left, right) {
+                (Some(left), Some(right)) if auto_left || auto_right => {
+                    containing_block.width - left - right - outer_width
+                }
+                _ => 0.0,
+            };
+            let margins_x = share_space(free_x.max(0.0), auto_left, auto_right);
+            let (auto_top, auto_bottom) =
+                (is_auto(&style.margin_top), is_auto(&style.margin_bottom));
+            let margins_y = match (top, bottom) {
+                (Some(top), Some(bottom)) => {
+                    let free = containing_block.height - top - bottom - outer_height;
+                    share_space(free, auto_top, auto_bottom)
+                }
+                _ => (0.0, 0.0),
+            };
+            {
+                let child_box = self.box_mut(child)?;
+                child_box.margin.left += margins_x.0;
+                child_box.margin.right += margins_x.1;
+                child_box.margin.top += margins_y.0;
+                child_box.margin.bottom += margins_y.1;
+            }
             // With both offsets, the one at the start of the text counts.
             let rtl = style.direction.is_rtl();
-            let mx = if let Some(left) = left.filter(|_| !rtl || right.is_none()) {
+            let mx = if free_x > 0.0 {
+                containing_block.x + left.unwrap_or(0.0) + margins_x.0
+            } else if let Some(left) = left.filter(|_| !rtl || right.is_none()) {
                 containing_block.x + left
             } else if let Some(right) = right {
                 containing_block.right() - right - outer_width
@@ -262,7 +324,7 @@ impl Builder<'_> {
                 origin.x - outer_width * to_right
             };
             let my = if let Some(top) = top {
-                containing_block.y + top
+                containing_block.y + top + margins_y.0
             } else if let Some(bottom) = bottom {
                 containing_block.bottom() - bottom - outer_height
             } else {

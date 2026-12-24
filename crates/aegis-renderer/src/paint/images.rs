@@ -5,10 +5,10 @@ use std::collections::HashMap;
 
 use aegis_compositor::ImagePattern;
 use aegis_core::{Rect, Size};
-use aegis_layout::LayoutBox;
+use aegis_layout::{ImageSizes, LayoutBox};
 use aegis_style::{
-    BoxArea, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize, ImageUrl, MarginValue,
-    Size as StyleSize,
+    BoxArea, ComputedStyle, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize,
+    ImageUrl, MarginValue, ObjectFit, Size as StyleSize,
 };
 
 use crate::LoadedImage;
@@ -52,6 +52,8 @@ impl Tiles {
 #[derive(Default)]
 pub(super) struct ImagePlacer<'a> {
     pub images: Option<&'a StyleImages>,
+    /// Natural sizes of the images that elements show.
+    pub sizes: Option<&'a ImageSizes>,
     pub tiles: RefCell<Tiles>,
 }
 
@@ -183,6 +185,39 @@ fn resolve_size(size: &StyleSize, basis: f32) -> Option<f32> {
         StyleSize::Px(value) => Some(*value),
         StyleSize::Percent(percent) => Some(basis * percent / 100.0),
         StyleSize::Calc(calc) => Some(calc.resolve(basis).max(0.0)),
+    }
+}
+
+/// Where an element shows its image of the given natural size. The image can be
+/// larger than `area`, the content of the element.
+pub(crate) fn object_rect(area: Rect, natural: Option<Size>, style: &ComputedStyle) -> Rect {
+    let Some(natural) = natural.filter(|size| size.width > 0.0 && size.height > 0.0) else {
+        return area;
+    };
+    let scales = [area.width / natural.width, area.height / natural.height];
+    let contain = scales[0].min(scales[1]);
+    let scale = match style.object_fit {
+        ObjectFit::Fill => None,
+        ObjectFit::Contain => Some(contain),
+        ObjectFit::Cover => Some(scales[0].max(scales[1])),
+        ObjectFit::None => Some(1.0),
+        ObjectFit::ScaleDown => Some(contain.min(1.0)),
+    };
+    let (width, height) = scale.map_or((area.width, area.height), |scale| {
+        (natural.width * scale, natural.height * scale)
+    });
+    let [x, y] = &style.object_position;
+    let rect = Rect::new(
+        area.x + resolve_position(x, area.width - width),
+        area.y + resolve_position(y, area.height - height),
+        width,
+        height,
+    );
+    let sides = [rect.x, rect.y, rect.width, rect.height];
+    if sides.iter().all(|side| side.is_finite()) {
+        rect
+    } else {
+        area
     }
 }
 

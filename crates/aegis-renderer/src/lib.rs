@@ -426,6 +426,7 @@ impl Renderer {
                     layout,
                     self.background,
                     &self.style_images,
+                    &self.image_sizes,
                 )?
             };
             self.frame = Some(frame);
@@ -457,7 +458,10 @@ impl Renderer {
             else {
                 continue;
             };
-            let rect = layout_box.content_rect;
+            let area = layout_box.content_rect;
+            let rect = styles.get(node).map_or(area, |style| {
+                paint::object_rect(area, self.image_sizes.get(&node).copied(), style)
+            });
             // Like the compositor, which snaps the edges to whole pixels.
             let width = (rect.right().round() - rect.x.round()) as u32;
             let height = (rect.bottom().round() - rect.y.round()) as u32;
