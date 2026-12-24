@@ -252,27 +252,44 @@ for (const name of ['colSpan', 'rowSpan']) {
 defineElement('HTMLTableColElement', 'col colgroup', { numbers: 'span' });
 defineElement('HTMLTableCaptionElement', 'caption');
 
-// Forms. The state of a control is kept in its attributes, where the style and
-// the layout look for it.
+// Forms. The document keeps the state of a control, where the style and the layout
+// look for it. What the user does with them is in `forms.js`.
 
 const SubmitEvent = defineEvent('SubmitEvent', Event, { submitter: null });
 const HTMLFormElement = defineElement('HTMLFormElement', 'form', {
   text: 'name method target enctype acceptCharset autocomplete rel', flags: 'noValidate',
   urls: 'action',
 });
-defineCollections(HTMLFormElement.prototype, {
-  elements: 'button, fieldset, input:not([type=image]), object, output, select, textarea',
-});
 Object.defineProperties(HTMLFormElement.prototype, Object.getOwnPropertyDescriptors({
-  get length() { return this.elements.length; },
-  checkValidity() { return true; },
-  reportValidity() { return true; },
-  requestSubmit(submitter = null) {
-    fire(this, 'submit', { bubbles: true, cancelable: true, submitter }, SubmitEvent);
+  get elements() {
+    const controls = controlsOf(this).filter((control) => control.type !== 'image');
+    return Object.setPrototypeOf(controls, HTMLCollection.prototype);
   },
-  submit() {},
-  reset() { fire(this, 'reset', { bubbles: true, cancelable: true }); },
+  get length() { return this.elements.length; },
+  checkValidity() { return findInvalid(this).length === 0; },
+  reportValidity() { return showInvalid(this); },
+  requestSubmit(submitter = null) { submitForm(this, submitter); },
+  submit() { sendForm(this, null); },
+  reset() {
+    if (!fire(this, 'reset', { bubbles: true, cancelable: true })) return;
+    for (const control of controlsOf(this)) host.resetControl(handleOf(control));
+  },
 }));
+// Such as `form.user` for the control with this name.
+findProperties(HTMLFormElement.prototype, (form, name) => {
+  const { elements } = form;
+  if (/^\d+$/.test(name)) return elements[name];
+  const found = elements.filter((control) => control.id === name || control.name === name);
+  if (found.length < 2) return found[0];
+  // Radio buttons have one value together.
+  Object.defineProperty(found, 'value', {
+    get() { return this.find((control) => control.checked)?.value ?? ''; },
+    set(value) {
+      for (const control of this) if (control.value === String(value)) control.checked = true;
+    },
+  });
+  return found;
+});
 
 const defineControl = (name, tags, attributes) => {
   const ControlClass = defineElement(name, tags, attributes);
@@ -287,12 +304,20 @@ const defineControl = (name, tags, attributes) => {
       const parent = this.closest('label');
       return parent && !labels.includes(parent) ? [...labels, parent] : labels;
     },
-    validationMessage: '',
-    willValidate: false,
-    validity: Object.freeze({ valid: true }),
-    checkValidity() { return true; },
-    reportValidity() { return true; },
-    setCustomValidity() {},
+    get validity() { return validityOf(this); },
+    get validationMessage() { return messageFor(this); },
+    get willValidate() { return isValidated(this); },
+    checkValidity() {
+      if (validityOf(this).valid) return true;
+      fire(this, 'invalid', { cancelable: true });
+      return false;
+    },
+    reportValidity() {
+      const isValid = this.checkValidity();
+      if (!isValid) moveFocus(this, true);
+      return isValid;
+    },
+    setCustomValidity(message) { customErrors.set(this, String(message)); },
   }));
   return ControlClass;
 };
@@ -308,18 +333,40 @@ defineControl('HTMLOutputElement', 'output', { text: 'name' });
 
 const HTMLInputElement = defineControl('HTMLInputElement', 'input', {
   text: 'accept alt autocomplete defaultValue list max min name pattern placeholder step',
-  flags: 'checked defaultChecked disabled formNoValidate multiple readOnly required',
+  flags: 'defaultChecked disabled formNoValidate multiple readOnly required',
   urls: 'src formAction', numbers: 'maxLength minLength size width height',
 });
 defineAttribute(HTMLInputElement.prototype, 'type', 'type', (value) => (
   value?.toLowerCase() || 'text'
 ));
-defineAttribute(HTMLInputElement.prototype, 'value', 'value', (value, input) => (
-  value ?? (['checkbox', 'radio'].includes(input.type) ? 'on' : '')
-));
-defineAttribute(
-  HTMLInputElement.prototype, 'valueAsNumber', 'value', (value) => parseFloat(value),
-);
+/** Types of inputs whose value is always the one of the markup. */
+const FIXED_INPUTS = ['button', 'checkbox', 'hidden', 'image', 'radio', 'reset', 'submit'];
+Object.defineProperties(HTMLInputElement.prototype, Object.getOwnPropertyDescriptors({
+  get value() {
+    const { type } = this;
+    if (type === 'file') return '';
+    if (!FIXED_INPUTS.includes(type)) return host.controlValue(handleOf(this));
+    return this.getAttribute('value') ?? (['checkbox', 'radio'].includes(type) ? 'on' : '');
+  },
+  set value(value) {
+    const text = value === null ? '' : String(value);
+    const { type } = this;
+    if (FIXED_INPUTS.includes(type)) this.setAttribute('value', text);
+    else if (type !== 'file') host.setControlValue(handleOf(this), text);
+  },
+  get valueAsNumber() { return this.value.trim() === '' ? NaN : Number(this.value); },
+  set valueAsNumber(value) { this.value = value; },
+  get checked() { return host.isChecked(handleOf(this)); },
+  set checked(value) {
+    if (value && this.type === 'radio' && this.name) {
+      for (const other of radioGroup(this)) {
+        if (other !== this) host.setChecked(handleOf(other), false);
+      }
+    }
+    host.setChecked(handleOf(this), Boolean(value));
+  },
+  get files() { return this.type === 'file' ? [] : null; },
+}));
 
 const HTMLTextAreaElement = defineControl('HTMLTextAreaElement', 'textarea', {
   text: 'autocomplete name placeholder wrap', flags: 'disabled readOnly required',
@@ -327,15 +374,34 @@ const HTMLTextAreaElement = defineControl('HTMLTextAreaElement', 'textarea', {
 });
 Object.defineProperties(HTMLTextAreaElement.prototype, Object.getOwnPropertyDescriptors({
   get type() { return 'textarea'; },
-  get value() { return this.textContent; },
-  set value(text) { this.textContent = text ?? ''; },
+  get value() { return host.controlValue(handleOf(this)); },
+  set value(text) { host.setControlValue(handleOf(this), text === null ? '' : String(text)); },
+  get textLength() { return this.value.length; },
   get defaultValue() { return this.textContent; },
   set defaultValue(text) { this.textContent = text ?? ''; },
 }));
 for (const { prototype } of [HTMLInputElement, HTMLTextAreaElement]) {
-  Object.assign(prototype, {
-    selectionStart: 0, selectionEnd: 0, select() {}, setSelectionRange() {},
-  });
+  Object.defineProperties(prototype, Object.getOwnPropertyDescriptors({
+    get selectionStart() { return host.selection(handleOf(this))?.[0] ?? null; },
+    set selectionStart(place) {
+      this.setSelectionRange(place, Math.max(place, this.selectionEnd));
+    },
+    get selectionEnd() { return host.selection(handleOf(this))?.[1] ?? null; },
+    set selectionEnd(place) {
+      this.setSelectionRange(Math.min(place, this.selectionStart), place);
+    },
+    get selectionDirection() { return host.selection(handleOf(this))?.[2] ?? null; },
+    select() { this.setSelectionRange(0, this.value.length); },
+    setSelectionRange(start, end, direction = 'none') {
+      const [from, to] = [Number(start) || 0, Number(end) || 0];
+      host.setSelection(handleOf(this), Math.min(from, to), to, direction === 'backward');
+    },
+    setRangeText(text, start = this.selectionStart, end = this.selectionEnd) {
+      const { value } = this;
+      this.value = value.slice(0, start) + text + value.slice(end);
+      this.setSelectionRange(start + String(text).length, start + String(text).length);
+    },
+  }));
 }
 
 const HTMLOptionElement = defineElement('HTMLOptionElement', 'option', {
@@ -349,13 +415,12 @@ Object.defineProperties(HTMLOptionElement.prototype, Object.getOwnPropertyDescri
   get text() { return this.textContent.trim().replace(/\s+/g, ' '); },
   set text(text) { this.textContent = text; },
   get index() { return this.closest('select')?.options.indexOf(this) ?? 0; },
-  get selected() { return this.closest('select')?.selectedOptions.includes(this) ?? false; },
+  get form() { return this.closest('select')?.form ?? null; },
+  get selected() { return host.isChecked(handleOf(this)); },
   set selected(value) {
     const select = this.closest('select');
-    if (value && select && !select.multiple) {
-      for (const option of select.options) option.removeAttribute('selected');
-    }
-    this.toggleAttribute('selected', value);
+    if (value && select && !select.multiple) host.selectOption(handleOf(select), handleOf(this));
+    else host.setChecked(handleOf(this), Boolean(value));
   },
 }));
 define('Option', function Option(text = '', value = undefined, _ = false, selected = false) {
@@ -375,15 +440,12 @@ Object.defineProperties(HTMLSelectElement.prototype, Object.getOwnPropertyDescri
   get type() { return this.multiple ? 'select-multiple' : 'select-one'; },
   get length() { return this.options.length; },
   get selectedOptions() {
-    const { options } = this;
-    const selected = options.filter((option) => option.hasAttribute('selected'));
-    if (this.multiple) return selected;
-    const option = selected.at(-1) ?? options.find((option) => !option.disabled);
-    return option ? [option] : [];
+    return wrapAll(host.selectedOptions(handleOf(this)), HTMLCollection);
   },
   get selectedIndex() { return this.options.indexOf(this.selectedOptions[0]); },
   set selectedIndex(index) {
-    this.options.forEach((option, other) => option.toggleAttribute('selected', other === index));
+    const option = this.options[index];
+    host.selectOption(handleOf(this), option ? handleOf(option) : null);
   },
   get value() { return this.selectedOptions[0]?.value ?? ''; },
   set value(value) {
@@ -391,6 +453,11 @@ Object.defineProperties(HTMLSelectElement.prototype, Object.getOwnPropertyDescri
   },
   add(option, before = null) {
     this.insertBefore(option, typeof before === 'number' ? this.options[before] ?? null : before);
+  },
+  item(index) { return this.options[index] ?? null; },
+  remove(index) {
+    if (index === undefined) Element.prototype.remove.call(this);
+    else this.options[index]?.remove();
   },
 }));
 

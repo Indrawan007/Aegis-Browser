@@ -34,6 +34,7 @@ ALLOWED_AEGIS_DEPENDENCIES = {
         "aegis-renderer",
         "aegis-security",
         "aegis-storage",
+        "aegis-style",
         "aegis-webapi",
     },
     # Applications.

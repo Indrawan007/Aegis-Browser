@@ -78,6 +78,7 @@ impl BrowserNetwork {
             resource_type,
             is_user_initiated: false,
             is_top_level_navigation: false,
+            is_from_other_site: false,
             credentials: fetch.credentials,
             headers: fetch.headers,
             body: fetch.body,

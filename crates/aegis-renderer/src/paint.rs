@@ -15,6 +15,7 @@ use aegis_style::{
 
 use crate::text::{is_italic, typeface};
 
+mod controls;
 mod hits;
 mod images;
 mod stacking;
@@ -488,6 +489,10 @@ impl Painter<'_> {
             self.paint_row_background(list, layout_box, layout_box, style);
             return;
         }
+        if layout_box.kind == BoxKind::Control && self.paint_toggle(list, layout_box, node, style) {
+            self.paint_focus(list, layout_box, node, style);
+            return;
+        }
         if self.canvas_source != Some(node) && !layout_box.rect.is_empty() {
             let area = box_area(layout_box, style.background.color_clip());
             list.fill_rect(area, to_rgba(style.background_color));
@@ -536,6 +541,10 @@ impl Painter<'_> {
             };
             list.image(layout_box.content_rect, image_id(node), placeholder);
         }
+        if layout_box.kind == BoxKind::Control {
+            self.paint_control_text(list, layout_box, node, style);
+        }
+        self.paint_focus(list, layout_box, node, style);
     }
 
     /// Rows and row groups show their background only behind their cells, not in

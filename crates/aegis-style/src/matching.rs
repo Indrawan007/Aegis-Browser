@@ -4,7 +4,7 @@ use aegis_css::{
     AttributeOperator, AttributeSelector, Combinator, ComplexSelector, CompoundSelector,
     NthPattern, PseudoClass, SelectorList, SimpleSelector,
 };
-use aegis_dom::{Document, NodeId, NodeKind};
+use aegis_dom::{ControlKind, Document, NodeId, NodeKind};
 
 use crate::StyleError;
 
@@ -231,23 +231,46 @@ fn matches_pseudo(
             let tag = document.tag_name(element)?;
             Ok((tag == "a" || tag == "area") && document.attribute(element, "href")?.is_some())
         }
-        PseudoClass::Checked => Ok(document.attribute(element, "checked")?.is_some()
-            || (document.tag_name(element)? == "option"
-                && document.attribute(element, "selected")?.is_some())),
-        PseudoClass::Disabled => Ok(document.attribute(element, "disabled")?.is_some()),
+        PseudoClass::Checked => Ok(document.is_checked(element)),
+        PseudoClass::Disabled => Ok(document.is_disabled(element)),
         PseudoClass::Enabled => {
-            let tag = document.tag_name(element)?;
-            let form_control = matches!(
-                tag,
+            let can_be_disabled = matches!(
+                document.tag_name(element)?,
                 "button" | "input" | "select" | "textarea" | "option" | "optgroup" | "fieldset"
             );
-            Ok(form_control && document.attribute(element, "disabled")?.is_none())
+            Ok(can_be_disabled && !document.is_disabled(element))
         }
-        PseudoClass::Visited
-        | PseudoClass::Hover
-        | PseudoClass::Active
-        | PseudoClass::Focus
-        | PseudoClass::Target => Ok(false),
+        PseudoClass::Focus => Ok(document.focus().is_some_and(|it| it.node == element)),
+        PseudoClass::FocusVisible => Ok(document.focus().is_some_and(|focus| {
+            let has_text = document
+                .control_kind(element)
+                .is_some_and(ControlKind::has_text);
+            focus.node == element && (focus.by_keyboard || has_text)
+        })),
+        PseudoClass::FocusWithin => {
+            let Some(focus) = document.focus() else {
+                return Ok(false);
+            };
+            let mut ancestors = document.ancestors(focus.node)?;
+            Ok(focus.node == element || ancestors.any(|ancestor| ancestor == element))
+        }
+        PseudoClass::PlaceholderShown => Ok(document
+            .control_kind(element)
+            .is_some_and(ControlKind::has_text)
+            && document
+                .attribute(element, "placeholder")?
+                .is_some_and(|text| !text.is_empty())
+            && document.control_text(element).is_empty()),
+        PseudoClass::ReadOnly => Ok(!document.is_editable(element)),
+        PseudoClass::ReadWrite => Ok(document.is_editable(element)),
+        PseudoClass::Required | PseudoClass::Optional => {
+            let is_control = matches!(document.tag_name(element)?, "input" | "select" | "textarea");
+            let is_required = document.attribute(element, "required")?.is_some();
+            Ok(is_control && is_required == (*pseudo == PseudoClass::Required))
+        }
+        PseudoClass::Visited | PseudoClass::Hover | PseudoClass::Active | PseudoClass::Target => {
+            Ok(false)
+        }
     }
 }
 

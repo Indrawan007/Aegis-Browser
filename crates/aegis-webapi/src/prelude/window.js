@@ -22,7 +22,10 @@ class Document extends Node {
   get defaultView() { return this === document ? globalThis : null; }
   get readyState() { return this === document ? readyState : 'complete'; }
   get currentScript() { return currentScript; }
-  get activeElement() { return this.body; }
+  get activeElement() {
+    return (this === document ? focusedElement() : null) ?? this.body;
+  }
+  hasFocus() { return true; }
   get scrollingElement() { return this.documentElement; }
   get title() { return (this.querySelector('title')?.textContent ?? '').trim(); }
   set title(text) {
@@ -615,14 +618,6 @@ const CLICK = { bubbles: true, cancelable: true, composed: true, view: globalThi
 /** Elements whose click did not end yet. */
 const clicked = new Set();
 
-const radioGroup = (radio) => {
-  const root = radio.form ?? radio.getRootNode();
-  const others = [...root.querySelectorAll('input')].filter((other) => (
-    other.type === 'radio' && other.name === radio.name && other.form === radio.form
-  ));
-  return new Set([radio, ...others]);
-};
-
 /** Change a checkbox or a radio button. Returns how to undo it. */
 const toggle = (input) => {
   const { type } = input;
@@ -655,9 +650,10 @@ const openSummary = (summary) => {
 
 /** Send a click and do what the element is for. Returns false if prevented. */
 function clickOn(target, event) {
-  const element = target.closest('a[href], area[href], button, input, label, select, summary, textarea');
-  const isControl = element?.matches('button, input, select, textarea');
-  if (isControl && (element.disabled || element.closest('fieldset[disabled]'))) return true;
+  const element = target.closest(
+    'a[href], area[href], button, input, label, option, select, summary, textarea',
+  );
+  if (element && host.isDisabled(handleOf(element))) return true;
   if (clicked.has(target)) return true;
   clicked.add(target);
   const undo = element?.localName === 'input' ? toggle(element) : null;
@@ -679,7 +675,14 @@ function clickOn(target, event) {
       }
       case 'button':
       case 'input': press(element); break;
-      case 'label': element.control?.click(); break;
+      case 'label': {
+        const { control } = element;
+        if (!control || control === target) break;
+        if (event.isTrusted) moveFocus(control);
+        control.click();
+        break;
+      }
+      case 'option': pickOption(element); break;
       case 'summary': openSummary(element); break;
       default:
     }
@@ -717,12 +720,16 @@ host.setHooks(
       if (code && !globalThis.onload) {
         globalThis.onload = guarded('event attribute', () => new Function('event', code));
       }
+      if (!focusedElement()) {
+        const first = document.querySelector('[autofocus]');
+        if (first) moveFocus(first);
+      }
       fire(globalThis, 'load');
       fire(globalThis, 'pageshow', {}, PageTransitionEvent);
     }
   },
   finishFetch,
-  function click(handle, clientX, clientY) {
+  function click(handle, clientX, clientY, textPlace) {
     const target = wrap(handle);
     const [scrollX, scrollY] = host.scroll();
     const init = {
@@ -731,7 +738,13 @@ host.setHooks(
     };
     const pointer = { ...init, detail: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
     const hasMouse = fire(target, 'pointerdown', { ...pointer, buttons: 1 }, PointerEvent);
-    if (hasMouse) fire(target, 'mousedown', { ...init, buttons: 1 }, MouseEvent);
+    const isAccepted = !hasMouse || fire(target, 'mousedown', { ...init, buttons: 1 }, MouseEvent);
+    if (isAccepted) {
+      const focus = wrap(host.focusableAt(handle));
+      moveFocus(focus);
+      if (focus === target && textPlace !== null) host.placeTextCursor(handle, textPlace);
+      if (focus?.localName === 'select') host.showChoices(handleOf(focus));
+    }
     fire(target, 'pointerup', pointer, PointerEvent);
     if (hasMouse) fire(target, 'mouseup', init, MouseEvent);
     clickOn(target, createTrusted('click', { ...pointer, detail: 1 }, PointerEvent));
@@ -749,4 +762,10 @@ host.setHooks(
     fire(globalThis, 'popstate', { state: history.state }, PopStateEvent);
     if (withoutHash(new URL(oldURL)) === withoutHash(pageUrl)) tellHashChange(oldURL);
   },
+  pressKey,
+  editText,
+  function focus(handle) {
+    moveFocus(wrap(handle), true);
+  },
+  chooseOption,
 );

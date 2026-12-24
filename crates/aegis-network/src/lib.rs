@@ -67,6 +67,7 @@ impl HttpVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CookieRequestMode {
     pub is_top_level_navigation: bool,
+    /// False only if another site could change something with the request.
     pub is_safe_method: bool,
     pub include_http_only: bool,
 }

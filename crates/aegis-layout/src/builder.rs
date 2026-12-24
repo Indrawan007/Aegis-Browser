@@ -1,5 +1,6 @@
 mod bidi;
 mod breaks;
+mod controls;
 mod floats;
 mod inline;
 mod lists;
@@ -25,6 +26,8 @@ use crate::limits::LayoutLimits;
 use crate::text::{TextMetrics, TextShaper};
 use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 
+pub use bidi::text_directions;
+pub use controls::SELECT_ARROW_WIDTH;
 use floats::Floats;
 use white_space::{is_visible, push_text};
 use widths::ContentWidths;
@@ -219,6 +222,9 @@ pub(crate) struct Builder<'a> {
     relative_applied: usize,
     text_fragments: usize,
     inline_items: usize,
+    /// The element that gets a frame because the user came there with the
+    /// keyboard.
+    keyboard_focus: Option<NodeId>,
 }
 
 impl<'a> Builder<'a> {
@@ -251,6 +257,10 @@ impl<'a> Builder<'a> {
             relative_applied: 0,
             text_fragments: 0,
             inline_items: 0,
+            keyboard_focus: document
+                .focus()
+                .filter(|focus| focus.by_keyboard)
+                .map(|focus| focus.node),
         }
     }
 
@@ -422,6 +432,13 @@ impl<'a> Builder<'a> {
             finite_extent(width)
         } else if let Some(width) = content_width(&style, &style.width, containing.rect.width) {
             finite_extent(width)
+        } else if self.is_button(element)?
+            && !matches!(style.position, Position::Absolute | Position::Fixed)
+        {
+            // Unlike other blocks, it is only as wide as its label.
+            let space = containing.rect.width - edges.horizontal_outer();
+            let width = self.intrinsic_width(element, containing.rect.width, depth + 1)?;
+            finite_extent(width.min(space))
         } else if is_block_level_display(style.display) {
             (containing.rect.width
                 - margin.horizontal()
@@ -492,7 +509,9 @@ impl<'a> Builder<'a> {
         let content_x = border_x + edges.border.left + edges.padding.left;
         let content_y = border_y + edges.border.top + edges.padding.top;
 
-        let kind = if replaced {
+        let kind = if self.control_kind(element).is_some() && replaced {
+            BoxKind::Control
+        } else if replaced {
             BoxKind::Replaced
         } else if table.is_some() {
             BoxKind::Table
@@ -544,7 +563,9 @@ impl<'a> Builder<'a> {
 
         let outer_floats = (!containing.shares_floats).then(|| std::mem::take(&mut self.floats));
         let mut layout_height = match kind {
-            BoxKind::Replaced => replaced_size.map_or(0.0, |(_, height)| finite_extent(height)),
+            BoxKind::Replaced | BoxKind::Control => {
+                replaced_size.map_or(0.0, |(_, height)| finite_extent(height))
+            }
             BoxKind::Flex => {
                 self.layout_flex_children(id, element, &style, child_content, depth + 1)?
             }
@@ -572,10 +593,17 @@ impl<'a> Builder<'a> {
         }
         let content_height = specified_height.unwrap_or_else(|| match kind {
             // Its height is limited together with its width.
-            BoxKind::Replaced => layout_height,
+            BoxKind::Replaced | BoxKind::Control => layout_height,
             BoxKind::Table => finite_extent(layout_height),
             _ => finite_extent(limit(layout_height)),
         });
+        if self.is_button(element)? && matches!(kind, BoxKind::Block | BoxKind::InlineBlock) {
+            // Its label is in the middle.
+            let shift = (content_height - layout_height) / 2.0;
+            for child in self.box_ref(id)?.children.clone() {
+                self.translate_box(child, 0.0, shift)?;
+            }
+        }
 
         let rect = Rect::new(
             border_x,
@@ -584,10 +612,16 @@ impl<'a> Builder<'a> {
             finite_extent(content_height + edges.padding.vertical() + edges.border.vertical()),
         );
         let content_rect = Rect::new(content_x, content_y, content_width, content_height);
+        let baseline = if kind == BoxKind::Control {
+            self.control_baseline(element, &style, content_rect)
+        } else {
+            0.0
+        };
         {
             let layout_box = self.box_mut(id)?;
             layout_box.rect = rect;
             layout_box.content_rect = content_rect;
+            layout_box.baseline = baseline;
             layout_box.margin = margin;
             layout_box.border = edges.border;
             layout_box.padding = edges.padding;
@@ -835,7 +869,8 @@ impl<'a> Builder<'a> {
                     match style.display {
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let has_box = has_edges || has_inline_box(&style);
+                            let is_marked = self.keyboard_focus == Some(child);
+                            let has_box = has_edges || is_marked || has_inline_box(&style);
                             if has_box {
                                 out.push(FlowItem::InlineStart {
                                     element: child,
@@ -920,7 +955,8 @@ impl<'a> Builder<'a> {
                         }
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let has_box = has_edges || has_inline_box(&style);
+                            let is_marked = self.keyboard_focus == Some(child);
+                            let has_box = has_edges || is_marked || has_inline_box(&style);
                             if has_box {
                                 out.push(FlowItem::InlineStart {
                                     element: child,
@@ -1941,7 +1977,7 @@ impl<'a> Builder<'a> {
             box_.rect.y += dy;
             box_.content_rect.x += dx;
             box_.content_rect.y += dy;
-            if box_.kind == BoxKind::Text {
+            if matches!(box_.kind, BoxKind::Text | BoxKind::Control) {
                 box_.baseline += dy;
             }
             stack.extend(box_.children.iter().copied());
@@ -2149,6 +2185,9 @@ impl<'a> Builder<'a> {
     }
 
     fn is_replaced(&self, style: &ComputedStyle, element: NodeId) -> Result<bool, LayoutError> {
+        if self.control_kind(element).is_some() {
+            return Ok(!matches!(style.display, Display::None | Display::Contents));
+        }
         if !is_inline_display(style.display)
             && !matches!(
                 style.display,
@@ -2173,6 +2212,16 @@ impl<'a> Builder<'a> {
         height: Option<f32>,
     ) -> (f32, f32) {
         const DEFAULT: (f32, f32) = (300.0, 150.0);
+        if let Some(kind) = self.control_kind(element) {
+            let natural = self.natural_control_size(element, kind, style);
+            let width = width.or_else(|| content_width(style, &style.width, container_width));
+            let height =
+                height.or_else(|| content_height(style, &style.height, None, container_width));
+            let width = limit_width(width.unwrap_or(natural.0), style, container_width);
+            let height = height.unwrap_or(natural.1);
+            let height = limit_height(height, style, None, container_width);
+            return (finite_nonneg(width), finite_nonneg(height));
+        }
         let natural = self
             .images
             .get(&element)

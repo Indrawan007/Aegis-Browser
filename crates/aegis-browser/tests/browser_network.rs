@@ -11,7 +11,7 @@ use aegis_network::{NetworkConfig, TlsTrust};
 use aegis_privacy::PrivacyConfig;
 use aegis_storage::{StorageConfig, StorageService};
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -172,6 +172,7 @@ async fn browser_network_applies_privacy_and_cookie_store() {
         resource_type: ResourceType::Document,
         is_user_initiated: true,
         is_top_level_navigation: true,
+        is_from_other_site: false,
         credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
@@ -225,6 +226,7 @@ async fn browser_network_blocks_tracker_domain() {
         resource_type: ResourceType::Script,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        is_from_other_site: false,
         credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
@@ -294,6 +296,7 @@ async fn third_party_subresource_does_not_send_lax_cookie() {
         resource_type: ResourceType::Image,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        is_from_other_site: false,
         credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
@@ -447,6 +450,7 @@ async fn third_party_samesite_none_cookie_not_attached_under_default_policy() {
         resource_type: ResourceType::Image,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        is_from_other_site: false,
         credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
@@ -515,6 +519,7 @@ async fn blocked_request_event_does_not_persist_url_secrets() {
         resource_type: ResourceType::Script,
         is_user_initiated: false,
         is_top_level_navigation: false,
+        is_from_other_site: false,
         credentials: CredentialMode::Include,
         headers: Vec::new(),
         body: Vec::new(),
@@ -830,4 +835,93 @@ async fn scripts_send_cookies_only_to_the_origin_of_the_page() {
     let other = format!("http://127.0.0.1:{other_port}/me");
     fetch(script_request(&other)).await.unwrap();
     assert_eq!(cookies(&other_seen), [false]);
+}
+
+/// Send a form from the page at `source` to `path`, and return what the server saw.
+async fn send_form(path: &'static str, source: Option<&str>) -> Vec<String> {
+    let seen = Seen::default();
+    let log = Arc::clone(&seen);
+    let (addr, shutdown) = spawn_http_server(move |request| {
+        let header = |name: &str| {
+            let value = request.headers().get(name);
+            value
+                .map_or("-", |value| value.to_str().unwrap())
+                .to_owned()
+        };
+        let path = request.uri().path().to_owned();
+        let line = format!(
+            "{} {path} {} {} {}",
+            request.method(),
+            header("origin").replace(|ch: char| ch.is_ascii_digit(), ""),
+            header("content-type"),
+            header("cookie"),
+        );
+        let log = Arc::clone(&log);
+        async move {
+            let body = request.into_body().collect().await.unwrap().to_bytes();
+            let body = String::from_utf8_lossy(&body).into_owned();
+            log.lock().unwrap().push(format!("{line} {body}"));
+            let response = match path.as_str() {
+                "/login" => Response::builder().status(303),
+                "/moved" => Response::builder().status(308),
+                _ => Response::builder().status(200),
+            };
+            response
+                .header("location", "/home")
+                .header("set-cookie", "new=1; SameSite=Lax; Path=/")
+                .body(Full::new(Bytes::new()))
+                .unwrap()
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+        .expect("browser");
+    let page = Url::parse(&format!("http://localhost:{}/form", addr.port())).unwrap();
+    let site = Site::from_url(&page).unwrap();
+    let source = match source {
+        Some(source) => Origin::parse(source).unwrap(),
+        None => Origin::from_url(&page),
+    };
+    let get = BrowserRequest::document_get(site.clone(), page.clone());
+    browser.fetch(get).await.expect("page");
+    let url = page.join(path).unwrap();
+    let body = b"a=1".to_vec();
+    let post = BrowserRequest::document_post(site, url, &source, "text/plain", body);
+    assert_eq!(browser.fetch(post).await.expect("answer").status, 200);
+    let _ = shutdown.send(());
+    let seen = seen.lock().unwrap();
+    seen[1..].to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answers_to_forms_can_lead_to_other_pages() {
+    assert_eq!(
+        send_form("/login", None).await,
+        [
+            "POST /login http://localhost: text/plain new=1 a=1",
+            "GET /home - - new=1 ",
+        ]
+    );
+    assert_eq!(
+        send_form("/moved", None).await,
+        [
+            "POST /moved http://localhost: text/plain new=1 a=1",
+            "POST /home http://localhost: text/plain new=1 a=1",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forms_of_other_sites_do_not_use_the_login() {
+    assert_eq!(
+        send_form("/login", Some("https://evil.example")).await,
+        [
+            "POST /login https://evil.example text/plain - a=1",
+            "GET /home - - new=1 ",
+        ]
+    );
 }

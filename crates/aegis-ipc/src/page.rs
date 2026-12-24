@@ -69,6 +69,93 @@ pub enum Action {
         x: u32,
         y: u32,
     },
+    /// The user pressed and released keys, one after another.
+    Press(Vec<KeyPress>),
+    /// The user typed this text.
+    Type(String),
+    Paste(String),
+    /// Hand over the selected text, and with `cut` remove it.
+    Copy {
+        cut: bool,
+    },
+    /// The user selected one of the [`Choices`], by its position.
+    Choose(u32),
+}
+
+/// Keys that do something other than typing a character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Key {
+    Enter,
+    Tab,
+    Space,
+    Backspace,
+    Delete,
+    Escape,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// A letter from `a` to `z`, together with Control or Alt.
+    Letter(char),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPress {
+    pub key: Key,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    /// The user holds the key down.
+    pub is_repeated: bool,
+}
+
+impl KeyPress {
+    /// A key without any others.
+    #[must_use]
+    pub const fn new(key: Key) -> Self {
+        Self {
+            key,
+            shift: false,
+            control: false,
+            alt: false,
+            is_repeated: false,
+        }
+    }
+}
+
+/// A part of the viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The form control that the user types into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextField {
+    pub area: Area,
+    pub is_password: bool,
+}
+
+/// The options of a list that the user opened. The browser shows them, because they
+/// can be larger than the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choices {
+    pub area: Area,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub is_selected: bool,
+    pub is_disabled: bool,
 }
 
 /// Where scripts or links of a page lead. The page can name any address.
@@ -87,6 +174,12 @@ pub enum Navigation {
     Reload,
     /// Go this many steps through the history.
     Go(i32),
+    /// Send the content of a form with `POST`, and open the answer.
+    Submit {
+        url: Url,
+        content_type: String,
+        body: String,
+    },
 }
 
 /// What a page wants after it did what it had to do.
@@ -95,6 +188,11 @@ pub struct PageWishes {
     /// When to continue, if nothing happens before. `None` means never.
     pub continue_ms: Option<u32>,
     pub navigations: Vec<Navigation>,
+    pub text_field: Option<TextField>,
+    /// The list that the user opened just now.
+    pub choices: Option<Choices>,
+    /// The answer to [`Action::Copy`].
+    pub copied: Option<String>,
 }
 
 /// The state of a page that is shown together with its pixels.

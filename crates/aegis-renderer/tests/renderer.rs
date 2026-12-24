@@ -2,12 +2,12 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use aegis_compositor::{DisplayItem, ImageBitmap, Rgba, decode_frame, encode_frame};
-use aegis_dom::Document;
+use aegis_dom::{Document, Focus, TextSelection};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, Viewport};
 use aegis_renderer::{
-    ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image, load_image,
-    render_html,
+    CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image,
+    load_image, render_html,
 };
 use aegis_text::{FontFamily, Typeface};
 use image::{ImageFormat, RgbImage};
@@ -531,7 +531,7 @@ fn body_background_covers_the_canvas() {
 fn loaded_images_replace_their_placeholder() {
     let mut renderer = renderer(
         "<!doctype html><body style='margin:0'><img id=x></body>",
-        "",
+        "img { display: block }",
         20.0,
         20.0,
     );
@@ -659,7 +659,8 @@ fn opacity_applies_to_the_whole_element() {
         "body { margin: 0 } .half { opacity: .5; background: black } \
          p { margin: 0; height: 10px; width: 20px; background: black } \
          i { position: absolute; left: 50px; top: 30px; width: 9px; height: 9px; background: black } \
-         b { display: inline-block; width: 10px; height: 10px; background: black }",
+         b { display: inline-block; width: 10px; height: 10px; background: black;
+             vertical-align: top }",
         80.0,
         60.0,
     );
@@ -705,8 +706,10 @@ fn svg_files_are_drawn_at_their_layout_size() {
 
     let image = page.rasterize().expect("raster");
     let red = Some(Rgba::new(255, 0, 0, 255));
-    assert_eq!(image.pixel(4, 1), red);
-    assert_eq!(image.pixel(5, 1), Some(Rgba::WHITE));
+    // Both stand on the baseline.
+    assert_eq!(image.pixel(4, 29), Some(Rgba::WHITE));
+    assert_eq!(image.pixel(4, 31), red);
+    assert_eq!(image.pixel(5, 31), Some(Rgba::WHITE));
     // Sharp rather than scaled up from 10 pixels.
     assert_eq!(image.pixel(29, 30), red);
     assert_eq!(image.pixel(30, 30), Some(Rgba::WHITE));
@@ -1234,4 +1237,102 @@ fn the_wheel_scrolls_what_is_below_it() {
     assert_eq!(scroll(10.0, 5.0), (30.0, 5.0));
     // The user cannot scroll what is only cut off.
     assert_eq!(scroll(60.0, 5.0), (30.0, 10.0));
+}
+
+#[test]
+fn form_controls_show_their_state() {
+    let html = "<!doctype html><body><input id=text value=mmm><input id=empty placeholder=mmm>
+         <input type=password id=hint placeholder=mmm>
+         <input type=checkbox id=toggle><input type=password id=secret value=iii>
+         <select id=list><option>i<option>mmmmmmmmmm</select>";
+    let css = "body { margin: 0 } body * { display: block; width: 60px; height: 20px;
+         margin: 0; padding: 2px; border: 1px solid blue; background: white; color: black }
+         #toggle { width: 20px }";
+    let mut page = renderer(html, css, 80.0, 160.0);
+    let find = |page: &Renderer, id: &str| {
+        let document = page.document().expect("document");
+        document.get_element_by_id(id).expect("control")
+    };
+    let picture = |page: &mut Renderer| {
+        page.render().expect("render");
+        page.rasterize().expect("raster")
+    };
+    // How many dark pixels are inside of a control.
+    let ink = |page: &mut Renderer, id: &str| {
+        let area = page.element_area(find(page, id)).expect("area");
+        let image = picture(page);
+        let columns = area.x as u32 + 2..area.right() as u32 - 2;
+        let is_dark = |&(x, y): &(u32, u32)| image.pixel(x, y).unwrap().r < 128;
+        columns
+            .flat_map(|x| (area.y as u32 + 2..area.bottom() as u32 - 2).map(move |y| (x, y)))
+            .filter(is_dark)
+            .count()
+    };
+    let text = find(&page, "text");
+    let full = ink(&mut page, "text");
+    assert!(full > 20, "{full}");
+    let hidden = ink(&mut page, "secret");
+    page.document_mut().unwrap().set_control_text(text, "");
+    assert_eq!(ink(&mut page, "text"), 0);
+    // A placeholder is lighter than a text.
+    assert!(ink(&mut page, "empty") < full);
+    // It is no secret.
+    let row = |page: &mut Renderer, id: &str| {
+        let area = page.element_area(find(page, id)).expect("area");
+        let image = picture(page);
+        let pixels = (0..80).flat_map(|x| (2..18).map(move |y| (x, area.y as u32 + y)));
+        pixels.map(|(x, y)| image.pixel(x, y)).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&mut page, "hint"), row(&mut page, "empty"));
+    let secret = find(&page, "secret");
+    let document = page.document_mut().unwrap();
+    document.set_control_text(secret, "mmm");
+    assert_eq!(ink(&mut page, "secret"), hidden);
+
+    let toggle = find(&page, "toggle");
+    let off = picture(&mut page);
+    page.document_mut().unwrap().set_checked(toggle, true);
+    assert_ne!(off.to_rgba8(), picture(&mut page).to_rgba8());
+
+    let list = find(&page, "list");
+    let short = ink(&mut page, "list");
+    let document = page.document_mut().unwrap();
+    let long = document.options(list)[1];
+    document.select_option(list, Some(long));
+    assert!(ink(&mut page, "list") > short);
+}
+
+#[test]
+fn places_in_texts_are_found() {
+    let html = "<!doctype html><body><input id=line value='iiii mmmm'><textarea id=area>iiii
+mmmm nnnn</textarea>";
+    let css =
+        "body { margin: 0 } input, textarea { display: block; margin: 0; border: 0; padding: 0;
+         font: 10px/12px sans-serif; width: 40px; height: 12px } textarea { height: 40px }";
+    let mut page = renderer(html, css, 80.0, 80.0);
+    let document = page.document().expect("document");
+    let line = document.get_element_by_id("line").expect("input");
+    let area = document.get_element_by_id("area").expect("textarea");
+    assert_eq!(page.text_place_at(line, 0.0, 5.0), Some(0));
+    assert_eq!(page.text_place_at(area, 0.0, 17.0), Some(0));
+    assert_eq!(page.text_place_at(area, 39.0, 17.0), Some(4));
+    assert_eq!(page.text_place_at(area, 0.0, 30.0), Some(5));
+    let step = |step, place| page.move_text_cursor(area, place, step);
+    assert_eq!(step(CursorMove::Down, 0), Some(5));
+    // The last words do not fit into the second line.
+    assert_eq!(step(CursorMove::Down, 5), Some(10));
+    assert_eq!(step(CursorMove::Up, 5), Some(0));
+    assert_eq!(step(CursorMove::LineStart, 7), Some(5));
+    assert_eq!(step(CursorMove::LineEnd, 0), Some(4));
+
+    // The end of a long line becomes visible with the text cursor.
+    let document = page.document_mut().expect("document");
+    document.set_text_selection(line, TextSelection::at(9));
+    document.set_focus(Some(Focus {
+        node: line,
+        by_keyboard: true,
+    }));
+    page.render().expect("render");
+    assert!(page.text_place_at(line, 0.0, 5.0) > Some(1));
+    assert_eq!(page.text_place_at(line, 39.0, 5.0), Some(9));
 }

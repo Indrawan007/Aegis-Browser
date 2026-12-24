@@ -129,11 +129,16 @@ const MouseEvent = defineEvent('MouseEvent', UIEvent, {
 });
 const PointerEvent = defineEvent('PointerEvent', MouseEvent, { pointerId: 0, pointerType: '', isPrimary: false });
 defineEvent('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
-defineEvent('KeyboardEvent', UIEvent, {
+const KeyboardEvent = defineEvent('KeyboardEvent', UIEvent, {
   ...modifiers, key: '', code: '', location: 0, repeat: false, isComposing: false, keyCode: 0,
+  charCode: 0, which: 0,
 });
-defineEvent('FocusEvent', UIEvent, { relatedTarget: null });
-defineEvent('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false });
+KeyboardEvent.prototype.getModifierState = function (name) {
+  return { Alt: this.altKey, Control: this.ctrlKey, Meta: this.metaKey, Shift: this.shiftKey }[name]
+    ?? false;
+};
+const FocusEvent = defineEvent('FocusEvent', UIEvent, { relatedTarget: null });
+const InputEvent = defineEvent('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false });
 defineEvent('MessageEvent', Event, { data: null, origin: '', source: null });
 defineEvent('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
 const HashChangeEvent = defineEvent('HashChangeEvent', Event, { oldURL: '', newURL: '' });

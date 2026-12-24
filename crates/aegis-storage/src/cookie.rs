@@ -8,7 +8,8 @@ use crate::error::StorageError;
 pub struct CookieRequestContext {
     /// True for top-level navigations the user initiated/clicked through.
     pub is_top_level_navigation: bool,
-    /// True only for safe top-level navigations (GET/HEAD). Lax allows these cross-site.
+    /// False for a top-level navigation that another site started with a method
+    /// such as POST. Lax does not allow these.
     pub is_safe_method: bool,
 }
 

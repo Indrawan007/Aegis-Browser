@@ -24,6 +24,14 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
   maju di dalam halaman yang sama tidak memuat ulang.
 - Klik tautan `http` dan `https`, termasuk tautan ke bagian lain di halaman yang sama
   (`#bagian`). Alamat tujuan tampil di kiri bawah.
+- Mengetik di kolom teks, kata sandi, dan `<textarea>`: klik untuk menaruh kursor, pilih dengan
+  `Shift` dan panah atau `Ctrl+A`, lalu salin, potong, dan tempel. `Tab` pindah ke kolom,
+  tombol, atau tautan berikutnya. Skrip menerima semua peristiwanya, jadi saran pencarian bisa
+  muncul saat mengetik.
+- Kotak centang, pilihan radio, dan daftar pilihan (`<select>`), dengan mouse atau keyboard.
+- Mengirim formulir lewat tombolnya atau `Enter`, dengan GET atau POST, termasuk pencarian dan
+  login di situs sederhana. Aturan seperti `required` diperiksa dulu. **Untuk mencoba login,
+  pakai akun percobaan saja**: browser ini belum diaudit.
 - Gulir dengan roda mouse, keyboard, atau bilah gulir. Roda juga menggulir kotak di dalam
   halaman.
 - Mengubah ukuran jendela menata ulang halaman.
@@ -36,6 +44,9 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 | `Alt+←`, `Alt+→`, tombol samping mouse | Kembali, maju |
 | `F5`, `Ctrl+R` | Muat ulang |
 | `Esc` | Berhenti memuat, atau batal mengubah alamat |
+| `Tab`, `Shift+Tab` | Ke isian berikutnya atau sebelumnya di halaman |
+| `Enter`, `Space` | Menekan tombol atau tautan yang dipilih; di kolom teks `Enter` mengirim formulir |
+| `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Pilih semua, salin, potong, tempel di kolom teks |
 | Panah, `PageUp`, `PageDown`, `Space`, `Shift+Space`, `Home`, `End` | Gulir |
 
 ## Cara kerja
@@ -50,9 +61,15 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
   pesan dari halaman dipotong dan dibersihkan dari karakter kontrol sebelum tampil.
 - Halaman yang sedang diam tidak memakai prosesor. Yang skripnya sibuk beristirahat selama ia
   bekerja, jadi memakai paling banyak kira-kira separuh satu inti.
-- Tanpa klik dari pengguna, halaman tidak bisa menambah riwayat (alamat barunya mengganti yang
+- Tanpa klik atau tombol dari pengguna, halaman tidak bisa menambah riwayat (alamat barunya mengganti yang
   sekarang), tidak bisa menyela halaman yang sedang dimuat, dan berhenti setelah 20 kali pindah
   sendiri. Alamat yang diganti tanpa memuat ulang harus tetap di situs yang sama.
+- Tombol yang tidak dipakai jendela diteruskan ke halaman. Halaman tidak bisa membaca papan klip
+  atau mengisinya sendiri: isinya hanya berpindah saat pengguna menekan `Ctrl+C`, `Ctrl+X`, atau
+  `Ctrl+V`, dan kata sandi tidak bisa disalin.
+- Daftar pilihan digambar oleh jendela, tetapi tidak pernah di luar area halaman.
+- Formulir POST di halaman `https` tidak dikirim ke alamat `http`. Muat ulang tidak mengirim
+  formulir lagi, tetapi membuka alamat hasilnya dengan GET.
 - Tautan selain `http` dan `https` tidak dibuka, dan tidak diteruskan ke program lain.
 - Cookie berlaku untuk semua halaman sampai jendela ditutup. Tidak ada yang disimpan ke
   disk: cookie, riwayat, dan `localStorage` hilang bersama jendelanya. `localStorage` bahkan hanya
@@ -62,12 +79,15 @@ Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-suppor
 
 ## Belum didukung
 
-- Mengetik atau memilih di dalam halaman, formulir, dan login. Tanda centang belum digambar.
+- Memilih file untuk dikirim, pemilih tanggal dan warna, `<datalist>`, memilih teks dengan mouse,
+  membatalkan ketikan (`Ctrl+Z`), dan mengingat isi formulir. Teks dari program input (misalnya
+  untuk huruf Jepang) baru terlihat setelah selesai dipilih.
+- Kotak pencarian di atas artikel Wikipedia; yang di wikipedia.org berfungsi.
 - Menu yang terbuka saat penunjuk mouse di atasnya (`:hover`, `mouseover`), menyeret, dan klik
-  kanan. Skrip hanya menerima klik, gulir, dan perubahan ukuran.
+  kanan. Dari mouse, skrip hanya menerima klik dan gulir.
 - Skrip yang membutuhkan letak atau ukuran elemen (`getBoundingClientRect`).
 - Animasi dan transisi CSS.
-- Tab, bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks.
+- Tab, bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat
   seperti detik.com butuh lebih dari 20 detik.
 - `position: sticky`: elemennya ikut tergulir seperti elemen biasa.

@@ -59,6 +59,8 @@ pub(crate) struct WebState {
     pub(crate) scroll_request: Option<ScrollRequest>,
     /// Sizes of the images that are there. Those that failed have none.
     pub(crate) image_sizes: HashMap<NodeId, (u32, u32)>,
+    /// A list whose options the user wants to see.
+    pub(crate) open_select: Option<NodeId>,
 }
 
 /// What scripts want to show of the page.
@@ -100,6 +102,10 @@ pub(crate) enum Hook {
     Resize,
     Scroll,
     ReturnTo,
+    PressKey,
+    EditText,
+    Focus,
+    ChooseOption,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -140,6 +146,7 @@ impl WebState {
             scroll: (0.0, 0.0),
             scroll_request: None,
             image_sizes: HashMap::new(),
+            open_select: None,
         }
     }
 

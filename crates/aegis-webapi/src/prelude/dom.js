@@ -109,6 +109,20 @@ class HTMLCollection extends NodeList {
 }
 defineClass('HTMLCollection', HTMLCollection);
 
+/** Let `find` look for the properties that the objects of a class do not have. */
+const findProperties = (prototype, find) => {
+  const names = new Proxy(Object.create(Object.getPrototypeOf(prototype)), {
+    get(target, key, object) {
+      if (typeof key === 'symbol' || key in target || object === prototype) {
+        return Reflect.get(target, key, object);
+      }
+      return find(object, key) ?? undefined;
+    },
+  });
+  Object.setPrototypeOf(prototype, names);
+};
+findProperties(HTMLCollection.prototype, (collection, name) => collection.namedItem(name));
+
 /** Handle -> the one object that stands for this node. */
 const wrappers = [];
 /** Tag name -> class. */
@@ -725,8 +739,8 @@ class ElementMembers {
     return this.matches('a[href], button, input, select, textarea, iframe') ? 0 : -1;
   }
   set tabIndex(value) { this.setAttribute('tabindex', value); }
-  focus() {}
-  blur() {}
+  focus() { moveFocus(this); }
+  blur() { if (focusedElement() === this) moveFocus(null); }
 }
 
 const datasetAttribute = (name) => (

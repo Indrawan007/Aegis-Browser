@@ -12,6 +12,7 @@
 //! and capture/bubble dispatch are provided by [`Event`] and the listener
 //! methods on [`Document`].
 
+mod controls;
 mod dirty;
 mod document;
 mod error;
@@ -20,6 +21,7 @@ mod events;
 mod id;
 mod node;
 
+pub use controls::{ControlKind, Focus, TextSelection};
 pub use dirty::DirtyFlags;
 pub use document::{Ancestors, Descendants, Document, DocumentLifecycle};
 pub use error::DomError;

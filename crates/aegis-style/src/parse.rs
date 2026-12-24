@@ -27,6 +27,8 @@ pub enum Longhand {
     Opacity,
     Visibility,
     PointerEvents,
+    Appearance,
+    Outline,
     ZIndex,
     Transform,
     Translate,
@@ -117,6 +119,8 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::Opacity,
     Longhand::Visibility,
     Longhand::PointerEvents,
+    Longhand::Appearance,
+    Longhand::Outline,
     Longhand::ZIndex,
     Longhand::Transform,
     Longhand::Translate,
@@ -261,6 +265,8 @@ impl Longhand {
             "column-gap" => Self::ColumnGap,
             "visibility" => Self::Visibility,
             "pointer-events" => Self::PointerEvents,
+            "appearance" | "-webkit-appearance" | "-moz-appearance" => Self::Appearance,
+            "outline" | "outline-style" | "outline-width" => Self::Outline,
             "z-index" => Self::ZIndex,
             "transform" | "-webkit-transform" => Self::Transform,
             "translate" => Self::Translate,
@@ -413,6 +419,10 @@ pub enum SpecifiedValue {
     Visibility(bool),
     /// Whether the mouse pointer finds the element.
     PointerEvents(bool),
+    /// Whether a form control is drawn by the browser.
+    Appearance(bool),
+    /// Whether an element that has the focus gets a frame.
+    Outline(bool),
     /// `None` stands for `auto`.
     ZIndex(Option<i32>),
     Transform(Option<SpecifiedTranslations>),
@@ -925,6 +935,23 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         Longhand::PointerEvents => {
             let value = parse_ident(values)?;
             SpecifiedValue::PointerEvents(!value.eq_ignore_ascii_case("none"))
+        }
+        Longhand::Appearance => {
+            SpecifiedValue::Appearance(!parse_ident(values)?.eq_ignore_ascii_case("none"))
+        }
+        Longhand::Outline => {
+            let is_nothing = |value: &ComponentValue| match value.as_ident() {
+                Some(name) => {
+                    name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("transparent")
+                }
+                None => matches!(
+                    value,
+                    ComponentValue::Token(
+                        Token::Number { value: 0.0, .. } | Token::Dimension { value: 0.0, .. }
+                    )
+                ),
+            };
+            SpecifiedValue::Outline(!values.iter().any(is_nothing))
         }
         Longhand::ZIndex => {
             let is_auto = parse_ident(values).is_some_and(|it| it.eq_ignore_ascii_case("auto"));

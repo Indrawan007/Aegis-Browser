@@ -27,7 +27,8 @@ database directly; access is intended to go through browser-mediated IPC.
     ignored when `Max-Age` is present/no RFC-date parser yet).
   - `cookies_for_url_with_context` evaluates SameSite using
     `CookieRequestContext` (cross-site subresource blocked for Lax/Strict; Lax
-    allowed for safe top-level cross-site navigation).
+    allowed for safe top-level cross-site navigation). A form that another site
+    sends with POST gets neither.
 - **FR-STORAGE-005 Site-specific deletion**: `delete_partition`,
   `delete_site_data` (all partitions/permissions/events for a top-level site),
   and `clear_all`.
@@ -61,7 +62,8 @@ and localStorage.
 - `aegis-browser` provides an initial `StorageCookieStore` adapter and
   `BrowserNetwork` coordinator (privacy decision -> authorized network request
   -> cookie attach/store, controlled GET/HEAD redirect follow-up with policy
-  re-check, HTTPS-downgrade block). This is library glue, not a running browser
+  re-check, HTTPS-downgrade block). After a form was sent with POST, 301, 302, and
+  303 lead to a GET, and 307 and 308 send the form again. This is library glue, not a running browser
   process.
 - No history/session DB API yet (schema slots planned by architecture).
 - No IPC/storage-service thread wrapper yet; `StorageService` is a synchronous

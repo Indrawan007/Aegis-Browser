@@ -26,7 +26,9 @@ use aegis_webapi::{
 };
 
 use crate::data_url;
-use crate::view::{find_link, scroll_to_fragment, scroll_to_node, view_of};
+use crate::view::{
+    choices_of, find_link, scroll_to_fragment, scroll_to_node, text_field_of, view_of,
+};
 
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
@@ -333,7 +335,7 @@ fn decode_text(bytes: &[u8]) -> String {
 }
 
 /// A page with its scripts, which live as long as the page.
-struct OpenPage {
+pub(crate) struct OpenPage {
     /// The address that relative ones refer to.
     url: Url,
     /// The address that the user sees. Scripts can change it.
@@ -341,7 +343,7 @@ struct OpenPage {
     browser: Rc<RefCell<Browser>>,
     context: WebContext,
     /// Has the document while no scripts run.
-    renderer: Renderer,
+    pub(crate) renderer: Renderer,
     stylesheets: HashMap<Url, Option<Arc<LinkedStylesheet>>>,
     images: ImageCache,
     /// The addresses in `<img>` elements whose images are shown, or failed.
@@ -353,6 +355,10 @@ struct OpenPage {
     /// Files arrived, or others can be necessary now.
     needs_files: bool,
     navigations: Vec<Navigation>,
+    /// The list whose options the browser shows, or did.
+    open_select: Option<NodeId>,
+    /// Text for the clipboard.
+    pub(crate) copied: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -390,6 +396,8 @@ impl OpenPage {
             fetches: Vec::new(),
             needs_files: true,
             navigations: Vec::new(),
+            open_select: None,
+            copied: None,
             warnings: Vec::new(),
         };
         open.move_document();
@@ -426,7 +434,7 @@ impl OpenPage {
     }
 
     /// Do something that can run scripts.
-    fn with_scripts<T>(&mut self, work: impl FnOnce(&mut WebContext) -> T) -> T {
+    pub(crate) fn with_scripts<T>(&mut self, work: impl FnOnce(&mut WebContext) -> T) -> T {
         self.move_document();
         let result = work(&mut self.context);
         self.move_document();
@@ -451,7 +459,17 @@ impl OpenPage {
                     document.document_element()
                 });
                 if let Some(target) = target {
-                    self.with_scripts(|context| context.click(target, x, y));
+                    let place = self.renderer.text_place_at(target, x, y);
+                    self.with_scripts(|context| context.click(target, x, y, place));
+                }
+            }
+            Action::Press(keys) => keys.iter().for_each(|key| self.press(key)),
+            Action::Type(text) => self.type_text(&text),
+            Action::Paste(text) => self.paste(&text),
+            Action::Copy { cut } => self.copy(cut),
+            Action::Choose(option) => {
+                if let Some(select) = self.open_select {
+                    self.with_scripts(|context| context.choose_option(select, option));
                 }
             }
         }
@@ -760,6 +778,12 @@ impl OpenPage {
         let wishes = PageWishes {
             continue_ms: continue_ms.map(|wait| u32::try_from(wait).unwrap_or(u32::MAX)),
             navigations: std::mem::take(&mut self.navigations),
+            text_field: text_field_of(&self.renderer),
+            choices: self.context.take_open_select().and_then(|select| {
+                self.open_select = Some(select);
+                choices_of(&self.renderer, select)
+            }),
+            copied: self.copied.take(),
         };
         let mut warnings = self.context.take_errors();
         warnings.append(&mut self.warnings);

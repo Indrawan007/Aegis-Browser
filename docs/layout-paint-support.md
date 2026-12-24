@@ -163,6 +163,12 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ### Inline formatting (FR-LAYOUT-003)
 
+- Kotak di dalam baris (gambar, `inline-block`, isian formulir) berdiri di garis dasar teks, atau
+  mengikuti `vertical-align` `top`, `middle`, dan `bottom`.
+- Isian formulir digambar sendiri: teks dengan kursor dan pilihannya, `placeholder`, titik-titik
+  kata sandi, kotak centang, radio, dan `<select>`. Ukurannya mengikuti `size`, `cols`, dan
+  `rows`. Teks yang lebih panjang dari kolomnya tergulir mengikuti kursor. `<select>` yang
+  menampilkan beberapa pilihan (`multiple`, `size`) digambar sebagai daftar biasa.
 - Text dipecah menjadi kata; spasi beruntun/leading/trailing di-collapse.
   `white-space` mendukung `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`, dan
   `break-spaces` (sama dengan `pre-wrap`). Tab berhenti tiap 8 karakter spasi.
@@ -357,7 +363,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 ## 4. Batasan dan deviasi yang diketahui
 
 - Belum ada `object-fit`, `tab-size`, `overflow-wrap`, `text-overflow`,
-  `vertical-align` di luar tabel, putaran dan skala `transform`,
+  `vertical-align` untuk teks dan dengan panjang, putaran dan skala `transform`,
   pseudo-element, atau animasi/transition.
 - Static position untuk absolute/fixed dengan inset `auto` belum menghitung
   posisi flow asli; nilainya memakai origin containing block.

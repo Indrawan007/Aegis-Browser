@@ -19,6 +19,7 @@ mod limits;
 mod text;
 mod tree;
 
+pub use builder::{SELECT_ARROW_WIDTH, text_directions};
 pub use error::LayoutError;
 pub use geometry::{Edges, Viewport, sanitize_extent};
 pub use limits::LayoutLimits;
