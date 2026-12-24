@@ -10,6 +10,7 @@ mod layers;
 mod logical;
 mod matching;
 mod parse;
+mod rules;
 mod serialize;
 mod transform;
 

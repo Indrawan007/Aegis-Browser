@@ -72,6 +72,7 @@ pub struct Renderer {
     author_css: Vec<String>,
     document: Option<Document>,
     styles: Option<StyledDocument>,
+    pub diag: String,
     layout: Option<LayoutTree>,
     frame: Option<CompositorFrame>,
     /// Where the elements in `frame` are.
@@ -106,6 +107,7 @@ impl Renderer {
             author_css: Vec::new(),
             document: None,
             styles: None,
+            diag: String::new(),
             layout: None,
             frame: None,
             hits: Hits::default(),
@@ -349,7 +351,9 @@ impl Renderer {
         let mut update = RenderUpdate::default();
 
         if self.styles.is_none() || dirty.contains(DirtyFlags::STYLE) {
+            let t = std::time::Instant::now();
             self.styles = Some(self.compute_styles()?);
+            self.diag = format!("styles {:?}", t.elapsed());
             update.restyled = true;
         }
 
@@ -360,6 +364,7 @@ impl Renderer {
                     layout.scroll_offsets().collect::<Vec<_>>(),
                 )
             });
+            let t = std::time::Instant::now();
             let new_layout = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
                 let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
@@ -372,6 +377,7 @@ impl Renderer {
             };
             self.layout = Some(restore_scroll(new_layout, previous_scroll));
             self.layout_version += 1;
+            self.diag.push_str(&format!(" layout {:?}", t.elapsed()));
             update.relaid_out = true;
         }
 

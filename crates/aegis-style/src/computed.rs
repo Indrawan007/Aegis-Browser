@@ -767,7 +767,7 @@ pub struct ComputedStyle {
     pub row_gap: PaddingValue,
     pub column_gap: PaddingValue,
     /// Resolved custom properties inherited from ancestors plus own values.
-    pub custom_properties: BTreeMap<String, String>,
+    pub custom_properties: Arc<BTreeMap<String, String>>,
 }
 
 impl ComputedStyle {
@@ -876,7 +876,7 @@ impl ComputedStyle {
             grid_auto_flow: GridAutoFlow::Row,
             row_gap: PaddingValue::Px(0.0),
             column_gap: PaddingValue::Px(0.0),
-            custom_properties: BTreeMap::new(),
+            custom_properties: Arc::default(),
         }
     }
 }

@@ -635,7 +635,13 @@ impl Painter<'_> {
                 };
                 let child = self.layout.get(child);
                 if let Some(child) = child.filter(|child| child.kind == BoxKind::Inline) {
-                    stack.push((child.id, child.children.iter()));
+                    // Boxes that do not show do not separate anything.
+                    let container = if self.shows_itself(child) {
+                        child.id
+                    } else {
+                        container
+                    };
+                    stack.push((container, child.children.iter()));
                     continue;
                 }
                 let next = child
@@ -655,6 +661,18 @@ impl Painter<'_> {
             finish(current);
         }
         strokes
+    }
+
+    /// Whether an inline box can hide what is behind it, or is painted as a group.
+    fn shows_itself(&self, layout_box: &LayoutBox) -> bool {
+        let style = layout_box.node.and_then(|node| self.styles.get(node));
+        style.is_some_and(|style| {
+            style.background_color.a > 0
+                || style.background.has_images()
+                || style.mask.has_images()
+                || layout_box.border.vertical() > 0.0
+                || style.opacity < 1.0
+        })
     }
 
     fn paint_strokes(

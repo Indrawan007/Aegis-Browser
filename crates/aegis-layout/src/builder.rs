@@ -15,8 +15,7 @@ use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
     AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display,
     FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
-    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize,
-    WhiteSpace,
+    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, WhiteSpace,
 };
 
 use crate::ImageSizes;

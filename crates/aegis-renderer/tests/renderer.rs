@@ -638,7 +638,7 @@ fn inline_backgrounds_and_borders_are_painted_behind_text_decorations() {
     let part = layout
         .boxes()
         .iter()
-        .find(|layout_box| layout_box.kind == BoxKind::Inline)
+        .rfind(|layout_box| layout_box.kind == BoxKind::Inline)
         .expect("inline box");
     let image = page.rasterize().expect("raster");
     let y = (part.rect.y + 5.0) as u32;

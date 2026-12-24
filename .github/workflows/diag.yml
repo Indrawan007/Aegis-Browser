@@ -50,6 +50,8 @@ jobs:
           grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt | awk '{p+=$4;f+=$6} END{print "passed",p,"failed",f}' >> k.txt; python3 .github/emit.py test k.txt
   release:
     runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C force-frame-pointers=yes
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -76,7 +78,10 @@ jobs:
       - if: always()
         run: |
           (time timeout 200 cargo run --release -p aegis-snapshot -- https://id.wikipedia.org/wiki/Makassar w.png --width 1100 --height 760) > o.txt 2>&1 || true
-          grep -v Compiling o.txt | cut -c1-200 > k.txt; python3 .github/emit.py wiki k.txt
+          sudo apt-get install -y linux-tools-common linux-tools-generic linux-tools-$(uname -r) >/dev/null 2>&1 || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 >/dev/null
+          perf record -F 400 -g -o p.data target/release/aegis-snapshot https://id.wikipedia.org/wiki/Makassar w.png --width 1100 --height 760 >/dev/null 2>&1 || true
+          grep -v Compiling o.txt | cut -c1-200 > k.txt; perf report -i p.data --no-children -g none --percent-limit 0.6 2>/dev/null | grep -v '^#' | cut -c1-170 | head -60 >> k.txt; echo ======= >> k.txt; perf report -i p.data --children -g none --percent-limit 4 2>/dev/null | grep -v '^#' | cut -c1-170 | head -60 >> k.txt; python3 .github/emit.py wiki k.txt
       - run: python3 .github/emit.py shot1png w1.b 0
       - run: python3 .github/emit.py shot1bpng w1.b 1
       - run: python3 .github/emit.py shot1cpng w1.b 2
