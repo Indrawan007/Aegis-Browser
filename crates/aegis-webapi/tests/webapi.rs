@@ -1509,6 +1509,18 @@ fn forms_are_sent_like_the_markup_says() {
         "{body}"
     );
 
+    ctx.eval(
+        "const form = document.forms.f;
+         log.push(form === $('f'), form.q.value, form.e.value, form[0].id, form.nothing,
+           form instanceof HTMLElement, document.forms.other);",
+    )
+    .expect("names");
+    assert_eq!(log(&mut ctx), "true a b&ü 2 q  true ");
+    let mut submit = |script: &str| {
+        ctx.eval(script).expect("script");
+        click(&mut ctx, "go");
+        ctx.take_navigations()
+    };
     // A rule is broken, and then a script takes care of it.
     assert_eq!(submit("$('q').value = ''"), []);
     let script = "$('q').value = '1';

@@ -11,11 +11,11 @@ go() { xdotool key ctrl+l; sleep 1; xdotool type "$1"; xdotool key Return; sleep
 $B localhost:8000/form.html > win.log 2>&1 &
 P=$!
 sleep 4; wmctrl -r :ACTIVE: -b add,maximized_vert,maximized_horz; sleep 2
-w "Budi Santosa"; k Tab; w "rahasia"; k Tab; k space; k Down; t 1
-k Down Return; k Tab; k space; k Tab; k Right; k Tab; w "Halo dari"; k Return; w "Makassar"; k shift+Home; t 2
-k End; k Tab; k Return; sleep 2; t 3
-go "https://www.wikipedia.org" 8; w "Makassar"; k Return; sleep 12; t 4
-go "https://html.duckduckgo.com/html/" 8; w "rust browser"; k Return; sleep 10; t 5
-go "https://news.ycombinator.com/login" 6; k Tab; w "coba"; import -window root wshot6.png
+c() { xdotool mousemove $1 $2; sleep 0.3; xdotool click 1; sleep 1.2; }
+c 500 200; w "Siti"; c 500 360; sleep 0.5; xdotool mousemove 400 443; sleep 0.5; t 1; c 400 443; c 300 405; c 460 405; c 500 480; w "satu dua"; t 2
+c 320 577; sleep 1; t 3
+go "https://en.wikipedia.org/wiki/Makassar" 14; c 781 96; sleep 1; w "sulawesi sel"; sleep 6; t 4
+go "https://old-search.marginalia.nu/" 8; w "rust browser engine"; k Return; sleep 10; t 5
+go "https://id.wikipedia.org/w/index.php?title=Istimewa:Masuk_log" 12; k Tab; import -window root wshot6.png
 wmctrl -c :ACTIVE:; sleep 2; kill -0 $P 2>/dev/null && echo "had to kill" && kill $P; sleep 1
 echo "left $(ps aux | grep -c '[p]age-process')"; head -20 win.log

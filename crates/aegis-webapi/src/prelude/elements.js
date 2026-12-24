@@ -275,6 +275,21 @@ Object.defineProperties(HTMLFormElement.prototype, Object.getOwnPropertyDescript
     for (const control of controlsOf(this)) host.resetControl(handleOf(control));
   },
 }));
+// Such as `form.user` for the control with this name.
+findProperties(HTMLFormElement.prototype, (form, name) => {
+  const { elements } = form;
+  if (/^\d+$/.test(name)) return elements[name];
+  const found = elements.filter((control) => control.id === name || control.name === name);
+  if (found.length < 2) return found[0];
+  // Radio buttons have one value together.
+  Object.defineProperty(found, 'value', {
+    get() { return this.find((control) => control.checked)?.value ?? ''; },
+    set(value) {
+      for (const control of this) if (control.value === String(value)) control.checked = true;
+    },
+  });
+  return found;
+});
 
 const defineControl = (name, tags, attributes) => {
   const ControlClass = defineElement(name, tags, attributes);

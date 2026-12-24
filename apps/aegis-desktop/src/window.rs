@@ -361,6 +361,8 @@ impl BrowserWindow {
         self.history.take(loading.step, url, loading.document);
         self.has_clicked = false;
         self.error = None;
+        // The page may have no title.
+        context.send_viewport_cmd(ViewportCommand::Title("Aegis".into()));
         self.shown = Some(Shown {
             tab: loading.tab,
             view: PageView::default(),
