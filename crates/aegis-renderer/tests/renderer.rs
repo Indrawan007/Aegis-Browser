@@ -1551,3 +1551,107 @@ fn images_fit_into_their_boxes() {
         assert_eq!(pixels(large, places), [Rgba::WHITE, RED, BLUE]);
     }
 }
+
+#[test]
+fn round_corners_cut_the_box_and_its_content() {
+    let render = |html: &str, css: &str| {
+        let css = format!("body {{ margin: 0 }} div {{ width: 40px; height: 40px }} {css}");
+        let mut renderer = renderer(html, &css, 60.0, 60.0);
+        renderer.render().expect("render");
+        renderer
+    };
+    let html = "<body id=body><div id=a><div id=b></div></div>";
+    let places = [(2, 2), (20, 1), (37, 2), (20, 20), (2, 37), (37, 37)];
+    let round = "#a { border-radius: 50%; background: red }";
+    assert_eq!(colors(&render(html, round), places), ".r.r..");
+    let one = "#a { border-radius: 20px 0 / 20px; background: linear-gradient(red, red) }";
+    assert_eq!(colors(&render(html, one), places), ".rrrr.");
+    // The content covers the corners unless the box cuts it off.
+    let square = "#a { border-radius: 50% } #b { background: red }";
+    assert_eq!(colors(&render(html, square), places), "rrrrrr");
+    let cut = format!("{square} #a {{ overflow: hidden }}");
+    assert_eq!(colors(&render(html, &cut), places), ".r.r..");
+    // That holds for positioned content, too.
+    let layered = format!("{cut} #a, #b {{ position: relative }}");
+    assert_eq!(colors(&render(html, &layered), places), ".r.r..");
+    // The border stays visible. Its inner edge is round as well.
+    let border = "#a { box-sizing: border-box; border: 5px solid blue; border-radius: 50%;
+                       overflow: hidden } #b { background: red }";
+    let renderer = render(html, border);
+    assert_eq!(colors(&renderer, places), ".b.r..");
+    assert_eq!(colors(&renderer, [(2, 20), (37, 20), (20, 7), (8, 8)]), "bbrb");
+
+    // The mouse pointer does not find what is cut off.
+    let renderer = render(html, &cut);
+    assert_eq!(id_at(&renderer, 20.0, 20.0), "b");
+    assert_eq!(id_at(&renderer, 2.0, 2.0), "body");
+    let renderer = render(html, round);
+    assert_eq!(id_at(&renderer, 1.0, 38.0), "b");
+
+    // Images do not need `overflow`.
+    let image = "<body><img id=a style='display: block; border-radius: 50%'>";
+    let renderer = render(image, "img { width: 40px; height: 40px }");
+    assert_eq!(colors(&renderer, places), ".?.?..");
+
+    // An inline element on two lines is round at its ends.
+    let lines = "<body><span id=a>&nbsp;&nbsp;<br>&nbsp;&nbsp;</span>";
+    let css = "body { font: 20px/30px sans-serif } span { background: red; border-radius: 9px }";
+    let renderer = render(lines, css);
+    let boxes: Vec<_> = {
+        let layout = renderer.layout().expect("layout");
+        let node = renderer.document().expect("document").get_element_by_id("a");
+        let boxes = layout.boxes_for_node(node.expect("span"));
+        boxes.map(|part| part.rect).collect()
+    };
+    let corners = |rect: aegis_core::Rect| {
+        let (left, right) = (rect.x as u32 + 1, rect.right() as u32 - 2);
+        let (top, bottom) = (rect.y as u32 + 1, rect.bottom() as u32 - 2);
+        let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
+        colors(&renderer, corners)
+    };
+    assert_eq!(boxes.len(), 2);
+    assert_eq!([corners(boxes[0]), corners(boxes[1])], [".rr.", "r..r"]);
+}
+
+#[test]
+fn shadows_and_gradients_are_painted() {
+    let render = |css: &str| {
+        let css = format!(
+            "body {{ margin: 0 }}
+             div {{ position: absolute; left: 10px; top: 10px; width: 20px; height: 20px; {css} }}"
+        );
+        let mut renderer = renderer("<div></div>", &css, 60.0, 60.0);
+        renderer.render().expect("render");
+        renderer
+    };
+    let places = [(8, 20), (12, 20), (20, 20), (28, 20), (32, 20), (36, 20)];
+    let shadow = |css: &str| colors(&render(css), places);
+    // Nothing shows behind the box, even if it is transparent.
+    assert_eq!(shadow("box-shadow: 4px 0 red"), "....r.");
+    assert_eq!(shadow("box-shadow: 0 0 0 4px red"), "r...r.");
+    // The first shadow is on top.
+    assert_eq!(shadow("box-shadow: 0 0 0 4px red, 0 0 0 10px blue"), "r...rb");
+    assert_eq!(shadow("box-shadow: inset 5px 0 red"), ".r....");
+    let both = "background: green; box-shadow: inset 0 0 0 4px red, 4px 0 blue";
+    assert_eq!(shadow(both), ".rgrb.");
+    assert_eq!(shadow("box-shadow: 0 0 6px 2px red"), "?...??");
+
+    let halves = "linear-gradient(to right, red 50%, blue 50%)";
+    assert_eq!(shadow(&format!("background: {halves}")), ".rbb..");
+    assert_eq!(shadow(&format!("background: {halves} 0 / 10px 100%")), ".rrb..");
+    assert_eq!(
+        shadow(&format!("background: {halves} 0 / 10px 100% no-repeat green")),
+        ".rgg.."
+    );
+    let radial = "background: radial-gradient(circle 5px, red 99%, blue)";
+    assert_eq!(shadow(radial), ".brb..");
+    let conic = "background: conic-gradient(red 50%, blue 0)";
+    assert_eq!(shadow(conic), ".brr..");
+    let mask = "background: red; mask: linear-gradient(to right, #000 50%, #0000 50%)";
+    assert_eq!(shadow(mask), ".r....");
+    // Gradients are not requested.
+    let css = "div { background: linear-gradient(red, blue), url(a.png) }";
+    let mut renderer = renderer("<div>a</div>", css, 60.0, 60.0);
+    renderer.render().expect("render");
+    assert_eq!(renderer.missing_style_images().len(), 1);
+}

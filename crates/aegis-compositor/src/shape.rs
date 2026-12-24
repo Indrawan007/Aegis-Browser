@@ -87,12 +87,15 @@ impl RoundRect {
         let Rect { x, y, .. } = self.rect;
         (x..self.rect.right()).contains(&point.x)
             && (y..self.rect.bottom()).contains(&point.y)
-            && self.corner_at(point.x, point.y).is_none_or(|(x, y, radius)| {
-                (x / radius.width).powi(2) + (y / radius.height).powi(2) <= 1.0
-            })
+            && self
+                .corner_at(point.x, point.y)
+                .is_none_or(|(x, y, radius)| {
+                    (x / radius.width).powi(2) + (y / radius.height).powi(2) <= 1.0
+                })
     }
 
-    pub(crate) fn transformed(self, transform: Transform) -> Self {
+    #[must_use]
+    pub fn transformed(self, transform: Transform) -> Self {
         let mut radii = self.radii.map(|radius| Size {
             width: radius.width * transform.scale_x.abs(),
             height: radius.height * transform.scale_y.abs(),
@@ -163,7 +166,11 @@ impl RoundRect {
         let from_top = y - self.rect.y;
         let from_bottom = self.rect.bottom() - y - 1.0;
         let reach = |top: Size, bottom: Size| {
-            let top = if from_top < top.height { top.width } else { 0.0 };
+            let top = if from_top < top.height {
+                top.width
+            } else {
+                0.0
+            };
             let is_low = from_bottom < bottom.height;
             top.max(if is_low { bottom.width } else { 0.0 })
         };

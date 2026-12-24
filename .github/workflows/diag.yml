@@ -49,7 +49,6 @@ jobs:
           cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
           grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt | awk '{p+=$4;f+=$6} END{print "passed",p,"failed",f}' >> k.txt; python3 .github/emit.py test k.txt
   release:
-    if: false
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -C force-frame-pointers=yes
@@ -78,7 +77,7 @@ jobs:
               for q in range(90,20,-5):
                   i.save(f,'JPEG',quality=q,optimize=True)
                   if os.path.getsize(f)<50000: break"
-          base64 -w0 wshot4.png > w1.b; base64 -w0 wshot3.png > w2.b; touch w3.b w4.b w5.b w6.b
+          base64 -w0 wshot1.png > w1.b; base64 -w0 wshot4.png > w2.b; touch w3.b w4.b w5.b w6.b
       - run: python3 .github/emit.py shot1png w1.b 0
       - run: python3 .github/emit.py shot1bpng w1.b 1
       - run: python3 .github/emit.py shot1cpng w1.b 2

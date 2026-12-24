@@ -787,7 +787,15 @@ fn round_borders_follow_the_corners() {
         styles: [BorderStyle::Solid; 4],
     });
     let image = draw_square(list);
-    let places = [(1, 1), (20, 2), (37, 20), (20, 37), (2, 20), (20, 20), (20, 6)];
+    let places = [
+        (1, 1),
+        (20, 2),
+        (37, 20),
+        (20, 37),
+        (2, 20),
+        (20, 20),
+        (20, 6),
+    ];
     assert_eq!(
         pixels(&image, &places),
         [Rgba::WHITE, RED, BLUE, RED, BLUE, Rgba::WHITE, Rgba::WHITE]
@@ -812,7 +820,10 @@ fn shadows_show_only_on_one_side_of_the_box() {
     };
     let image = draw(outline.moved(4.0, 4.0), 0.0, false);
     assert_eq!(
-        pixels(&image, &[(5, 5), (20, 20), (29, 29), (32, 20), (20, 32), (35, 35)]),
+        pixels(
+            &image,
+            &[(5, 5), (20, 20), (29, 29), (32, 20), (20, 32), (35, 35)]
+        ),
         [
             Rgba::WHITE,
             Rgba::WHITE,
@@ -823,9 +834,17 @@ fn shadows_show_only_on_one_side_of_the_box() {
         ]
     );
     let image = draw(outline, 3.0, false);
-    let shades: Vec<u8> = (30..40).filter_map(|x| Some(image.pixel(x, 20)?.r)).collect();
-    assert!(shades.windows(2).all(|pair| pair[0] <= pair[1]), "{shades:?}");
-    assert!((120..180).contains(&shades[0]) && shades[9] == 255, "{shades:?}");
+    let shades: Vec<u8> = (30..40)
+        .filter_map(|x| Some(image.pixel(x, 20)?.r))
+        .collect();
+    assert!(
+        shades.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{shades:?}"
+    );
+    assert!(
+        (120..180).contains(&shades[0]) && shades[9] == 255,
+        "{shades:?}"
+    );
     assert_eq!(image.pixel(20, 20), Some(Rgba::WHITE));
 
     let image = draw(outline.inset([4.0; 4]), 0.0, true);

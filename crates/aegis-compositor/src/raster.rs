@@ -264,12 +264,9 @@ impl Clip {
             self.rect.height,
         );
         // The outermost shape comes first.
-        let clip = shapes
-            .iter()
-            .rev()
-            .fold(Self::from(rect), |clip, shape| {
-                clip.within_shape(shape.moved(x, y))
-            });
+        let clip = shapes.iter().rev().fold(Self::from(rect), |clip, shape| {
+            clip.within_shape(shape.moved(x, y))
+        });
         Self { rect, ..clip }
     }
 
@@ -314,7 +311,11 @@ fn paint_items(
             }
             DisplayItem::Shadow(shadow) => paint_shadow(image, state, shadow),
             DisplayItem::Border(border) => {
-                if border.radii.iter().any(|it| it.width > 0.0 && it.height > 0.0) {
+                if border
+                    .radii
+                    .iter()
+                    .any(|it| it.width > 0.0 && it.height > 0.0)
+                {
                     paint_round_border(image, state, border);
                 } else {
                     paint_border(image, state, border);
@@ -459,21 +460,21 @@ fn paint_group(
 fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Option<Rect> {
     let mut area = None;
     visit_items(items, transform, clip, |item, transform, clip| {
-        let rect =
-            match item {
-                DisplayItem::FillRect { rect, .. }
-                | DisplayItem::FillRound {
-                    shape: RoundRect { rect, .. },
-                    ..
-                }
-                | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
-                DisplayItem::Shadow(shadow) => shadow.bounds(),
-                // The edges are snapped to whole pixels.
-                DisplayItem::Image { rect, .. }
-                | DisplayItem::Pattern(ImagePattern { rect, .. }) => outset(*rect, 1.0),
-                DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
-                _ => return,
-            };
+        let rect = match item {
+            DisplayItem::FillRect { rect, .. }
+            | DisplayItem::FillRound {
+                shape: RoundRect { rect, .. },
+                ..
+            }
+            | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
+            DisplayItem::Shadow(shadow) => shadow.bounds(),
+            // The edges are snapped to whole pixels.
+            DisplayItem::Image { rect, .. } | DisplayItem::Pattern(ImagePattern { rect, .. }) => {
+                outset(*rect, 1.0)
+            }
+            DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
+            _ => return,
+        };
         union_rect(&mut area, intersect(transform.apply_rect(rect), clip));
     });
     area
@@ -746,7 +747,8 @@ fn visit_pixels(
     if area.is_empty() {
         return;
     }
-    let columns = area.x.floor().max(0.0) as i32..area.right().ceil().min(image.width as f32) as i32;
+    let columns =
+        area.x.floor().max(0.0) as i32..area.right().ceil().min(image.width as f32) as i32;
     let rows = area.y.floor().max(0.0) as i32..area.bottom().ceil().min(image.height as f32) as i32;
     for y in rows {
         let gap = skipped.and_then(|shape| shape.solid_span(y as f32));
@@ -773,9 +775,9 @@ fn paint_shadow(image: &mut RasterImage, state: &PaintState, shadow: &PaintShado
     let shape = shadow.shape.transformed(state.transform);
     let scale = (state.transform.scale_x.abs() + state.transform.scale_y.abs()) / 2.0;
     let area = state.transform.apply_rect(shadow.bounds());
-    let mut current: Option<(f32, BlurredRow)> = None;
+    let mut current: Option<(f32, BlurredRow<'_>)> = None;
     // Nothing shows behind the box.
-    let hidden = Some(&outline).filter(|_| !shadow.inset);
+    let hidden = (!shadow.inset).then_some(&outline);
     visit_pixels(image, state, area, hidden, |x, y| {
         let inside = outline.coverage(x, y);
         let visible = if shadow.inset { inside } else { 1.0 - inside };
@@ -784,7 +786,11 @@ fn paint_shadow(image: &mut RasterImage, state: &PaintState, shadow: &PaintShado
         }
         let row = match &mut current {
             Some((row_y, row)) if *row_y == y => row,
-            other => &mut other.insert((y, BlurredRow::new(&shape, shadow.blur * scale, y))).1,
+            other => {
+                &mut other
+                    .insert((y, BlurredRow::new(&shape, shadow.blur * scale, y)))
+                    .1
+            }
         };
         let dark = row.coverage(x);
         let dark = if shadow.inset { 1.0 - dark } else { dark };
@@ -851,12 +857,10 @@ fn paint_round_border(image: &mut RasterImage, state: &PaintState, border: &Pain
             rect.bottom() - middle_y,
             middle_x - rect.x,
         ];
-        let side = (0..4)
-            .filter(|&side| widths[side] > 0.0)
-            .min_by(|&a, &b| {
-                let depth = |side: usize| distances[side] / widths[side];
-                depth(a).total_cmp(&depth(b))
-            })?;
+        let side = (0..4).filter(|&side| widths[side] > 0.0).min_by(|&a, &b| {
+            let depth = |side: usize| distances[side] / widths[side];
+            depth(a).total_cmp(&depth(b))
+        })?;
         let color = border.colors[side];
         match border.styles[side] {
             BorderStyle::None => None,
@@ -1147,7 +1151,13 @@ fn fill_rect(image: &mut RasterImage, clip: Option<&Clip>, rect: Rect, color: Rg
             let overlap = intersect(pixel, rect);
             let coverage = overlap.width * overlap.height;
             if coverage > 0.0 {
-                blend_pixel(image, px, py, color, coverage * clip.corner_coverage(px, py));
+                blend_pixel(
+                    image,
+                    px,
+                    py,
+                    color,
+                    coverage * clip.corner_coverage(px, py),
+                );
             }
         }
     }

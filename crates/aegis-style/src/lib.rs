@@ -6,12 +6,14 @@
 //! inheritance, CSS custom properties, media queries, and produces typed
 //! [`ComputedStyle`] values for layout and paint.
 
+mod gradient;
 mod layers;
 mod logical;
 mod matching;
 mod parse;
 mod rules;
 mod serialize;
+mod shadow;
 mod transform;
 
 pub mod computed;
@@ -25,11 +27,13 @@ pub use computed::{
     TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 pub use engine::{StyleEngine, StyledDocument};
+pub use gradient::{Gradient, GradientShape, GradientSize, GradientStop};
 pub use layers::{
-    BoxArea, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize, ImageUrl,
+    BoxArea, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize, ImageUrl, LayerImage,
 };
 pub use matching::matches_selector;
 pub use serialize::{COMPUTED_PROPERTIES, UsedSizes};
+pub use shadow::BoxShadow;
 
 use aegis_dom::NodeId;
 

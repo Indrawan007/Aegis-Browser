@@ -3,11 +3,12 @@
 
 use std::sync::{Arc, LazyLock};
 
-use aegis_css::{ComponentValue, LengthContext, LengthPercentage, Token};
+use aegis_css::{Color, ComponentValue, LengthContext, LengthPercentage, Token};
 use aegis_css::{parse_ident, parser::trim_whitespace as trim};
 
 use crate::computed::{MarginValue, Size};
 use crate::engine::{resolve_distance, resolve_size};
+use crate::gradient::{Gradient, SpecifiedGradient};
 use crate::parse::{
     Longhand, SpecifiedColor, SpecifiedSize, SpecifiedValue, parse_color_spec,
     parse_non_negative_length_percentage, whitespace_parts,
@@ -23,6 +24,24 @@ pub struct ImageUrl {
     /// Address of the stylesheet that `url` refers to. `None` stands for the
     /// document.
     pub base: Option<Arc<str>>,
+}
+
+/// The image of a layer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayerImage<G = Gradient> {
+    Url(ImageUrl),
+    Gradient(Arc<G>),
+}
+
+impl<G> LayerImage<G> {
+    /// The address of an image that has to be loaded.
+    #[must_use]
+    pub fn url(&self) -> Option<&ImageUrl> {
+        match self {
+            Self::Url(url) => Some(url),
+            Self::Gradient(_) => None,
+        }
+    }
 }
 
 /// Where an image is in the area that it is positioned in, along one axis.
@@ -70,7 +89,7 @@ pub enum BoxArea {
 /// One image with everything that applies to it.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageLayer<'a> {
-    pub image: Option<&'a ImageUrl>,
+    pub image: Option<&'a LayerImage>,
     /// Horizontal and vertical.
     pub position: [&'a ImagePosition; 2],
     pub size: &'a ImageSize,
@@ -85,7 +104,7 @@ pub struct ImageLayer<'a> {
 /// empty; a list that is shorter than `images` starts over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageLayers {
-    images: Vec<Option<ImageUrl>>,
+    images: Vec<Option<LayerImage>>,
     positions: [Vec<ImagePosition>; 2],
     sizes: Vec<ImageSize>,
     repeats: Vec<[ImageRepeat; 2]>,
@@ -155,9 +174,20 @@ impl ImageLayers {
         field: LayerField,
         value: &SpecifiedLayers,
         context: &LengthContext,
+        current: Color,
     ) {
         match (field, value) {
-            (LayerField::Image, SpecifiedLayers::Images(images)) => self.images.clone_from(images),
+            (LayerField::Image, SpecifiedLayers::Images(images)) => {
+                let images = images.iter().map(|image| {
+                    Some(match image.as_ref()? {
+                        LayerImage::Url(url) => LayerImage::Url(url.clone()),
+                        LayerImage::Gradient(gradient) => {
+                            LayerImage::Gradient(Arc::new(gradient.compute(context, current)))
+                        }
+                    })
+                });
+                self.images = images.collect();
+            }
             (LayerField::PositionX | LayerField::PositionY, SpecifiedLayers::Positions(list)) => {
                 let positions = list.iter().map(|position| position.compute(context));
                 let axis = usize::from(field == LayerField::PositionY);
@@ -246,6 +276,11 @@ impl SpecifiedPosition {
         }
     }
 
+    /// The middle of both axes.
+    pub(crate) const fn centers() -> [Self; 2] {
+        [Self::percent(50.0), Self::percent(50.0)]
+    }
+
     pub(crate) fn compute(&self, context: &LengthContext) -> ImagePosition {
         ImagePosition {
             from_end: self.from_end,
@@ -261,10 +296,12 @@ pub enum SpecifiedImageSize {
     Explicit(SpecifiedSize, SpecifiedSize),
 }
 
+pub type SpecifiedImage = LayerImage<SpecifiedGradient>;
+
 /// The value of one property for all layers. No list is empty.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpecifiedLayers {
-    Images(Vec<Option<ImageUrl>>),
+    Images(Vec<Option<SpecifiedImage>>),
     Positions(Vec<SpecifiedPosition>),
     Sizes(Vec<SpecifiedImageSize>),
     Repeats(Vec<[ImageRepeat; 2]>),
@@ -276,7 +313,9 @@ impl SpecifiedLayers {
     pub(crate) fn set_base(&mut self, base: &Arc<str>) {
         if let Self::Images(images) = self {
             for image in images.iter_mut().flatten() {
-                image.base = Some(Arc::clone(base));
+                if let LayerImage::Url(image) = image {
+                    image.base = Some(Arc::clone(base));
+                }
             }
         }
     }
@@ -286,7 +325,7 @@ impl SpecifiedLayers {
 #[derive(Debug, Default)]
 pub(crate) struct LayerShorthand {
     pub color: Option<SpecifiedColor>,
-    images: Vec<Option<ImageUrl>>,
+    images: Vec<Option<SpecifiedImage>>,
     positions: [Vec<SpecifiedPosition>; 2],
     sizes: Vec<SpecifiedImageSize>,
     repeats: Vec<[ImageRepeat; 2]>,
@@ -401,17 +440,19 @@ pub(crate) fn parse_layer_positions(
 
 /// The value of `object-position`.
 pub(crate) fn parse_object_position(values: &[ComponentValue]) -> Option<[SpecifiedPosition; 2]> {
-    let items: Option<Vec<_>> = whitespace_parts(values)
-        .into_iter()
-        .map(PositionItem::parse)
-        .collect();
+    parse_position_parts(&whitespace_parts(values))
+}
+
+/// A position whose parts are separate already.
+pub(crate) fn parse_position_parts(parts: &[&[ComponentValue]]) -> Option<[SpecifiedPosition; 2]> {
+    let items: Option<Vec<_>> = parts.iter().map(|part| PositionItem::parse(part)).collect();
     parse_position(&items?)
 }
 
 enum ImageValue {
     None,
-    Url(ImageUrl),
-    /// A valid value for an image that cannot be shown, like a gradient.
+    Image(SpecifiedImage),
+    /// A valid value for an image that cannot be shown.
     Unsupported,
 }
 
@@ -427,12 +468,24 @@ impl ImageValue {
             }
             ComponentValue::Function { name, arguments } => {
                 let name = name.to_ascii_lowercase();
+                if name.ends_with("gradient") {
+                    if let Some(gradient) = SpecifiedGradient::parse(&name, arguments) {
+                        return Some(Self::Image(LayerImage::Gradient(Arc::new(gradient))));
+                    }
+                    // Other old forms are not worth the effort.
+                    let is_old = matches!(
+                        name.as_str(),
+                        "-webkit-gradient"
+                            | "-webkit-radial-gradient"
+                            | "-webkit-repeating-radial-gradient"
+                    );
+                    return is_old.then_some(Self::Unsupported);
+                }
                 if name != "url" {
-                    let is_image = name.ends_with("gradient")
-                        || matches!(
-                            name.trim_start_matches("-webkit-"),
-                            "image-set" | "image" | "cross-fade" | "element" | "paint"
-                        );
+                    let is_image = matches!(
+                        name.trim_start_matches("-webkit-"),
+                        "image-set" | "image" | "cross-fade" | "element" | "paint"
+                    );
                     return is_image.then_some(Self::Unsupported);
                 }
                 match trim(arguments) {
@@ -450,10 +503,10 @@ impl ImageValue {
             // Refers to an element of the page.
             return Some(Self::Unsupported);
         }
-        Some(Self::Url(ImageUrl {
+        Some(Self::Image(LayerImage::Url(ImageUrl {
             url: url.into(),
             base: None,
-        }))
+        })))
     }
 }
 
@@ -464,16 +517,16 @@ fn supported_images(
     images: Vec<ImageValue>,
     kind: LayerKind,
     has_color: bool,
-) -> Option<Vec<Option<ImageUrl>>> {
+) -> Option<Vec<Option<SpecifiedImage>>> {
     let has = |wanted: fn(&ImageValue) -> bool| images.iter().any(wanted);
     if has(|image| matches!(image, ImageValue::Unsupported))
         && (kind == LayerKind::Mask
-            || !has_color && !has(|image| matches!(image, ImageValue::Url(_))))
+            || !has_color && !has(|image| matches!(image, ImageValue::Image(_))))
     {
         return None;
     }
     let images = images.into_iter().map(|image| match image {
-        ImageValue::Url(url) => Some(url),
+        ImageValue::Image(image) => Some(image),
         ImageValue::None | ImageValue::Unsupported => None,
     });
     Some(images.collect())

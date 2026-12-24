@@ -13,6 +13,21 @@ pub(crate) fn physical_declarations(
     values: &[ComponentValue],
     rtl: bool,
 ) -> Option<Vec<(String, Vec<ComponentValue>)>> {
+    // The first part of the name of a corner belongs to the lines of text.
+    if let Some(corner) = name.strip_prefix("border-") {
+        let (vertical, start) = match corner {
+            "start-start-radius" => ("top", true),
+            "start-end-radius" => ("top", false),
+            "end-start-radius" => ("bottom", true),
+            "end-end-radius" => ("bottom", false),
+            _ => ("", true),
+        };
+        if !vertical.is_empty() {
+            let side = if start == rtl { "right" } else { "left" };
+            let name = format!("border-{vertical}-{side}-radius");
+            return Some(vec![(name, values.to_vec())]);
+        }
+    }
     let (base, rest) = ["margin", "padding", "border", "inset"]
         .into_iter()
         .find_map(|base| Some((base, name.strip_prefix(base)?.strip_prefix('-')?)))?;

@@ -94,8 +94,8 @@ impl<'a> BlurredRow<'a> {
 
     fn add_slice(&mut self, top: f32, bottom: f32) {
         let middle = self.y + 0.5;
-        let weight = share_below((bottom - middle) / self.blur)
-            - share_below((top - middle) / self.blur);
+        let weight =
+            share_below((bottom - middle) / self.blur) - share_below((top - middle) / self.blur);
         if weight <= 0.0 {
             return;
         }
@@ -160,9 +160,10 @@ mod tests {
     fn shadows_without_blur_are_sharp() {
         let shape = RoundRect::from(Rect::new(1.0, 1.0, 4.0, 4.0));
         let row = BlurredRow::new(&shape, 0.0, 2.0);
-        assert_eq!([0.0, 1.0, 4.0, 5.0].map(|x| row.coverage(x)), [
-            0.0, 1.0, 1.0, 0.0
-        ]);
+        assert_eq!(
+            [0.0, 1.0, 4.0, 5.0].map(|x| row.coverage(x)),
+            [0.0, 1.0, 1.0, 0.0]
+        );
         assert_eq!(BlurredRow::new(&shape, 0.0, 0.0).coverage(2.0), 0.0);
     }
 }

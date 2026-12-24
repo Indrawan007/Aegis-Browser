@@ -283,6 +283,18 @@ fn parse_hue(group: &[&ComponentValue]) -> Option<f32> {
     }
 }
 
+/// Parse a single angle, in degrees.
+#[must_use]
+pub fn parse_angle(values: &[ComponentValue]) -> Option<f32> {
+    let [value] = trim_whitespace(values) else {
+        return None;
+    };
+    // Only zero can be without a unit.
+    let is_other_number =
+        matches!(value.as_token(), Some(Token::Number { value, .. }) if *value != 0.0);
+    parse_hue(&[value]).filter(|_| !is_other_number)
+}
+
 fn parse_percent_group(group: &[&ComponentValue]) -> Option<f32> {
     if group.len() != 1 {
         return None;
