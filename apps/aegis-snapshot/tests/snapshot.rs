@@ -1,16 +1,17 @@
 //! End-to-end tests against a local HTTP server.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Cursor, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use aegis_compositor::Rgba;
-use aegis_core::Url;
+use aegis_core::{Origin, Url};
 use aegis_page::{
-    Navigation, Page, PageError, PageSize, Session, SessionOptions, Stopper, ViewChange,
+    FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, Session, SessionOptions,
+    Stopper, ViewChange,
 };
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
 
@@ -44,12 +45,20 @@ impl Server {
             let mut head = String::new();
             while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
             let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            let length = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                let is_length = name.eq_ignore_ascii_case("content-length");
+                is_length.then(|| value.trim().parse().expect("length"))
+            });
+            let mut sent = vec![0; length.unwrap_or(0)];
+            reader.read_exact(&mut sent).expect("body");
             let route = routes.iter().find(|(candidate, _, _)| *candidate == path);
             let (status, mime, body) = match route {
                 Some((_, mime, body)) => ("200 OK", *mime, body.as_slice()),
                 None => ("404 Not Found", "text/html", &b"missing"[..]),
             };
-            log.lock().unwrap().push(path);
+            let sent = String::from_utf8_lossy(&sent);
+            log.lock().unwrap().push(path + &sent);
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
@@ -927,4 +936,127 @@ fn scripts_can_react_to_the_view() {
         .expect("resize");
     assert_eq!(page.view.scroll_y, 0);
     assert_eq!(page.image.pixel(5, 5), Some(Rgba::WHITE));
+}
+
+#[test]
+fn forms_can_be_filled_in_and_sent() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<html><head><style>* { margin: 0; padding: 0; border: 0; outline: 0 }
+             input, select { display: block; width: 100px; height: 20px; background: white }
+             #hint { height: 20px } #hint.on { background: #00ff00 }
+             :focus { background: #ff0000 }</style></head><body>
+             <form method=post action=login><input name=user><input name=code type=password>
+             <select name=s><option value=1>one<option value=2 disabled>two<option value=3>three
+             </select><div id=hint></div></form><p style='height: 900px'></p><script>
+             document.forms[0].user.oninput = (event) => {
+               hint.className = event.target.value.startsWith('né') ? 'on' : '';
+             };
+             var hint = document.getElementById('hint');
+             </script></body></html>"
+                .to_owned(),
+        ),
+        ("/login", "text/html", "<p>welcome".to_owned()),
+    ]);
+    let mut page = open(&server);
+    let color = |page: &Page, y| page.image.pixel(99, y).unwrap();
+    let press = |page: &mut Page, key| page.press(&[KeyPress::new(key)]).expect("key");
+    assert_eq!(page.text_field(), None);
+    // Nobody types yet.
+    assert!(!page.type_text("x").expect("text"));
+    assert!(press(&mut page, Key::PageDown));
+    assert!(page.view.scroll_y > 50);
+    assert!(press(&mut page, Key::Home));
+
+    assert!(page.click(50, 10).expect("click"));
+    assert_eq!(color(&page, 10), RED);
+    let field = page.text_field().expect("text field");
+    assert_eq!((field.area.y, field.is_password), (0, false));
+    assert!(page.type_text("néw").expect("text"));
+    assert_eq!(color(&page, 65), GREEN);
+    let undo = [Key::Backspace, Key::Space, Key::Left, Key::Delete].map(KeyPress::new);
+    page.press(&undo).expect("keys");
+    page.paste("\na\n").expect("paste");
+    let all = KeyPress {
+        control: true,
+        ..KeyPress::new(Key::Letter('a'))
+    };
+    page.press(&[all]).expect("key");
+    assert_eq!(page.copy(false).expect("copy").0.as_deref(), Some("néa"));
+    assert!(press(&mut page, Key::End));
+
+    assert!(press(&mut page, Key::Tab));
+    assert_eq!((color(&page, 10), color(&page, 30)), (Rgba::WHITE, RED));
+    assert!(page.text_field().expect("text field").is_password);
+    page.type_text("a&b").expect("text");
+    page.press(&[all]).expect("key");
+    // Nobody copies a password.
+    assert_eq!(page.copy(true).expect("copy").0, None);
+
+    assert!(page.take_choices().is_none());
+    page.click(50, 50).expect("click");
+    let choices = page.take_choices().expect("choices");
+    assert_eq!((choices.area.y, choices.area.height), (40, 20));
+    let labels: Vec<_> = choices.options.iter().map(|it| it.label.as_str()).collect();
+    assert_eq!(labels, ["one", "two", "three"]);
+    assert!(choices.options[0].is_selected && choices.options[1].is_disabled);
+    assert!(page.choose(2).expect("option"));
+
+    let back = KeyPress {
+        shift: true,
+        ..KeyPress::new(Key::Tab)
+    };
+    page.press(&[back, KeyPress::new(Key::Enter)]).expect("keys");
+    // There is no button, and more than one field.
+    assert!(page.take_navigations().is_empty());
+    page.click(50, 10).expect("click");
+    assert_eq!(server.requests(), ["/"]);
+}
+
+#[test]
+fn answers_to_forms_are_pages() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<body style='margin: 0'><form method=post action=/login><input name=user value=me>\
+             <button style='display: block; width: 200px; height: 50px'>x</button></form>"
+                .to_owned(),
+        ),
+        (
+            "/login",
+            "text/html",
+            "<body style='background: #00ff00'>".to_owned(),
+        ),
+    ]);
+    let mut page = open(&server);
+    page.click(5, 45).expect("click");
+    let navigations = page.take_navigations();
+    let [
+        Navigation::Submit {
+            url,
+            content_type,
+            body,
+        },
+    ] = &navigations[..]
+    else {
+        panic!("{navigations:?}");
+    };
+    let form = FormData {
+        source: Origin::from_url(&page.url),
+        content_type: content_type.clone(),
+        body: body.clone(),
+    };
+    let size = PageSize {
+        width: 20,
+        height: 20,
+        full_page: false,
+    };
+    let page = session()
+        .open_with(url, Some(&form), size, &Stopper::default())
+        .expect("answer");
+    assert_eq!(page.image.pixel(5, 5), Some(GREEN));
+    assert_eq!(server.requests(), ["/", "/loginuser=me"]);
 }

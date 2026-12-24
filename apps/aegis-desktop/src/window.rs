@@ -174,12 +174,9 @@ impl BrowserWindow {
         let url = target.url.clone();
         self.last_document += 1;
         let wake = context.clone();
-        let tab = Tab::open(
-            Arc::clone(&self.session),
-            target,
-            self.size,
-            move || wake.request_repaint(),
-        );
+        let tab = Tab::open(Arc::clone(&self.session), target, self.size, move || {
+            wake.request_repaint()
+        });
         // This ends the page that was loading until now.
         self.loading = Some(Loading {
             tab,

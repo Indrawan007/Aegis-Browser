@@ -289,7 +289,10 @@ impl FieldText {
     fn end_in_line(&self, line: usize, offset: usize) -> usize {
         let range = &self.lines[line];
         let place = range.start + offset;
-        let is_broken = self.lines.get(line + 1).is_some_and(|it| it.start == range.end);
+        let is_broken = self
+            .lines
+            .get(line + 1)
+            .is_some_and(|it| it.start == range.end);
         if is_broken && place == range.end {
             let last = self.text[range.clone()].char_indices().next_back();
             return range.start + last.map_or(0, |(last, _)| last);

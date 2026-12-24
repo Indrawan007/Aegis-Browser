@@ -216,8 +216,15 @@ impl OpenPage {
         let page = viewport.height * PAGE_PART;
         let (dx, dy) = match press.key {
             Key::Home | Key::End => {
-                let x = self.renderer.layout().map_or(0.0, |it| it.viewport_scroll().x);
-                let y = if press.key == Key::Home { 0.0 } else { f32::MAX };
+                let x = self
+                    .renderer
+                    .layout()
+                    .map_or(0.0, |it| it.viewport_scroll().x);
+                let y = if press.key == Key::Home {
+                    0.0
+                } else {
+                    f32::MAX
+                };
                 self.renderer.scroll_viewport_to(x, y);
                 return;
             }

@@ -309,7 +309,8 @@ mod tests {
             [find(2), click(2), click(2), find(3)]
         );
         // Neither is a key.
-        let press = |keys: &[Key]| Command::Press(keys.iter().copied().map(KeyPress::new).collect());
+        let press =
+            |keys: &[Key]| Command::Press(keys.iter().copied().map(KeyPress::new).collect());
         let write = |text: &str| Command::Type(text.into());
         assert_eq!(
             merge(vec![

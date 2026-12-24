@@ -268,10 +268,9 @@ fn matches_pseudo(
             let is_required = document.attribute(element, "required")?.is_some();
             Ok(is_control && is_required == (*pseudo == PseudoClass::Required))
         }
-        PseudoClass::Visited
-        | PseudoClass::Hover
-        | PseudoClass::Active
-        | PseudoClass::Target => Ok(false),
+        PseudoClass::Visited | PseudoClass::Hover | PseudoClass::Active | PseudoClass::Target => {
+            Ok(false)
+        }
     }
 }
 

@@ -189,7 +189,8 @@ fn inline_elements_and_inline_blocks_flow_on_lines() {
     let layout_box = tree
         .box_for_node(by_id(&document, "box"))
         .expect("box exists");
-    assert_close(layout_box.rect.height, 14.0);
+    // The empty box stands on the baseline, and the letters reach below it.
+    assert_close(layout_box.rect.height, 18.0);
     let text_boxes: Vec<_> = tree
         .boxes()
         .iter()

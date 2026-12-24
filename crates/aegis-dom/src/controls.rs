@@ -250,9 +250,7 @@ impl Document {
                 None => self.is_option_marked(node),
             };
         }
-        let is_toggle = self
-            .control_kind(node)
-            .is_some_and(ControlKind::is_toggle);
+        let is_toggle = self.control_kind(node).is_some_and(ControlKind::is_toggle);
         let state = self.controls.get(&node).and_then(|state| state.is_checked);
         is_toggle && state.unwrap_or_else(|| self.flag(node, "checked"))
     }
@@ -300,9 +298,11 @@ impl Document {
             return marked;
         }
         // A script can select none.
-        let was_changed = options
-            .iter()
-            .any(|option| self.controls.get(option).is_some_and(|it| it.is_checked.is_some()));
+        let was_changed = options.iter().any(|option| {
+            self.controls
+                .get(option)
+                .is_some_and(|it| it.is_checked.is_some())
+        });
         let is_dropdown = self.control_kind(select) == Some(ControlKind::Select);
         let last = marked.last().copied();
         last.or_else(|| {

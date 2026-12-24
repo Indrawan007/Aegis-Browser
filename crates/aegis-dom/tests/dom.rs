@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aegis_dom::{
-    AddEventListenerOptions, DirtyFlags, Document, DocumentLifecycle, DomError, Event, EventPhase,
-    NodeId, NodeKind,
+    AddEventListenerOptions, ControlKind, DirtyFlags, Document, DocumentLifecycle, DomError, Event,
+    EventPhase, Focus, NodeId, NodeKind, TextSelection,
 };
 
 fn element(document: &mut Document, name: &str) -> NodeId {
@@ -1058,4 +1058,65 @@ fn event_operations_on_invalid_target_fail() {
         document.dispatch_event(ghost, &mut event),
         Err(DomError::NotFound(ghost))
     );
+}
+
+#[test]
+fn controls_have_a_state_besides_their_markup() {
+    let mut document = Document::new();
+    let root = document.root();
+    let mut add = |parent, tag: &str, attributes: &[(&str, &str)]| {
+        let node = document.create_element(tag).unwrap();
+        for (name, value) in attributes {
+            document.set_attribute(node, name, value).unwrap();
+        }
+        document.append_child(parent, node).unwrap();
+        node
+    };
+    let form = add(root, "fieldset", &[]);
+    let text = add(form, "input", &[("value", "a\nb")]);
+    let toggle = add(form, "input", &[("type", "CHECKBOX"), ("checked", "")]);
+    let list = add(form, "select", &[]);
+    let first = add(list, "option", &[("label", "one"), ("disabled", "")]);
+    let second = add(list, "option", &[("label", "two")]);
+    let third = add(list, "option", &[("label", "three")]);
+
+    assert_eq!(document.control_kind(form), None);
+    assert_eq!(document.control_kind(text), Some(ControlKind::Text));
+    assert_eq!(document.control_text(text), "ab");
+    assert_eq!(document.text_selection(text), TextSelection::at(2));
+    document.set_control_text(text, "héllo");
+    document.set_attribute(text, "value", "later").unwrap();
+    assert_eq!(document.control_text(text), "héllo");
+    // In the middle of a character.
+    document.set_text_selection(text, TextSelection { anchor: 2, cursor: 99 });
+    let selection = document.text_selection(text);
+    assert_eq!((selection.start(), selection.end()), (1, 6));
+    document.reset_control(text);
+    assert_eq!(document.control_text(text), "later");
+
+    assert!(document.is_checked(toggle));
+    document.set_checked(toggle, false);
+    assert!(!document.is_checked(toggle));
+
+    // The first option that can be selected.
+    assert_eq!(document.selected_options(list), [second]);
+    assert_eq!(document.control_text(list), "two");
+    document.select_option(list, Some(third));
+    assert!(document.is_checked(third) && !document.is_checked(second));
+    document.select_option(list, None);
+    assert_eq!(document.selected_options(list), []);
+    assert!(document.is_disabled(first) && !document.is_disabled(third));
+
+    assert!(document.is_editable(text) && document.is_tab_stop(toggle));
+    let focus = Focus {
+        node: text,
+        by_keyboard: false,
+    };
+    document.set_focus(Some(focus));
+    assert_eq!(document.focus(), Some(focus));
+    document.set_attribute(form, "disabled", "").unwrap();
+    assert!(!document.is_editable(text) && !document.is_focusable(toggle));
+    // It cannot be on something that is gone.
+    document.remove_child(root, form).unwrap();
+    assert_eq!(document.focus(), None);
 }

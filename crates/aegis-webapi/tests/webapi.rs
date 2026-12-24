@@ -8,7 +8,7 @@ use aegis_ipc::ConsoleLevel;
 use aegis_ipc::page::Navigation;
 use aegis_js::{HostValue, JsError, JsLimits};
 use aegis_webapi::{
-    MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig, WebContext,
+    KeyPress, MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig, WebContext,
     WebError,
 };
 use url::Url;
@@ -1330,4 +1330,188 @@ fn scripts_learn_what_the_user_does() {
     assert_eq!(ctx.next_timer_ms(), Some(30));
     ctx.skip_time(50);
     assert_eq!(ctx.next_timer_ms(), Some(0));
+}
+
+const ENTER: KeyPress<'_> = KeyPress {
+    key: "Enter",
+    code: "Enter",
+    key_code: 13,
+    shift: false,
+    control: false,
+    alt: false,
+    is_repeated: false,
+};
+const DOWN: KeyPress<'_> = KeyPress {
+    key: "ArrowDown",
+    code: "ArrowDown",
+    key_code: 40,
+    ..ENTER
+};
+const SPACE: KeyPress<'_> = KeyPress {
+    key: " ",
+    code: "Space",
+    key_code: 32,
+    ..ENTER
+};
+
+fn node(ctx: &WebContext, id: &str) -> NodeId {
+    ctx.document().get_element_by_id(id).expect(id)
+}
+
+/// Change the text of the focused control like the host does.
+fn write(ctx: &mut WebContext, id: &str, text: &str) {
+    assert!(!ctx.before_edit("insertText", Some(text)));
+    let node = node(ctx, id);
+    ctx.document_mut().set_control_text(node, text);
+    ctx.after_edit("insertText", Some(text));
+    assert_eq!(ctx.take_errors(), [""; 0]);
+}
+
+#[test]
+fn the_focus_and_changes_reach_scripts() {
+    let mut ctx = page(
+        "<!doctype html><body><label for=a id=l>x</label><input id=a><input id=b autofocus>
+         <p id=p>y</p></body>",
+        "for (const type of ['focus', 'blur', 'focusin', 'change', 'input', 'keydown',
+                             'keypress', 'keyup']) {
+           document.addEventListener(type, (event) => log.push(
+             type, event.target.id, ...[event.key ?? event.data ?? []].flat()), true);
+         }
+         const active = () => document.activeElement.id || document.activeElement.localName;",
+    );
+    ctx.set_ready_state(ReadyState::Complete);
+    assert_eq!(log(&mut ctx), "focus b focusin b");
+    click(&mut ctx, "l");
+    assert_eq!(log(&mut ctx), "blur b focus a focusin a");
+    write(&mut ctx, "a", "hello");
+    assert_eq!(log(&mut ctx), "input a hello");
+    click(&mut ctx, "p");
+    assert_eq!(log(&mut ctx), "change a blur a");
+    let a = node(&ctx, "a");
+    ctx.move_focus(Some(a));
+    ctx.eval("log.push(active(), $('a').matches(':focus-visible')); $('a').blur(); log.push(active())")
+        .expect("script");
+    assert_eq!(
+        log(&mut ctx),
+        "focus a focusin a a true blur a body"
+    );
+
+    ctx.eval("$('a').focus(); log.length = 0").expect("script");
+    let letter = KeyPress {
+        key: "x",
+        code: "KeyX",
+        key_code: 88,
+        ..ENTER
+    };
+    assert!(!ctx.press_key(&letter, true));
+    assert!(!ctx.press_key(&letter, false));
+    assert_eq!(log(&mut ctx), "keydown a x keypress a x keyup a x");
+    ctx.eval(
+        "$('a').onkeydown = () => false;
+         $('a').onbeforeinput = (event) => { event.preventDefault(); };",
+    )
+    .expect("script");
+    assert!(ctx.press_key(&letter, true));
+    assert!(ctx.before_edit("insertText", Some("x")));
+}
+
+#[test]
+fn keys_use_controls() {
+    let mut ctx = page(
+        "<!doctype html><body><input type=checkbox id=c>
+         <input type=radio name=r id=r1 checked><input type=radio name=r id=r2 disabled>
+         <input type=radio name=r id=r3>
+         <select id=s><option>1<option disabled>2<option>3</select><button id=b>x</button>",
+        "document.addEventListener('change', (event) => log.push(event.target.id));
+         $('b').onclick = () => log.push('click');",
+    );
+    let mut press = |id: &str, key: &KeyPress<'_>| {
+        let target = node(&ctx, id);
+        ctx.move_focus(Some(target));
+        let is_used = ctx.press_key(key, true);
+        ctx.eval("log.push(document.activeElement.id, $('s').value)")
+            .expect("state");
+        assert_eq!(ctx.take_errors(), [""; 0]);
+        (is_used, log(&mut ctx), ctx.take_open_select().is_some())
+    };
+    assert_eq!(press("c", &SPACE), (true, "c c 1".into(), false));
+    assert_eq!(press("c", &DOWN), (false, "c 1".into(), false));
+    assert_eq!(press("r1", &DOWN), (true, "r3 r3 1".into(), false));
+    assert_eq!(press("s", &DOWN), (true, "s s 3".into(), false));
+    assert_eq!(press("s", &DOWN), (true, "s 3".into(), false));
+    assert_eq!(press("s", &ENTER), (true, "s 3".into(), true));
+    assert_eq!(press("b", &ENTER), (true, "click b 3".into(), false));
+    let list = node(&ctx, "s");
+    ctx.choose_option(list, 1);
+    ctx.choose_option(list, 99);
+    assert_eq!(log(&mut ctx), "");
+    ctx.choose_option(list, 0);
+    ctx.eval("log.push($('s').selectedIndex)").expect("state");
+    assert_eq!(log(&mut ctx), "s 0");
+    click(&mut ctx, "s");
+    assert_eq!(ctx.take_open_select(), Some(list));
+}
+
+#[test]
+fn forms_are_sent_like_the_markup_says() {
+    let mut ctx = page(
+        "<!doctype html><body><form id=f action='/search?old=1'>
+         <input name=q id=q required value='a b&amp;ü'><input name=off disabled value=x>
+         <input type=checkbox name=c checked><input type=checkbox name=d checked value=1>
+         <input type=radio name=e value=2><textarea name=t>x\ny</textarea>
+         <select name=s><option value=3>three</select><input type=hidden name=h value=4>
+         <input type=submit name=go value=Go id=go><input type=submit name=no value=No>
+         </form><input name=out form=f value=5></body>",
+        "",
+    );
+    let q = node(&ctx, "q");
+    ctx.move_focus(Some(q));
+    assert!(ctx.press_key(&ENTER, true));
+    let entries = "q=a+b%26%C3%BC&c=on&d=1&t=x%0D%0Ay&s=3&h=4&go=Go&out=5";
+    let open = Navigation::Open {
+        url: Url::parse(&format!("https://example.test/search?{entries}")).unwrap(),
+        replace: false,
+    };
+    assert_eq!(ctx.take_navigations(), [open]);
+
+    let mut submit = |script: &str| {
+        ctx.eval(script).expect("script");
+        click(&mut ctx, "go");
+        ctx.take_navigations()
+    };
+    let sent = |content_type: &str, body: &str| Navigation::Submit {
+        url: Url::parse("https://example.test/search?old=1").unwrap(),
+        content_type: content_type.into(),
+        body: body.into(),
+    };
+    assert_eq!(
+        submit("$('f').method = 'post'"),
+        [sent("application/x-www-form-urlencoded", entries)]
+    );
+    let all = submit("$('f').enctype = 'multipart/form-data'");
+    let [Navigation::Submit { content_type, body, .. }] = &all[..] else {
+        panic!("{all:?}");
+    };
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("boundary");
+    let first = "\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\na b&ü\r\n--";
+    assert!(body.starts_with(&format!("--{boundary}{first}{boundary}\r\n")), "{body}");
+    assert!(body.ends_with(&format!("\r\n5\r\n--{boundary}--\r\n")), "{body}");
+
+    // A rule is broken, and then a script takes care of it.
+    assert_eq!(submit("$('q').value = ''"), []);
+    let script = "$('q').value = '1';
+         $('f').addEventListener('submit', (event) => {
+           event.preventDefault();
+           const data = new FormData(event.target);
+           log.push(data.get('q'), data.has('go'), [...data.keys()].length);
+         })";
+    assert_eq!(submit(script), []);
+    assert_eq!(log(&mut ctx), "1 false 7");
+    // Scripts can send it themselves.
+    ctx.eval("$('f').enctype = 'text/plain'; $('f').submit()")
+        .expect("script");
+    let lines = "q=1\r\nc=on\r\nd=1\r\nt=x\r\ny\r\ns=3\r\nh=4\r\nout=5\r\n";
+    assert_eq!(ctx.take_navigations(), [sent("text/plain", lines)]);
 }

@@ -117,7 +117,9 @@ impl Builder<'_> {
             VerticalAlign::Middle => (height + parent_style.font_size * X_HEIGHT) / 2.0,
             VerticalAlign::Baseline => {
                 let hides = style.overflow_x != Overflow::Visible;
-                let element = current.node.filter(|_| current.kind == BoxKind::InlineBlock);
+                let element = current
+                    .node
+                    .filter(|_| current.kind == BoxKind::InlineBlock);
                 let is_button = element.map(|element| self.is_button(element)).transpose()?;
                 let baseline = match current.kind {
                     BoxKind::Control => Some(current.baseline),
