@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use aegis_compositor::Rgba;
 use aegis_core::{Origin, Url};
 use aegis_page::{
-    FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, Session, SessionOptions,
-    Stopper, ViewChange,
+    ClickKind, FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, Session,
+    SessionOptions, Stopper, ViewChange,
 };
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
 
@@ -1014,6 +1014,31 @@ fn forms_can_be_filled_in_and_sent() {
     assert!(page.take_navigations().is_empty());
     page.click(50, 10).expect("click");
     assert_eq!(server.requests(), ["/"]);
+}
+
+#[test]
+fn pages_ask_for_other_tabs() {
+    let server = Server::page(
+        "<body style='margin: 0'><style>a, div { display: block; height: 20px }</style>
+         <a href=/a></a><a href=/b target=_blank></a>
+         <div onclick='open(`/c`); this.style.background = `#00ff00`'></div>
+         <script>open('/no')</script>",
+    );
+    let mut page = open(&server);
+    // The user did nothing yet.
+    assert!(page.take_navigations().is_empty());
+    let tab = |path: &str| Navigation::OpenTab {
+        url: server.url().join(path).unwrap(),
+    };
+    page.click_with(5, 5, ClickKind::Middle).expect("click");
+    assert_eq!(page.take_navigations(), [tab("a")]);
+    page.click_with(5, 5, ClickKind::Control).expect("click");
+    assert_eq!(page.take_navigations(), [tab("a")]);
+    page.click(5, 25).expect("click");
+    assert_eq!(page.take_navigations(), [tab("b")]);
+    page.click(5, 45).expect("click");
+    assert_eq!(page.take_navigations(), [tab("c")]);
+    assert_eq!(page.image.pixel(5, 45), Some(GREEN));
 }
 
 #[test]

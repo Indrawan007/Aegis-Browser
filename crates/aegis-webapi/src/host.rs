@@ -667,7 +667,9 @@ fn navigate(state: &mut WebState, args: Args<'_>) -> Outcome {
         _ => {
             let url = Url::parse(target).map_err(error)?;
             let replace = matches!(kind, "replace" | "replaceAddress");
-            if matches!(kind, "open" | "replace") {
+            if kind == "tab" {
+                Navigation::OpenTab { url }
+            } else if matches!(kind, "open" | "replace") {
                 Navigation::Open { url, replace }
             } else {
                 let is_own = state.page_url.as_ref().is_some_and(|page| {

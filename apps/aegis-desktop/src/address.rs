@@ -2,6 +2,9 @@
 
 use aegis_core::Url;
 
+/// Longer addresses are cut off where they are shown.
+pub const MAX_ADDRESS_CHARS: usize = 110;
+
 /// Understand what the user typed into the address bar.
 pub fn parse_address(text: &str) -> Result<Url, String> {
     let text = text.trim();

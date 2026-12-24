@@ -186,8 +186,14 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `innerText` is the same as `textContent`.
 - `NodeList`, `HTMLCollection`, and `attributes` keep the state at the time of the
   call.
-- File inputs are always empty. Forms ignore `target` and always open in the same
-  window. `open` does nothing.
+- File inputs are always empty. Forms with `method=post` ignore `target` and always
+  open in the same tab.
+- Links, GET forms, and `open` can ask for another tab with `target`. The host decides
+  about it. Names of windows have no meaning: each one but `_self`, `_parent`, and
+  `_top` stands for a new tab. `open` returns `null` if the user did nothing within
+  5 seconds, and otherwise an object that only takes the first address of the tab.
+  The pages cannot reach each other: `opener` is always `null`, and `postMessage`
+  does nothing.
 - There are no events for movements of the mouse, the clipboard, or input methods.
 - Elements with an `id` are not properties of `window`.
 - `document.write` puts its text before the running script. The whole document is

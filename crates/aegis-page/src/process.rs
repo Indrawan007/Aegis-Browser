@@ -434,7 +434,7 @@ impl OpenPage {
         match action {
             Action::None => {}
             Action::View(change) => self.change_view(change),
-            Action::Click { x, y } => {
+            Action::Click { x, y, kind } => {
                 let (x, y) = (x as f32, y as f32);
                 let target = self.surface.renderer.element_at(x, y).or_else(|| {
                     let document = self.surface.renderer.document()?;
@@ -442,7 +442,7 @@ impl OpenPage {
                 });
                 if let Some(target) = target {
                     let place = self.surface.renderer.text_place_at(target, x, y);
-                    self.with_scripts(|context| context.click(target, x, y, place));
+                    self.with_scripts(|context| context.click(target, x, y, place, kind));
                 }
             }
             Action::Press(keys) => keys.iter().for_each(|key| self.press(key)),

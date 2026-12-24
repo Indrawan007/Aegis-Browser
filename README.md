@@ -15,9 +15,8 @@ dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
 (cookie/localStorage/permission/privacy event) sebagai library.
 `aegis-desktop` adalah jendela browser pertama: cukup untuk membaca berita, blog, dan
-dokumentasi, mencari, dan mengisi formulir di situs sederhana. Belum ada tab, dan belum
-aman untuk akun penting. Setiap halaman berjalan di
-proses terpisah dalam sandbox Linux. Belum ada proses terpisah per situs, GPU/wgpu backend
+dokumentasi di beberapa tab, mencari, dan mengisi formulir di situs sederhana. Belum
+aman untuk akun penting. Setiap halaman berjalan di proses terpisah dalam sandbox Linux. Belum ada proses terpisah per situs, GPU/wgpu backend
 untuk halaman, atau policy engine penuh. Jendelanya didokumentasikan di `docs/desktop-support.md`.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
 `docs/css-support.md`; layout/paint/renderer di

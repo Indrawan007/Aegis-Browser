@@ -42,6 +42,12 @@ impl History {
         self.entries.get(self.current)
     }
 
+    /// The highest number that a document of these pages has.
+    pub fn last_document(&self) -> u64 {
+        let documents = self.entries.iter().map(|entry| entry.document);
+        documents.max().unwrap_or_default()
+    }
+
     pub fn current_mut(&mut self) -> Option<&mut Entry> {
         self.entries.get_mut(self.current)
     }

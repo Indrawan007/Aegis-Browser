@@ -1,14 +1,18 @@
 #![forbid(unsafe_code)]
-//! A browser window: address bar, back and forward, scrolling, links, and forms.
+//! A browser window: tabs, address bar, back and forward, scrolling, links, and forms.
 //!
-//! The window (`window.rs`) only draws pictures and passes on what the user does.
-//! Pages are loaded by `aegis-page`: each has a thread here (`tab.rs`) that talks
-//! to a process of its own in a sandbox.
+//! The window (`window.rs`) and its tabs (`tab.rs`, `view.rs`) only draw pictures
+//! and pass on what the user does. Pages are loaded by `aegis-page`: each has a
+//! thread here (`page.rs`) that talks to a process of its own in a sandbox.
 
 mod address;
 mod history;
+mod icons;
 mod keys;
+mod page;
 mod tab;
+mod tabs;
+mod view;
 mod window;
 
 use std::process::ExitCode;
@@ -19,7 +23,7 @@ use eframe::egui;
 use window::BrowserWindow;
 
 const USAGE: &str = "\
-Usage: aegis-desktop [OPTIONS] [ADDRESS]
+Usage: aegis-desktop [OPTIONS] [ADDRESS]...
 
 Options:
   --block <DOMAIN>   Block a tracker domain and its subdomains on other sites,
@@ -42,7 +46,7 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let (options, address) = match parse_args(raw) {
+    let (options, addresses) = match parse_args(raw) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("error: {message}\n\n{USAGE}");
@@ -52,7 +56,7 @@ fn main() -> ExitCode {
     if !options.sandbox && cfg!(debug_assertions) {
         eprintln!("warning: page content runs WITHOUT a sandbox; use trusted pages only");
     }
-    match run(options, address) {
+    match run(options, addresses) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");
@@ -61,7 +65,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(options: SessionOptions, address: Option<String>) -> Result<(), String> {
+fn run(options: SessionOptions, addresses: Vec<String>) -> Result<(), String> {
     let session = Session::new(options).map_err(|error| error.to_string())?;
     let window = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -73,14 +77,14 @@ fn run(options: SessionOptions, address: Option<String>) -> Result<(), String> {
     eframe::run_native(
         "Aegis",
         window,
-        Box::new(|context| Ok(Box::new(BrowserWindow::new(context, session, address)))),
+        Box::new(|context| Ok(Box::new(BrowserWindow::new(context, session, addresses)))),
     )
     .map_err(|error| format!("there is no window: {error}"))
 }
 
-fn parse_args(raw: Vec<String>) -> Result<(SessionOptions, Option<String>), String> {
+fn parse_args(raw: Vec<String>) -> Result<(SessionOptions, Vec<String>), String> {
     let mut options = SessionOptions::default();
-    let mut address = None;
+    let mut addresses = Vec::new();
     let mut raw = raw.into_iter();
     while let Some(arg) = raw.next() {
         let mut value = || raw.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -89,11 +93,10 @@ fn parse_args(raw: Vec<String>) -> Result<(SessionOptions, Option<String>), Stri
             "--allow" => options.allowed_domains.push(value()?),
             NO_SANDBOX_ARG => options.sandbox = false,
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
-            _ if address.is_some() => return Err("expected only one address".into()),
-            _ => address = Some(arg),
+            _ => addresses.push(arg),
         }
     }
-    Ok((options, address))
+    Ok((options, addresses))
 }
 
 #[cfg(test)]
@@ -103,11 +106,11 @@ mod tests {
     #[test]
     fn parses_arguments() {
         let parse = |args: &[&str]| parse_args(args.iter().map(|&arg| arg.to_owned()).collect());
-        let (options, address) = parse(&["--block", "a.example", "b.example"]).unwrap();
+        let (options, addresses) = parse(&["--block", "a.example", "b.example", "c"]).unwrap();
         assert_eq!(options.blocked_domains, ["a.example"]);
-        assert_eq!(address.as_deref(), Some("b.example"));
-        assert_eq!(parse(&[]).unwrap().1, None);
-        for args in [&["a", "b"][..], &["--allow"], &["--unknown"]] {
+        assert_eq!(addresses, ["b.example", "c"]);
+        assert!(parse(&[]).unwrap().1.is_empty());
+        for args in [&["--allow"][..], &["--unknown"]] {
             assert!(parse(args).is_err(), "{args:?}");
         }
     }

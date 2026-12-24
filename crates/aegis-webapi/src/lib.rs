@@ -38,7 +38,7 @@ use std::rc::Rc;
 use aegis_core::{FetchRequest, FetchResponse, ResponseKind};
 use aegis_dom::{Document, NodeId};
 use aegis_ipc::ConsoleMessage;
-use aegis_ipc::page::Navigation;
+use aegis_ipc::page::{ClickKind, Navigation};
 use aegis_js::{HostValue, JsEvaluation, JsLimits, JsRuntime};
 use url::Url;
 
@@ -344,12 +344,21 @@ impl WebContext {
     /// The user clicked on an element at a point of the viewport. Scripts get the
     /// events, and then the element does what it is for.
     /// `text_place` is the place in the text of a form control at that point.
-    pub fn click(&mut self, target: NodeId, x: f32, y: f32, text_place: Option<usize>) {
+    pub fn click(
+        &mut self,
+        target: NodeId,
+        x: f32,
+        y: f32,
+        text_place: Option<usize>,
+        kind: ClickKind,
+    ) {
         let args = [
             self.handle(target),
             f64::from(x).into(),
             f64::from(y).into(),
             text_place.map(|place| place as f64).into(),
+            f64::from(u8::from(kind == ClickKind::Middle)).into(),
+            (kind == ClickKind::Control).into(),
         ];
         self.call_hook(Hook::Click, &args, "event listener");
     }
