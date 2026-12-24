@@ -13,6 +13,7 @@
 //!   [`ScriptLoader`] (scripts never receive filesystem or socket access)
 //! - places, sizes, and final styles of elements, from a host-provided
 //!   [`PageLayout`]
+//! - cookies and `localStorage`, which a host can keep as [`SiteData`]
 //! - `fetch` and `XMLHttpRequest`, whose requests the host takes, sends, and answers
 //!
 //! See `docs/js-webapi-support.md` for the supported subset and deviations.
@@ -25,11 +26,13 @@ mod layout;
 mod markup;
 mod modules;
 mod query;
+mod site_data;
 mod state;
 
 pub use aegis_js::ModuleSource;
 pub use error::WebError;
 pub use layout::{ElementBox, PageLayout};
+pub use site_data::{SiteData, StorageArea, StorageChange};
 pub use state::{FetchId, ScrollRequest};
 
 use std::cell::{Ref, RefCell, RefMut};
@@ -233,6 +236,12 @@ impl WebContext {
     /// size or a style.
     pub fn set_layout(&mut self, layout: Rc<RefCell<dyn PageLayout>>) {
         self.state.borrow_mut().layout = Some(layout);
+    }
+
+    /// Keep cookies and stored data outside of the page. Without this, they last as
+    /// long as the page.
+    pub fn set_site_data(&mut self, site_data: Rc<RefCell<dyn SiteData>>) {
+        self.state.borrow_mut().site_data = Some(site_data);
     }
 
     /// Tell observers of scripts which elements have another size or came into view.

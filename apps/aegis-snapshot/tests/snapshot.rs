@@ -1080,8 +1080,12 @@ fn answers_to_forms_are_pages() {
         height: 20,
         full_page: false,
     };
+    let visit = Visit {
+        form: Some(form),
+        ..Visit::new(url.clone())
+    };
     let page = session()
-        .open_with(url, Some(&form), size, &Stopper::default())
+        .visit(&visit, size, &Stopper::default())
         .expect("answer");
     assert_eq!(page.image.pixel(5, 5), Some(GREEN));
     assert_eq!(server.requests(), ["/", "/loginuser=me"]);

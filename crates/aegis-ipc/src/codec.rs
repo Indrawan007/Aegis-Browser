@@ -30,6 +30,16 @@ pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, IpcError> {
     Ok(frame)
 }
 
+/// Encode data for the payload of a [`crate::Channel`], which has no fixed limit.
+pub fn encode_payload<T: Serialize>(value: &T) -> Result<Vec<u8>, IpcError> {
+    Ok(postcard::to_allocvec(value)?)
+}
+
+/// Read what [`encode_payload`] returned.
+pub fn decode_payload<T: DeserializeOwned>(payload: &[u8]) -> Result<T, IpcError> {
+    Ok(postcard::from_bytes(payload)?)
+}
+
 /// Validate and decode a length-prefixed frame.
 ///
 /// The declared length is checked against [`MAX_FRAME_BYTES`] before the

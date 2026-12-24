@@ -15,6 +15,15 @@ pub enum StorageError {
     #[error("storage I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("the storage database is damaged")]
+    Damaged,
+
+    #[error("the site stores too much")]
+    Full,
+
+    #[error("another browser uses the profile already")]
+    ProfileInUse,
+
     #[error("storage path is not a file: {0}")]
     NotAFile(String),
 }

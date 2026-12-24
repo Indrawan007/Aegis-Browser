@@ -2,7 +2,7 @@
 //! Open web pages, each in a process of its own.
 //!
 //! - The browser (`browser.rs`) sends all requests through the privacy policy
-//!   (`aegis-browser`), and holds cookies.
+//!   (`aegis-browser`), and holds cookies and stored data (`site_data.rs`).
 //! - The page (`process.rs`, `surface.rs`) runs scripts against the DOM
 //!   (`aegis-webapi`), and styles, lays out, and rasterizes the result
 //!   (`aegis-renderer`). It is in a sandbox (`aegis-security`) and can only ask the
@@ -16,17 +16,18 @@ mod browser;
 mod data_url;
 mod measure;
 mod process;
+mod site_data;
 mod surface;
 mod typing;
 mod view;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
-use aegis_core::{Origin, Site, Url};
+use aegis_core::{Origin, Site, UnixMillis, Url};
 use aegis_ipc::IpcError;
 use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
 pub use aegis_ipc::page::{
@@ -34,11 +35,13 @@ pub use aegis_ipc::page::{
 };
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
-use aegis_storage::{StorageConfig, StorageError, StorageService};
+use aegis_storage::{StorageConfig, StorageService};
+pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
 
 pub use browser::Stopper;
 use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
 pub use process::run_page_process;
+pub use site_data::TabStorage;
 
 /// First argument of the process that renders the page.
 pub const PAGE_PROCESS_ARG: &str = "--page-process";
@@ -72,6 +75,9 @@ pub struct SessionOptions {
     pub page_program: PathBuf,
     /// Only debug builds can turn this off.
     pub sandbox: bool,
+    /// Directory for cookies, what sites store, and the history. Without one, nothing is written
+    /// to the disk, and everything ends with the session.
+    pub profile: Option<PathBuf>,
 }
 
 impl Default for SessionOptions {
@@ -83,6 +89,7 @@ impl Default for SessionOptions {
             // This program itself.
             page_program: "/proc/self/exe".into(),
             sandbox: true,
+            profile: None,
         }
     }
 }
@@ -118,14 +125,37 @@ pub enum PageError {
     Page(String),
 }
 
-/// What the pages of one browser share: the network and cookies.
-///
-/// Nothing is persisted: cookies and privacy events live in an in-memory
-/// profile that is dropped with the session.
+/// What the pages of one browser share: the network, cookies, and stored data.
 pub struct Session {
     options: SessionOptions,
     runtime: Arc<tokio::runtime::Runtime>,
     network: Arc<BrowserNetwork>,
+    storage: Arc<Mutex<StorageService>>,
+}
+
+/// Where a page comes from.
+#[derive(Clone, Debug)]
+pub struct Visit {
+    pub url: Url,
+    /// The origin of the page that leads here. `None` if it was the user.
+    pub source: Option<Origin>,
+    /// The content of a form to send first.
+    pub form: Option<FormData>,
+    /// What pages can store in their tab.
+    pub tab: TabStorage,
+}
+
+impl Visit {
+    /// The user goes to an address in a new tab.
+    #[must_use]
+    pub fn new(url: Url) -> Self {
+        Self {
+            url,
+            source: None,
+            form: None,
+            tab: TabStorage::default(),
+        }
+    }
 }
 
 /// How a new page is shown at first.
@@ -170,21 +200,78 @@ impl Session {
             .worker_threads(1)
             .enable_all()
             .build()?;
-        // `:memory:` is SQLite's name for a database without a backing file.
-        let storage = StorageService::open(StorageConfig::new(":memory:"))?;
+        let storage = match &options.profile {
+            Some(directory) => StorageService::open_profile(directory)?,
+            // This is SQLite's name for a database without a file.
+            None => StorageService::open(StorageConfig::new(":memory:"))?,
+        };
+        let storage = Arc::new(Mutex::new(storage));
         let privacy = PrivacyConfig::default()
             .with_tracker_domains(&options.blocked_domains)
             .with_allowed_domains(&options.allowed_domains);
         let network = BrowserNetwork::new(
             privacy,
             NetworkConfig::default(),
-            Arc::new(Mutex::new(storage)),
+            Arc::clone(&storage),
         )?;
         Ok(Self {
             options,
             runtime: Arc::new(runtime),
             network: Arc::new(network),
+            storage,
         })
+    }
+
+    fn storage(&self) -> MutexGuard<'_, StorageService> {
+        self.storage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remember that the user visited a page. Nothing depends on it, so errors do
+    /// not matter.
+    pub fn record_visit(&self, url: &Url) {
+        let _ = self.storage().record_visit(url, UnixMillis::now());
+    }
+
+    /// Set the title of a page that the user visited.
+    pub fn name_visit(&self, url: &Url, title: &str) {
+        let _ = self.storage().name_visit(url, title);
+    }
+
+    /// Visited pages whose address or title has all words of `search`, with the last
+    /// one first.
+    pub fn history(&self, search: &str, limit: usize) -> Result<Vec<HistoryEntry>, PageError> {
+        Ok(self.storage().history(search, limit)?)
+    }
+
+    pub fn delete_visit(&self, id: i64) -> Result<(), PageError> {
+        Ok(self.storage().delete_visit(id)?)
+    }
+
+    /// Whether the profile could not be read and starts anew.
+    pub fn lost_profile(&self) -> bool {
+        self.storage().was_damaged()
+    }
+
+    /// The sites that store something or were visited.
+    pub fn sites(&self) -> Result<Vec<SiteUsage>, PageError> {
+        Ok(self.storage().sites()?)
+    }
+
+    /// Delete everything that a site stores, except for what is in a
+    /// [`TabStorage`]. Pages that are open can store something again.
+    pub fn delete_site(&self, site: &Site) -> Result<(), PageError> {
+        Ok(self.storage().delete_site_data(site)?)
+    }
+
+    /// Like [`Self::delete_site`], but for all sites.
+    pub fn delete_everything(&self) -> Result<(), PageError> {
+        Ok(self.storage().clear_all()?)
+    }
+
+    /// Delete what does not outlive the browser, such as cookies without an end.
+    /// This also happens when a profile is opened the next time.
+    pub fn end(&self) -> Result<(), PageError> {
+        Ok(self.storage().end_session()?)
     }
 
     /// Fetch, script, and render the page at `url`.
@@ -192,17 +279,17 @@ impl Session {
     /// Must not be called from within an async runtime. `stopper` can end the
     /// page from another thread, now or later.
     pub fn open(&self, url: &Url, size: PageSize, stopper: &Stopper) -> Result<Page, PageError> {
-        self.open_with(url, None, size, stopper)
+        self.visit(&Visit::new(url.clone()), size, stopper)
     }
 
-    /// Like [`Self::open`], but with `form` the content of a form is sent first.
-    pub fn open_with(
+    /// Like [`Self::open`], but the page can come from another one.
+    pub fn visit(
         &self,
-        url: &Url,
-        form: Option<&FormData>,
+        visit: &Visit,
         size: PageSize,
         stopper: &Stopper,
     ) -> Result<Page, PageError> {
+        let url = &visit.url;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(PageError::UnsupportedUrl(url.scheme().to_owned()));
         }
@@ -210,8 +297,8 @@ impl Session {
 
         // First, so that nothing is loaded without a sandbox.
         let mut process = PageProcess::start(&self.options, stopper)?;
-        let mut loader = PageLoader::new(self, url, stopper)?;
-        let response = loader.navigate(url, form)?;
+        let mut loader = PageLoader::new(self, url, &visit.tab, stopper)?;
+        let response = loader.navigate(self, visit)?;
         let mut output = Output::default();
         let warnings = &mut output.warnings;
         if !(200..300).contains(&response.status) {

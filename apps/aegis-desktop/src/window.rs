@@ -2,17 +2,18 @@
 
 use std::sync::Arc;
 
-use aegis_page::{MAX_VIEWPORT_SIDE, Session};
+use aegis_page::{MAX_VIEWPORT_SIDE, Session, TabStorage};
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, CentralPanel, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Frame, Id, Key, Margin, Modifiers, Panel, PointerButton, Rect, Response, ScrollArea,
-    Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
+    self, Align, CentralPanel, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
+    FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 
 use crate::history::{History, Step};
 use crate::icons::{Icon, draw_icon, icon_button};
+use crate::library::{Library, LibraryAction, Section};
 use crate::tab::{Shared, Tab, WantedTab, address_id, page_id};
 use crate::tabs::TabList;
 use crate::view::SCROLL_BAR_WIDTH;
@@ -26,7 +27,17 @@ const MIN_TAB_WIDTH: f32 = 76.0;
 const MAX_TAB_WIDTH: f32 = 220.0;
 
 const STRIP_COLOR: Color32 = Color32::from_gray(222);
+/// The strip of a private window.
+const PRIVATE_COLOR: Color32 = Color32::from_rgb(76, 62, 104);
 const TOOLBAR_COLOR: Color32 = Color32::from_gray(248);
+
+/// What the window is for.
+pub struct WindowOptions {
+    /// Nothing is written to the disk, and all is gone when the window closes.
+    pub is_private: bool,
+    /// Options of the program that another window gets too.
+    pub arguments: Vec<String>,
+}
 
 /// What the user does with the tabs.
 enum TabAction {
@@ -38,6 +49,7 @@ enum TabAction {
 
 struct ClosedTab {
     history: History,
+    storage: TabStorage,
     index: usize,
 }
 
@@ -45,6 +57,9 @@ pub struct BrowserWindow {
     shared: Shared,
     tabs: TabList<Tab>,
     closed: Vec<ClosedTab>,
+    options: WindowOptions,
+    /// The history or the data of sites, in place of the page.
+    library: Option<Library>,
     /// Number of the tab that was visible in the last frame.
     visible: Option<u64>,
     /// Whether the visible tab has to move into the visible part of the strip.
@@ -58,6 +73,7 @@ impl BrowserWindow {
     pub fn new(
         context: &eframe::CreationContext<'_>,
         session: Session,
+        options: WindowOptions,
         addresses: Vec<String>,
     ) -> Self {
         let egui = &context.egui_ctx;
@@ -74,6 +90,8 @@ impl BrowserWindow {
             shared,
             tabs: TabList::new(new_tab),
             closed: Vec::new(),
+            options,
+            library: None,
             visible: None,
             has_moved: false,
             title: String::new(),
@@ -88,6 +106,10 @@ impl BrowserWindow {
             tab.open_address(&window.shared);
         }
         window.tabs.select(0);
+        if window.shared.session.lost_profile() {
+            let notice = "The saved data could not be read, so the browser starts without it";
+            window.tabs.active_mut().notice = Some(notice.into());
+        }
         window
     }
 
@@ -119,8 +141,11 @@ impl BrowserWindow {
             return;
         };
         if tab.history.current().is_some() {
-            let history = tab.history;
-            self.closed.push(ClosedTab { history, index });
+            self.closed.push(ClosedTab {
+                history: tab.history,
+                storage: tab.storage,
+                index,
+            });
             if self.closed.len() > MAX_CLOSED_TABS {
                 self.closed.remove(0);
             }
@@ -132,10 +157,15 @@ impl BrowserWindow {
         if self.closed.is_empty() || !self.has_place() {
             return;
         }
-        let Some(ClosedTab { history, index }) = self.closed.pop() else {
+        let Some(closed) = self.closed.pop() else {
             return;
         };
-        self.tabs.add(index, |id| Tab::new(id, history));
+        let ClosedTab {
+            history,
+            storage,
+            index,
+        } = closed;
+        self.tabs.add(index, |id| Tab::new(id, history, storage));
         let tab = self.tabs.active_mut();
         tab.restore_address();
         tab.go(&self.shared, Step::RELOAD);
@@ -148,7 +178,12 @@ impl BrowserWindow {
             wanted.extend(tab.wanted_tab.take().map(|it| (index, it)));
         }
         // From the last one on, so that the places of the others stay the same.
-        for (index, WantedTab { url, is_behind }) in wanted.into_iter().rev() {
+        for (index, wanted) in wanted.into_iter().rev() {
+            let WantedTab {
+                url,
+                source,
+                is_behind,
+            } = wanted;
             if !self.has_place() {
                 return;
             }
@@ -157,9 +192,86 @@ impl BrowserWindow {
             let shared = &self.shared;
             self.tabs.add_from(index, is_behind, |id| {
                 let mut tab = new_tab(id);
-                tab.open_first(shared, url);
+                tab.open_first(shared, url, source);
                 tab
             });
+        }
+    }
+
+    /// Show the history or the data of sites, or the page again if it is there.
+    fn toggle_library(&mut self, section: Section) {
+        let is_shown = self.library.as_ref().map(|it| it.section) == Some(section);
+        self.library = (!is_shown).then(|| Library::new(section, self.options.is_private));
+    }
+
+    /// Open a window that remembers nothing, in a process of its own.
+    fn open_private_window(&mut self) {
+        let start = || {
+            std::process::Command::new(std::env::current_exe()?)
+                .arg("--private")
+                .args(&self.options.arguments)
+                .spawn()
+        };
+        match start() {
+            // The system keeps something of a process until somebody waits for it.
+            Ok(mut window) => drop(std::thread::spawn(move || window.wait())),
+            Err(error) => {
+                let notice = format!("There is no private window: {error}");
+                self.tabs.active_mut().notice = Some(notice);
+            }
+        }
+    }
+
+    fn use_library(&mut self, action: LibraryAction) {
+        match action {
+            LibraryAction::Close => self.library = None,
+            LibraryAction::Open { url, in_new_tab } => {
+                self.library = None;
+                if in_new_tab {
+                    if !self.has_place() {
+                        return;
+                    }
+                    self.tabs.add(self.tabs.len(), new_tab);
+                }
+                let tab = self.tabs.active_mut();
+                tab.open_first(&self.shared, url, None);
+            }
+            LibraryAction::Deleted(site) => {
+                if site.is_none() {
+                    self.closed.clear();
+                }
+                let host = site.as_ref().map(|site| site.host());
+                let closed = self.closed.iter().map(|tab| &tab.storage);
+                for storage in self.tabs.iter().map(|tab| &tab.storage).chain(closed) {
+                    storage.clear(host);
+                }
+            }
+        }
+    }
+
+    fn show_menu(&mut self, ui: &mut Ui) {
+        let button = icon_button(ui, Icon::Menu, true, "Menu");
+        let mut opens_private = false;
+        let mut section = None;
+        Popup::menu(&button).show(|ui| {
+            ui.set_min_width(230.0);
+            let mut item = |name: &str, keys: &str| {
+                let button = egui::Button::new(name).shortcut_text(keys);
+                ui.add(button).clicked()
+            };
+            if item("History", "Ctrl+H") {
+                section = Some(Section::History);
+            }
+            if item("Data of sites", "Ctrl+Shift+Delete") {
+                section = Some(Section::Sites);
+            }
+            opens_private = item("New private window", "Ctrl+Shift+N");
+        });
+        if let Some(section) = section {
+            self.toggle_library(section);
+        }
+        if opens_private {
+            self.open_private_window();
         }
     }
 
@@ -171,6 +283,9 @@ impl BrowserWindow {
         let reopens = pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::T);
         let opens = pressed(Modifiers::CTRL, Key::T);
         let closes = pressed(Modifiers::CTRL, Key::W);
+        let opens_private = pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::N);
+        let shows_sites = pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Delete);
+        let shows_history = pressed(Modifiers::CTRL, Key::H);
         let goes_back = pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
             || pressed(Modifiers::CTRL, Key::PageUp);
         let goes_on = pressed(Modifiers::CTRL, Key::Tab) || pressed(Modifiers::CTRL, Key::PageDown);
@@ -202,10 +317,19 @@ impl BrowserWindow {
         if pressed(Modifiers::CTRL, Key::R) || pressed(Modifiers::NONE, Key::F5) {
             tab.go(&self.shared, Step::RELOAD);
         }
-        if self.page_has_keys {
+        if self.page_has_keys && self.library.is_none() {
             tab.use_keys(&self.shared);
         }
 
+        if opens_private {
+            self.open_private_window();
+        }
+        if shows_sites {
+            self.toggle_library(Section::Sites);
+        }
+        if shows_history {
+            self.toggle_library(Section::History);
+        }
         if reopens {
             self.reopen_tab();
         }
@@ -235,6 +359,8 @@ impl BrowserWindow {
             }
         }
         self.visible = Some(id);
+        // The user looks for a page.
+        self.library = None;
         self.has_moved = true;
         let is_empty = self.tabs.active().is_empty();
         self.shared.context.memory_mut(|memory| {
@@ -252,10 +378,15 @@ impl BrowserWindow {
 
     fn update_title(&mut self) {
         let title = self.tabs.active().title();
-        let title = if title.is_empty() {
-            "Aegis".to_owned()
+        let program = if self.options.is_private {
+            "Aegis (private)"
         } else {
-            format!("{title} - Aegis")
+            "Aegis"
+        };
+        let title = if title.is_empty() {
+            program.to_owned()
+        } else {
+            format!("{title} - {program}")
         };
         if title != self.title {
             let command = ViewportCommand::Title(title.clone());
@@ -268,6 +399,10 @@ impl BrowserWindow {
         let mut action = None;
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal(|ui| {
+            if self.options.is_private {
+                ui.label(RichText::new("Private").color(Color32::WHITE).strong());
+                ui.add_space(8.0);
+            }
             let space = (ui.available_width() - 40.0).max(MIN_TAB_WIDTH);
             let width = (space / self.tabs.len() as f32).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
             let area = ScrollArea::horizontal()
@@ -341,8 +476,14 @@ impl BrowserWindow {
 impl eframe::App for BrowserWindow {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.receive_events();
+        let place = self.tabs.active().place();
         self.use_shortcuts();
-        let strip = Frame::new().fill(STRIP_COLOR).inner_margin(Margin {
+        let color = if self.options.is_private {
+            PRIVATE_COLOR
+        } else {
+            STRIP_COLOR
+        };
+        let strip = Frame::new().fill(color).inner_margin(Margin {
             left: 8,
             right: 4,
             top: 4,
@@ -363,14 +504,30 @@ impl eframe::App for BrowserWindow {
             .exact_size(44.0)
             .frame(toolbar)
             .show(ui, |ui| {
-                self.tabs.active_mut().show_toolbar(ui, &self.shared)
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.show_menu(ui);
+                    let tab = self.tabs.active_mut();
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        tab.show_toolbar(ui, &self.shared);
+                    });
+                });
             });
+        if self.tabs.active().place() != place {
+            // The user typed an address, or went back.
+            self.library = None;
+        }
         CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))
             .show(ui, |ui| {
                 let area = ui.max_rect();
                 let max_side = ui.input(|input| input.max_texture_side);
                 self.resize(area, max_side);
+                if let Some(library) = &mut self.library {
+                    if let Some(action) = library.show(ui, &self.shared.session) {
+                        self.use_library(action);
+                    }
+                    return;
+                }
                 let tab = self.tabs.active_mut();
                 tab.show_content(ui, &self.shared);
                 tab.show_status(ui, area);
@@ -386,11 +543,13 @@ impl eframe::App for BrowserWindow {
             tab.shown = None;
             tab.loading = None;
         }
+        // If it fails, this happens before the next start.
+        let _ = self.shared.session.end();
     }
 }
 
 fn new_tab(id: u64) -> Tab {
-    Tab::new(id, History::default())
+    Tab::new(id, History::default(), TabStorage::default())
 }
 
 /// Draw a tab in the strip. Returns whether the user closes it.

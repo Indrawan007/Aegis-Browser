@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::layout::PageLayout;
 use crate::modules::ImportMap;
+use crate::site_data::SiteData;
 
 const MAX_ERRORS: usize = 4_096;
 /// Bytes of responses that scripts can still read.
@@ -61,6 +62,7 @@ pub(crate) struct WebState {
     pub(crate) scroll: (f32, f32),
     pub(crate) scroll_request: Option<ScrollRequest>,
     pub(crate) layout: Option<Rc<RefCell<dyn PageLayout>>>,
+    pub(crate) site_data: Option<Rc<RefCell<dyn SiteData>>>,
     /// Sizes of the images that are there. Those that failed have none.
     pub(crate) image_sizes: HashMap<NodeId, (u32, u32)>,
     /// A list whose options the user wants to see.
@@ -151,6 +153,7 @@ impl WebState {
             scroll: (0.0, 0.0),
             scroll_request: None,
             layout: None,
+            site_data: None,
             image_sizes: HashMap::new(),
             open_select: None,
         }

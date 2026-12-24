@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
-use aegis_core::Url;
+use aegis_core::{Origin, Url};
 use aegis_page::{
     Choices, ClickKind, FormData, KeyPress, Navigation, Page, PageError, PageSize, PageView,
-    Session, Stopper, TextField, ViewChange,
+    Session, Stopper, TabStorage, TextField, ViewChange, Visit,
 };
 
 /// What the window wants from a page.
@@ -81,6 +81,8 @@ const HIDDEN_REST: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub url: Url,
+    /// The page that leads there, if it was not the user.
+    pub source: Option<Origin>,
     /// What the page before sends there.
     pub form: Option<FormData>,
     pub start: Start,
@@ -90,6 +92,7 @@ impl Target {
     pub const fn new(url: Url) -> Self {
         Self {
             url,
+            source: None,
             form: None,
             start: Start::Address,
         }
@@ -114,6 +117,7 @@ impl OpenPage {
     pub fn start(
         session: Arc<Session>,
         target: Target,
+        storage: TabStorage,
         size: (u32, u32),
         is_visible: bool,
         wake: impl Fn() + Send + 'static,
@@ -131,7 +135,8 @@ impl OpenPage {
             let start = (size, is_visible);
             let result = run(
                 &session,
-                &target,
+                target,
+                storage,
                 start,
                 &page_stopper,
                 &received,
@@ -160,7 +165,8 @@ impl OpenPage {
 
 fn run(
     session: &Session,
-    target: &Target,
+    target: Target,
+    storage: TabStorage,
     ((width, height), mut is_visible): ((u32, u32), bool),
     stopper: &Stopper,
     commands: &Receiver<Command>,
@@ -171,14 +177,19 @@ fn run(
         height,
         full_page: false,
     };
-    let Target { url, form, start } = target;
-    let mut page = session.open_with(url, form.as_ref(), size, stopper)?;
+    let visit = Visit {
+        url: target.url,
+        source: target.source,
+        form: target.form,
+        tab: storage,
+    };
+    let mut page = session.visit(&visit, size, stopper)?;
     let mut address = page.url.clone();
     // Redirects keep the place inside of the page.
     if address.fragment().is_none() {
-        address.set_fragment(url.fragment());
+        address.set_fragment(visit.url.fragment());
     }
-    match (*start, address.fragment()) {
+    match (target.start, address.fragment()) {
         (Start::At(x, y), _) => {
             page.change_view(ViewChange::ScrollTo { x, y })?;
         }

@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><title>Formulir</title><style>
+body { margin: 0; font-family: sans-serif; background: #f4f6fa } header { background: #1b4f8f; color: white; padding: 12px 24px }
+main { width: 520px; margin: 24px auto; padding: 16px 24px; background: white; border: 1px solid #d5dbe6 }
+label { display: block; margin: 12px 0 4px } .baris label { display: inline }
+input[type=text], input[type=password], select, textarea { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px }
+button { padding: 8px 18px; background: #1b4f8f; color: white; border: 0; font-size: 16px } #saran { color: #1b6f3f; min-height: 20px }
+</style></head><body><header><b>Coba formulir</b></header><main><form method=post action=/masuk>
+<label for=nama>Nama</label><input type=text id=nama name=nama autofocus placeholder="Nama lengkap"><div id=saran></div>
+<label for=sandi>Kata sandi</label><input type=password id=sandi name=sandi required>
+<label for=kota>Kota</label><select id=kota name=kota><option>Jakarta<option>Makassar<option>Surabaya<option disabled>Bandung (penuh)<option>Yogyakarta</select>
+<p class=baris><input type=checkbox id=ingat name=ingat checked> <label for=ingat>Ingat saya</label>
+<input type=radio id=p name=jenis value=pagi checked> <label for=p>Pagi</label> <input type=radio id=m name=jenis value=malam> <label for=m>Malam</label></p>
+<label for=pesan>Pesan</label><textarea id=pesan name=pesan rows=4></textarea>
+<p><button>Masuk</button> <input type=reset value="Ulangi"> <input type=submit value="Mati" disabled></p></form></main>
+<script>document.getElementById('nama').addEventListener('input', (e) => { document.getElementById('saran').textContent = e.target.value ? 'Halo, ' + e.target.value + '!' : ''; });</script></body></html>

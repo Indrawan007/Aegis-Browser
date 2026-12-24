@@ -11,15 +11,17 @@ use aegis_core::{FetchRequest, FetchResponse, Url};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document};
 use aegis_ipc::page::{
-    Action, BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, Navigation, PageToBrowser,
+    Action, BrowserToPage, FileKind, LoadError, MAX_COOKIE_TEXT_BYTES, MAX_STORAGE_CHANGE_BYTES,
+    MAX_UPLOAD_BYTES, Navigation, PageToBrowser,
     PageWishes, RenderPage, ViewChange,
 };
-use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
+use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION, decode_payload, encode_payload};
 use aegis_layout::Viewport;
 use aegis_renderer::RenderError;
 use aegis_security::{LinuxSandbox, SandboxEnforcer, SandboxProfile};
 use aegis_webapi::{
-    FetchId, ModuleSource, PageLayout, ReadyState, ScriptFile, ScriptLoader, WebContext, WebError,
+    FetchId, ModuleSource, PageLayout, ReadyState, ScriptFile, ScriptLoader, SiteData,
+    StorageArea, StorageChange, WebContext, WebError,
 };
 
 use crate::data_url;
@@ -109,7 +111,12 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
                 if !finished.is_empty() {
                     page.surface.expect_files();
                 }
-                browser.borrow_mut().arrived.extend(finished);
+                {
+                    let mut browser = browser.borrow_mut();
+                    browser.arrived.extend(finished);
+                    // Other tabs can have changed something.
+                    browser.is_fresh.clear();
+                }
                 match page.act(action, elapsed_ms.into()) {
                     Ok(image) => page.answer(image.as_ref())?,
                     Err(error) => return browser.borrow_mut().fail(&error),
@@ -146,6 +153,11 @@ pub(crate) struct Browser {
     arrived: HashSet<u32>,
     /// Whether the page is shown already. It must not wait for files then.
     is_open: bool,
+    /// The versions of stored data that scripts know.
+    stored: HashMap<StorageArea, u64>,
+    /// Areas that cannot change until the browser lets the page continue, as far as
+    /// scripts know.
+    is_fresh: HashSet<StorageArea>,
 }
 
 impl Browser {
@@ -157,6 +169,8 @@ impl Browser {
             modules: HashSet::new(),
             arrived: HashSet::new(),
             is_open: false,
+            stored: HashMap::new(),
+            is_fresh: HashSet::new(),
         }
     }
 
@@ -319,6 +333,56 @@ impl ScriptLoader for Browser {
     }
 }
 
+/// After an error there is no browser anymore, and the page ends soon.
+impl SiteData for Browser {
+    fn cookies(&mut self) -> String {
+        let sent = self.channel.send(&PageToBrowser::ReadCookies, &[]);
+        match sent.and_then(|()| self.channel.receive(|_| u64::MAX)) {
+            Ok((BrowserToPage::Cookies, text)) => String::from_utf8_lossy(&text).into_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn set_cookie(&mut self, text: String) {
+        if text.len() as u64 <= MAX_COOKIE_TEXT_BYTES {
+            let _ = self
+                .channel
+                .send(&PageToBrowser::WriteCookie, text.as_bytes());
+        }
+    }
+
+    fn stored(&mut self, area: StorageArea) -> Option<Vec<(String, String)>> {
+        if !self.is_fresh.insert(area) {
+            return None;
+        }
+        let known = self.stored.get(&area).copied();
+        let version = known;
+        let request = PageToBrowser::ReadStorage { area, version };
+        self.channel.send(&request, &[]).ok()?;
+        match self.channel.receive(|_| u64::MAX).ok()? {
+            (BrowserToPage::Stored { version }, items) if known != Some(version) => {
+                self.stored.insert(area, version);
+                decode_payload(&items).ok()
+            }
+            _ => None,
+        }
+    }
+
+    fn change_storage(&mut self, area: StorageArea, change: StorageChange) {
+        let change = encode_payload(&change).unwrap_or_default();
+        // The browser refuses such a change, and ends the page.
+        if change.is_empty() || change.len() as u64 > MAX_STORAGE_CHANGE_BYTES {
+            return;
+        }
+        let _ = self
+            .channel
+            .send(&PageToBrowser::ChangeStorage(area), &change);
+        if let Some(version) = self.stored.get_mut(&area) {
+            *version += 1;
+        }
+    }
+}
+
 /// Decode UTF-8 without the byte order mark.
 fn decode_text(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -359,6 +423,7 @@ impl OpenPage {
         context.set_page(&page.url, viewport.width, viewport.height);
         let script_loader = Rc::clone(browser);
         context.set_script_loader(script_loader);
+        context.set_site_data(Rc::clone(browser) as Rc<RefCell<dyn SiteData>>);
         let new_surface = || Surface::new(&page.url, viewport, browser);
         let script_surface = Rc::new(RefCell::new(new_surface()));
         context.set_layout(Rc::clone(&script_surface) as Rc<RefCell<dyn PageLayout>>);

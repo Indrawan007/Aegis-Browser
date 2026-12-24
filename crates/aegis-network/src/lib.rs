@@ -67,8 +67,10 @@ impl HttpVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CookieRequestMode {
     pub is_top_level_navigation: bool,
-    /// False only if another site could change something with the request.
+    /// False for methods such as POST, which can change something.
     pub is_safe_method: bool,
+    /// Whether another site started the request or passed it on.
+    pub is_from_other_site: bool,
     pub include_http_only: bool,
 }
 
@@ -77,6 +79,7 @@ impl Default for CookieRequestMode {
         Self {
             is_top_level_navigation: false,
             is_safe_method: true,
+            is_from_other_site: false,
             include_http_only: true,
         }
     }
@@ -203,9 +206,7 @@ pub trait CookieStore: Send + Sync {
         &self,
         partition: &aegis_core::StoragePartitionKey,
         url: &Url,
-        is_top_level_navigation: bool,
-        is_safe_method: bool,
-        include_http_only: bool,
+        mode: CookieRequestMode,
         now: UnixMillis,
     ) -> Option<String>;
 
@@ -323,9 +324,7 @@ impl NetworkClient {
                 if let Some(cookie) = cookie_store.cookie_header(
                     &request.authorization.partition,
                     &url,
-                    request.cookie_mode.is_top_level_navigation,
-                    request.cookie_mode.is_safe_method,
-                    request.cookie_mode.include_http_only,
+                    request.cookie_mode,
                     UnixMillis::now(),
                 ) {
                     if !cookie.is_empty() {

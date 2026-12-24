@@ -336,3 +336,190 @@ fn corrupt_database_is_quarantined_and_recreated() {
         .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
     assert!(quarantined, "corrupt db should be quarantined");
 }
+
+#[test]
+fn hosts_of_a_site_share_only_cookies_with_a_domain() {
+    let store = StorageService::open(StorageConfig::new(":memory:")).expect("open");
+    let now = UnixMillis(1_000);
+    let www = partition("https://example.com", "https://www.example.com");
+    let id = partition("https://example.com", "https://id.example.com:8443");
+    let url = |host: &str| Url::parse(&format!("https://{host}/")).unwrap();
+    let headers = [
+        "own=1",
+        "all=2; Domain=example.com",
+        "bad=3; Domain=other.example",
+        "deep=4; Path=/a/b",
+    ]
+    .map(str::to_owned);
+    let stored = store
+        .apply_set_cookie_headers(&www, &url("www.example.com"), &headers, now)
+        .unwrap();
+    assert_eq!(stored, 3);
+    let names = |partition, url: &str| {
+        let url = Url::parse(url).unwrap();
+        let cookies = store.cookies_for_url(partition, &url, true, now).unwrap();
+        let names = cookies.into_iter().map(|cookie| cookie.name);
+        names.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(names(&www, "https://www.example.com/a/b"), "deep own all");
+    assert_eq!(names(&www, "https://www.example.com/"), "own all");
+    assert_eq!(names(&id, "https://id.example.com:8443/"), "all");
+    assert_eq!(names(&id, "https://example.com/"), "all");
+    // The same site inside of another one knows nothing of it.
+    let inside = partition("https://news.example", "https://www.example.com");
+    assert_eq!(names(&inside, "https://www.example.com/"), "");
+}
+
+#[test]
+fn strict_cookies_stay_away_when_another_site_leads_here() {
+    let store = StorageService::open(StorageConfig::new(":memory:")).expect("open");
+    let now = UnixMillis(1_000);
+    let own = partition("https://example.com", "https://example.com");
+    let url = Url::parse("https://example.com/").unwrap();
+    let headers = ["lax=1", "strict=2; SameSite=Strict"].map(str::to_owned);
+    store
+        .apply_set_cookie_headers(&own, &url, &headers, now)
+        .unwrap();
+    let header = |is_safe_method, is_from_other_site| {
+        let context = CookieRequestContext {
+            is_top_level_navigation: true,
+            is_safe_method,
+            is_from_other_site,
+        };
+        let header = store.cookie_header_for_url(&own, &url, true, now, context);
+        header.unwrap().unwrap_or_default()
+    };
+    assert_eq!(header(true, false), "lax=1; strict=2");
+    assert_eq!(header(false, false), "lax=1; strict=2");
+    assert_eq!(header(true, true), "lax=1");
+    assert_eq!(header(false, true), "");
+}
+
+#[test]
+fn cookies_of_scripts_have_limits() {
+    let store = StorageService::open(StorageConfig::new(":memory:")).expect("open");
+    let now = UnixMillis(1_000);
+    let own = partition("http://example.com", "http://example.com");
+    let url = Url::parse("http://example.com/").unwrap();
+    let headers = ["sid=1; HttpOnly", "open=2"].map(str::to_owned);
+    store
+        .apply_set_cookie_headers(&own, &url, &headers, now)
+        .unwrap();
+    let set = |text: &str| store.set_script_cookie(&own, &url, text, now);
+    for text in ["sid=x", "new=x; HttpOnly", "new=x; Secure", "", "=", "new"] {
+        assert!(set(text).is_err(), "{text}");
+    }
+    set("open=3; Max-Age=99999999").unwrap();
+    let cookies = store.cookies_for_url(&own, &url, true, now).unwrap();
+    let values: Vec<_> = cookies.iter().map(|it| it.value.as_str()).collect();
+    assert_eq!(values, ["1", "3"]);
+    let week = now.saturating_add_secs(7 * 24 * 60 * 60);
+    assert_eq!(cookies[1].expires_at, Some(week));
+
+    for index in 0..200 {
+        set(&format!("many{index}=x")).unwrap();
+    }
+    let cookies = store.cookies_for_url(&own, &url, true, now).unwrap();
+    assert_eq!(cookies.len(), 180);
+    assert_eq!(cookies[179].name, "many199");
+}
+
+#[test]
+fn local_storage_counts_changes_and_bytes() {
+    let store = StorageService::open(StorageConfig::new(":memory:")).expect("open");
+    let own = partition("https://example.com", "https://example.com");
+    let www = partition("https://example.com", "https://www.example.com");
+    let version = || store.local_storage_version(&own);
+    let start = version();
+    store.local_storage_set(&own, "k", "ä".as_bytes()).unwrap();
+    store.local_storage_set(&own, "k", b"v").unwrap();
+    store.local_storage_set(&www, "k", b"v").unwrap();
+    assert!(!store.local_storage_remove(&own, "none").unwrap());
+    assert_eq!(version(), start + 2);
+    assert_eq!(
+        store.local_storage_items(&own).unwrap(),
+        [("k".into(), b"v".to_vec())]
+    );
+
+    let large = vec![b'x'; 20 * 1024 * 1024];
+    store.local_storage_set(&own, "large", &large).unwrap();
+    // It takes its own place, but there is none for two.
+    store.local_storage_set(&own, "large", &large).unwrap();
+    let result = store.local_storage_set(&www, "large", &large);
+    assert!(matches!(result, Err(StorageError::Full)));
+    let sites = store.sites().unwrap();
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].site, own.top_level_site);
+    assert_eq!((sites[0].cookies, sites[0].bytes), (0, large.len() as u64 + 9));
+
+    let before = version();
+    store.delete_site_data(&own.top_level_site).unwrap();
+    assert!(version() > before);
+    store.local_storage_set(&www, "large", &large).unwrap();
+    assert!(store.local_storage_items(&own).unwrap().is_empty());
+}
+
+#[test]
+fn profiles_keep_what_has_an_end() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let profile = dir.path().join("data").join("aegis");
+    let own = partition("https://example.com", "https://example.com");
+    let gone = partition("https://gone.example", "https://gone.example");
+    let url = Url::parse("https://example.com/").unwrap();
+    let now = UnixMillis::now();
+    let store = StorageService::open_profile(&profile).expect("open");
+    let headers = ["stays=1; Max-Age=60", "goes=2"].map(str::to_owned);
+    store
+        .apply_set_cookie_headers(&own, &url, &headers, now)
+        .unwrap();
+    let other = Url::parse("https://gone.example/").unwrap();
+    store
+        .apply_set_cookie_headers(&gone, &other, &headers[1..], now)
+        .unwrap();
+    store.local_storage_set(&own, "k", b"v").unwrap();
+    store
+        .record_privacy_event(now, "tracker_blocked", None, None, "x")
+        .unwrap();
+
+    let second = StorageService::open_profile(&profile);
+    assert!(matches!(second, Err(StorageError::ProfileInUse)));
+    let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&profile), 0o700);
+    for file in std::fs::read_dir(&profile).unwrap() {
+        let path = file.unwrap().path();
+        assert_eq!(mode(&path), 0o600, "{}", path.display());
+    }
+
+    drop(store);
+    let store = StorageService::open_profile(&profile).expect("open again");
+    let header = store.cookie_header_for_url(&own, &url, true, now, CookieRequestContext::same_site());
+    assert_eq!(header.unwrap().as_deref(), Some("stays=1"));
+    assert_eq!(store.local_storage_get(&own, "k").unwrap(), Some(b"v".into()));
+    assert_eq!(store.privacy_event_count().unwrap(), 0);
+    assert_eq!(store.partition_count_for_site(&gone.top_level_site).unwrap(), 0);
+}
+
+#[test]
+fn deleted_data_is_not_in_the_files_anymore() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let damaged = dir.path().join("profile.sqlite3.corrupt-1");
+    std::fs::write(&damaged, b"secret-value").unwrap();
+    let store = StorageService::open_profile(dir.path()).expect("open");
+    let has_secret = || {
+        std::fs::read_dir(dir.path()).unwrap().any(|file| {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            bytes.windows(12).any(|part| part == b"secret-value")
+        })
+    };
+    let own = partition("https://example.com", "https://example.com");
+    store.local_storage_set(&own, "k", b"secret-value").unwrap();
+    store.clear_all().unwrap();
+    assert!(!damaged.exists());
+    assert!(!has_secret());
+    store.local_storage_set(&own, "k", b"secret-value").unwrap();
+    assert!(has_secret());
+    store.delete_site_data(&own.top_level_site).unwrap();
+    assert!(!has_secret());
+}

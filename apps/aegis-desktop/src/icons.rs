@@ -9,6 +9,7 @@ pub enum Icon {
     Reload,
     Stop,
     NewTab,
+    Menu,
 }
 
 /// A button with a drawing.
@@ -53,6 +54,11 @@ pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke
         Icon::Stop => {
             line(&[(-5.0, -5.0), (5.0, 5.0)]);
             line(&[(-5.0, 5.0), (5.0, -5.0)]);
+        }
+        Icon::Menu => {
+            for y in [-4.5, 0.0, 4.5] {
+                line(&[(-6.0, y), (6.0, y)]);
+            }
         }
         Icon::NewTab => {
             line(&[(-6.0, 0.0), (6.0, 0.0)]);

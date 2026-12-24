@@ -28,6 +28,6 @@ pub use policy::{
     BlockReason, CredentialMode, HeaderPolicy, ModifiedRequest, PolicyDecision, ReferrerPolicy,
     RequestAuthorization, RequestContext, RequestMethod, ResourceType,
 };
-pub use site::Site;
+pub use site::{Site, is_public_suffix};
 pub use time::UnixMillis;
 pub use url::Url;

@@ -37,7 +37,9 @@ class Document extends Node {
   set dir(value) { if (this.documentElement) this.documentElement.dir = value; }
   get styleSheets() { return []; }
   get implementation() { return implementation; }
-  get cookie() { return [...cookies].map((pair) => pair.join('=')).join('; '); }
+  get cookie() {
+    return host.cookies() ?? [...cookies].map((pair) => pair.join('=')).join('; ');
+  }
   set cookie(text) { setCookie(String(text)); }
   get location() { return this === document ? location : null; }
   set location(url) { if (this === document) location.assign(url); }
@@ -143,10 +145,11 @@ defineClass('XMLSerializer', XMLSerializer);
 const document = wrap(0);
 define('document', document);
 
-/** Cookies that scripts set. They stay in the page and are never sent. */
+/** Cookies of scripts, if there is no host that keeps them. */
 const cookies = new Map();
 
 const setCookie = (text) => {
+  host.setCookie(text);
   const [pair, ...attributes] = text.split(';');
   const equals = pair.indexOf('=');
   const name = pair.slice(0, Math.max(equals, 0)).trim();
@@ -332,21 +335,44 @@ Object.defineProperties(Navigator.prototype, Object.getOwnPropertyDescriptors({
 defineClass('Navigator', Navigator);
 define('navigator', new Navigator());
 
-// Storage that lasts as long as the page.
+// Storage. The host keeps the data; without one, it lasts as long as the page.
 
 const MAX_STORAGE_CHARS = 5 * 1024 * 1024;
+/** Only the page itself can make a storage. */
+const STORAGE_KEY = Symbol('storage');
 
 class Storage {
+  #isLocal;
   #items = new Map();
   #size = 0;
 
-  get length() { return this.#items.size; }
-  key(index) { return [...this.#items.keys()][index] ?? null; }
-  getItem(name) { return this.#items.get(String(name)) ?? null; }
+  constructor(key, isLocal) {
+    if (key !== STORAGE_KEY) throw new TypeError('Illegal constructor');
+    this.#isLocal = isLocal;
+  }
+
+  /** The items, together with what other pages changed. */
+  get #current() {
+    const stored = host.stored(this.#isLocal);
+    if (stored) {
+      this.#items = new Map();
+      this.#size = 0;
+      for (let index = 0; index < stored.length; index += 2) {
+        this.#items.set(stored[index], stored[index + 1]);
+        this.#size += stored[index].length + stored[index + 1].length;
+      }
+    }
+    return this.#items;
+  }
+
+  get length() { return this.#current.size; }
+  key(index) { return [...this.#current.keys()][Math.trunc(index) || 0] ?? null; }
+  getItem(name) { return this.#current.get(String(name)) ?? null; }
   setItem(name, value) {
     name = String(name);
     value = String(value);
-    const old = this.#items.get(name);
+    const old = this.#current.get(name);
+    if (old === value) return;
     const size = this.#size - (old === undefined ? 0 : name.length + old.length)
       + name.length + value.length;
     if (size > MAX_STORAGE_CHARS) {
@@ -354,24 +380,28 @@ class Storage {
     }
     this.#size = size;
     this.#items.set(name, value);
+    host.changeStorage(this.#isLocal, name, value);
   }
   removeItem(name) {
     name = String(name);
-    const old = this.#items.get(name);
+    const old = this.#current.get(name);
     if (old === undefined) return;
     this.#size -= name.length + old.length;
     this.#items.delete(name);
+    host.changeStorage(this.#isLocal, name, null);
   }
   clear() {
+    if (this.#current.size === 0) return;
     this.#items.clear();
     this.#size = 0;
+    host.changeStorage(this.#isLocal, null, null);
   }
 }
 defineClass('Storage', Storage);
 
 /** Items can also be used as members, as in `localStorage.theme`. */
-const createStorage = () => {
-  const storage = new Storage();
+const createStorage = (isLocal) => {
+  const storage = new Storage(STORAGE_KEY, isLocal);
   const isItem = (name) => (
     typeof name === 'string' && !(name in Storage.prototype) && storage.getItem(name) !== null
   );
@@ -396,8 +426,8 @@ const createStorage = () => {
     } : undefined),
   });
 };
-define('localStorage', createStorage());
-define('sessionStorage', createStorage());
+define('localStorage', createStorage(true));
+define('sessionStorage', createStorage(false));
 
 // Timers.
 
