@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use aegis_core::{Origin, Url};
 use aegis_page::{
-    Choices, ClickKind, FormData, KeyPress, Navigation, Page, PageError, PageSize, PageView,
-    Session, Stopper, TabStorage, TextField, ViewChange, Visit,
+    BlockedTrackers, Choices, ClickKind, FormData, KeyPress, Navigation, Page, PageError, PageSize,
+    PageView, PermissionType, Session, Stopper, TabStorage, TextField, ViewChange, Visit,
 };
 
 /// What the window wants from a page.
@@ -51,7 +51,10 @@ pub struct Picture {
 #[derive(Debug)]
 pub enum Event {
     /// The page is there. The address is the one after redirects.
-    Opened(Url),
+    Opened {
+        url: Url,
+        blocked: BlockedTrackers,
+    },
     Shown(Picture),
     /// Where the page wants to go, or went already. This comes before the picture.
     Navigate(Vec<Navigation>),
@@ -60,6 +63,8 @@ pub enum Event {
     TextField(Option<TextField>),
     /// The user opened a list.
     Choices(Choices),
+    /// What the page asked for so far and did not get.
+    Refused(Vec<PermissionType>),
     /// The user copied this text.
     Copied(String),
     /// The last event.
@@ -198,13 +203,21 @@ fn run(
         }
         (Start::Address, None) => {}
     }
-    send(Event::Opened(address));
+    send(Event::Opened {
+        url: address,
+        blocked: page.blocked_trackers().clone(),
+    });
     let mut text_field = None;
+    let mut refused = 0;
     show(&mut page, true, send);
     loop {
         if page.text_field() != text_field {
             text_field = page.text_field();
             send(Event::TextField(text_field));
+        }
+        if page.refused().len() != refused {
+            refused = page.refused().len();
+            send(Event::Refused(page.refused().to_vec()));
         }
         let rest = if is_visible {
             Duration::ZERO

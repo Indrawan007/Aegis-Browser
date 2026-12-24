@@ -2,7 +2,7 @@
 //! `insertAdjacentHTML`. Also copies of nodes.
 
 use aegis_dom::{Document, NodeId, NodeKind};
-use aegis_html::parse_document;
+use aegis_html::{parse_document, parse_document_with_scripts};
 use aegis_js::JsError;
 
 use crate::state::{RootKind, WebState};
@@ -20,7 +20,7 @@ fn error(error: impl std::fmt::Display) -> JsError {
 fn holds_raw_text(tag: &str) -> bool {
     matches!(
         tag,
-        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes"
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript"
     )
 }
 
@@ -115,7 +115,12 @@ fn parse_fragment(
         source.push_str(&format!("<{ancestor}>"));
     }
     source.push_str(html);
-    let fragment = parse_document(&source).map_err(error)?;
+    let parse = if state.runs_scripts {
+        parse_document_with_scripts
+    } else {
+        parse_document
+    };
+    let fragment = parse(&source).map_err(error)?;
 
     let mut container = fragment
         .document_element()

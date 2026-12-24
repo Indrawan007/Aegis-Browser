@@ -8,7 +8,7 @@ use aegis_core::{CredentialMode, FetchMode, FetchRequest, Origin, RedirectMode};
 use aegis_css::MediaQueryList;
 use aegis_dom::{ControlKind, Focus, NodeId, NodeKind, TextSelection};
 use aegis_ipc::page::Navigation;
-use aegis_ipc::{ConsoleLevel, ConsoleMessage};
+use aegis_ipc::{ConsoleLevel, ConsoleMessage, PermissionType};
 use aegis_js::{HostFn, HostValue, JsError};
 use url::{Url, form_urlencoded, quirks};
 
@@ -294,6 +294,22 @@ const ELEMENTS: &[(&str, Function)] = &[
 
 /// Everything that is not about nodes.
 const PAGE: &[(&str, Function)] = &[
+    ("runsScripts", |state, _| Ok(state.runs_scripts.into())),
+    ("refuse", |state, args| {
+        let permission = match args.text(0)? {
+            "camera" => PermissionType::Camera,
+            "microphone" => PermissionType::Microphone,
+            "geolocation" => PermissionType::Geolocation,
+            "notifications" => PermissionType::Notifications,
+            "clipboard-read" => PermissionType::ClipboardRead,
+            "clipboard-write" => PermissionType::ClipboardWrite,
+            name => return Err(error(format!("there is no permission `{name}`"))),
+        };
+        if !state.refused.contains(&permission) {
+            state.refused.push(permission);
+        }
+        Ok(HostValue::Undefined)
+    }),
     ("setHooks", |state, args| {
         state.hooks = args.0.iter().filter_map(HostValue::as_function).collect();
         Ok(HostValue::Undefined)
@@ -716,6 +732,12 @@ const FETCH: &[(&str, Function)] = &[
 /// Cookies and stored data. Without a host for them, nothing happens and the
 /// answer is `undefined`.
 const SITE: &[(&str, Function)] = &[
+    ("keepsData", |state, _| {
+        let site_data = state.site_data.as_ref();
+        Ok(site_data
+            .is_none_or(|site_data| site_data.borrow().keeps_data())
+            .into())
+    }),
     ("cookies", |state, _| {
         let site_data = state.site_data.as_ref();
         let cookies = site_data.map(|site_data| site_data.borrow_mut().cookies());

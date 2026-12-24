@@ -52,6 +52,11 @@ chooses the partition by itself.
   decisions keyed by `(top_level_site, origin, permission)` with optional expiry.
 - **Privacy events (foundation for FR-PRIVACY-007)**: local metadata-only event
   records (`record_privacy_event`, count).
+- **Choices for single sites**: `site_settings` and `set_site_settings` keep whether
+  a site may use JavaScript and cookies, and whether trackers are blocked. They are
+  rows of `permissions` whose origin is the site itself. What is as usual is not
+  stored. `site_usage` tells what one site has. `delete_stored_data` only deletes
+  what the site stored, `delete_site_data` also the history and the choices.
 - **Corruption handling**: schema versioned with `PRAGMA user_version`; corrupt
   / non-database files are quarantined (`*.corrupt-<ts>`) and recreated. `quick_check`
   runs at the start. `clear_all` deletes the quarantined files too.

@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use aegis_core::{Origin, Url};
 use aegis_page::{
-    Choices, FormData, KeyPress, Navigation, PageView, Session, TabStorage, TextField, ViewChange,
+    BlockedTrackers, Choices, FormData, KeyPress, Navigation, PageView, PermissionType, Session,
+    TabStorage, TextField, ViewChange,
 };
 use eframe::egui::{ColorImage, Context, Id, Key, Modifiers, TextureHandle, TextureOptions, Vec2};
 
@@ -49,6 +50,9 @@ pub struct Shown {
     pub link: Option<Url>,
     /// The form control that the user types into.
     pub text_field: Option<TextField>,
+    pub blocked: BlockedTrackers,
+    /// What the page asked for and did not get.
+    pub refused: Vec<PermissionType>,
 }
 
 /// The options of a list that the user opened.
@@ -115,6 +119,8 @@ pub struct Tab {
     /// What is left of small movements of the mouse wheel.
     pub scroll_rest: Vec2,
     pub wanted_tab: Option<WantedTab>,
+    /// Whether the user has to confirm that the data of the site goes.
+    pub asks_deletion: bool,
     /// The address of the page in the list of visited pages.
     visited: Option<Url>,
     is_visible: bool,
@@ -154,6 +160,7 @@ impl Tab {
             pointer: None,
             scroll_rest: Vec2::ZERO,
             wanted_tab: None,
+            asks_deletion: false,
             visited: None,
             is_visible: false,
             opens_behind: false,
@@ -429,7 +436,7 @@ impl Tab {
     pub fn receive_events(&mut self, shared: &Shared) {
         while let Some(event) = self.loading.as_ref().and_then(|it| it.page.next_event()) {
             match event {
-                Event::Opened(url) => self.replace_page(shared, url),
+                Event::Opened { url, blocked } => self.replace_page(shared, url, blocked),
                 Event::Failed(reason) => {
                     if let Some(loading) = self.loading.take() {
                         self.address = loading.url.to_string();
@@ -460,13 +467,18 @@ impl Tab {
                 // The clipboard is for the page that the user looks at.
                 Event::Copied(text) if self.is_visible => shared.context.copy_text(text),
                 Event::Failed(reason) => self.fail(&reason),
-                Event::Opened(_) | Event::Copied(_) => {}
+                Event::Refused(refused) => {
+                    if let Some(shown) = &mut self.shown {
+                        shown.refused = refused;
+                    }
+                }
+                Event::Opened { .. } | Event::Copied(_) => {}
             }
         }
     }
 
     /// The page that was loading takes the place of the one before.
-    fn replace_page(&mut self, shared: &Shared, url: Url) {
+    fn replace_page(&mut self, shared: &Shared, url: Url, blocked: BlockedTrackers) {
         let Some(loading) = self.loading.take() else {
             return;
         };
@@ -490,6 +502,8 @@ impl Tab {
             size: loading.size,
             link: None,
             text_field: None,
+            blocked,
+            refused: Vec::new(),
         });
         self.list = None;
         self.scroll_rest = Vec2::ZERO;

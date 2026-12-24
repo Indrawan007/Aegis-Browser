@@ -169,6 +169,18 @@ This document records the JavaScript runtime and Web API subset implemented by
 - Scripts with `nomodule` or non-JavaScript types are skipped.
 - Failures are reported per script; later scripts still run.
 
+### Permissions
+
+- `navigator.geolocation`, `navigator.mediaDevices`, `navigator.permissions`,
+  `navigator.clipboard`, and `Notification` exist and refuse everything at once with
+  the error that the standards define. `take_refused` tells the host what the page
+  asked for.
+- `mediaDevices` and `clipboard` only exist in secure contexts: `https` pages and
+  those of the own computer. `isSecureContext` tells which ones these are.
+- With `WebConfig::runs_scripts` off, no script, event attribute, or `javascript:`
+  address runs. Links and forms still work. The host has to parse the page
+  with `parse_document`, so that the content of `noscript` counts.
+
 ## Known limitations
 
 - No WebSocket, Workers, Service

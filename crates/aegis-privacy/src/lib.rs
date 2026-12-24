@@ -102,7 +102,8 @@ impl PrivacyEngine {
             return PolicyDecision::Block(BlockReason::MixedContent);
         }
 
-        if self.config.block_trackers && self.is_tracker(context) {
+        let blocks_trackers = self.config.block_trackers && context.settings.blocks_trackers;
+        if blocks_trackers && self.is_tracker(context) {
             return PolicyDecision::Block(BlockReason::Tracker);
         }
 
@@ -127,7 +128,9 @@ impl PrivacyEngine {
     }
 
     fn credential_mode_for(&self, context: &RequestContext) -> CredentialMode {
-        if context.is_third_party {
+        if !context.settings.cookies {
+            CredentialMode::Omit
+        } else if context.is_third_party {
             match self.config.third_party_cookies {
                 ThirdPartyCookiePolicy::BlockAll => CredentialMode::Omit,
                 ThirdPartyCookiePolicy::Allow => CredentialMode::Include,
@@ -173,7 +176,7 @@ fn default_removed_headers() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aegis_core::{Origin, RequestId, RequestMethod, Url};
+    use aegis_core::{Origin, RequestId, RequestMethod, SiteSettings, Url};
 
     fn ctx(target: &str, third_party: bool, resource_type: ResourceType) -> RequestContext {
         RequestContext {
@@ -189,6 +192,7 @@ mod tests {
             is_third_party: third_party,
             method: RequestMethod::Get,
             is_user_initiated: false,
+            settings: SiteSettings::default(),
         }
     }
 
@@ -224,6 +228,29 @@ mod tests {
         assert!(!is_blocked(&context));
         context.is_third_party = false;
         assert!(!is_blocked(&context));
+    }
+
+    #[test]
+    fn the_user_decides_for_each_site() {
+        let engine = PrivacyEngine::default();
+        let mut context = ctx("https://www.hotjar.com/app.js", true, ResourceType::Script);
+        context.settings.blocks_trackers = false;
+        let PolicyDecision::Allow(allowed) = engine.evaluate(&context, UnixMillis(0)) else {
+            panic!("the tracker is blocked");
+        };
+        // It still gets no cookies.
+        assert_eq!(allowed.credentials, CredentialMode::Omit);
+        // Security does not depend on the choice.
+        context.target = Url::parse("http://www.hotjar.com/app.js").unwrap();
+        let decision = engine.evaluate(&context, UnixMillis(0));
+        assert_eq!(decision, PolicyDecision::Block(BlockReason::MixedContent));
+
+        let mut context = ctx("https://app.example/api", false, ResourceType::Fetch);
+        context.settings.cookies = false;
+        let PolicyDecision::Allow(allowed) = engine.evaluate(&context, UnixMillis(0)) else {
+            panic!("the request is blocked");
+        };
+        assert_eq!(allowed.credentials, CredentialMode::Omit);
     }
 
     #[test]

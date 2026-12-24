@@ -44,9 +44,11 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 - Riwayat halaman yang dikunjungi (`Ctrl+H`): cari menurut judul atau alamat, buka lagi, atau
   hapus satu per satu.
 - Data situs (`Ctrl+Shift+Delete`): lihat situs mana yang menyimpan sesuatu, lalu hapus satu
-  situs atau semuanya. Yang dihapus: riwayat, cookie, dan data situs.
+  situs atau semuanya. Yang dihapus: riwayat, cookie, data situs, dan pilihan untuknya.
 - Jendela privat (`Ctrl+Shift+N`): tidak menulis apa pun ke disk dan tidak melihat data jendela
   biasa. Situs yang dikunjungi dan penyedia internet tetap bisa melihat kunjungannya.
+- Panel situs dari awal bilah alamat: matikan JavaScript, cookie, atau pemblokiran pelacak untuk
+  satu situs, dan lihat apa yang diminta dan disimpannya.
 - Label "Not secure" untuk halaman `http`.
 - Halaman kesalahan dengan tombol "Try again".
 
@@ -101,6 +103,26 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 
 Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-support.md`.
 
+## Izin per situs
+
+Tombol di awal bilah alamat (gembok untuk `https`, "Not secure" untuk `http`) membuka panel
+situs: keadaan sambungannya, pelacak yang diblokir, izin yang ditolak, dan data yang disimpan.
+
+- **JavaScript, cookie, dan pemblokiran pelacak** bisa diubah untuk setiap situs. Pilihan
+  berlaku untuk seluruh situs (`id.wikipedia.org` dan `en.wikipedia.org` sama), langsung memuat
+  ulang halaman, dan diingat sampai diubah lagi. Tab lain mengikutinya saat dimuat ulang.
+  `http` dan `https` punya pilihan sendiri-sendiri, karena alamat `http` bisa dipalsukan.
+- **Tanpa JavaScript**, skrip tidak dijalankan dan tidak diunduh, dan isi `<noscript>` tampil.
+- **Tanpa cookie**, situs tidak menerima dan tidak bisa menyimpan cookie. `localStorage` hanya
+  bertahan selama halamannya terbuka, dan `sessionStorage` selama tabnya terbuka. Data yang sudah
+  ada tidak dihapus, hanya tidak dipakai.
+- **Tanpa pemblokiran**, pelacak dimuat, tetapi tetap tanpa cookie.
+- **"Delete…"** menghapus cookie dan data situs itu, bukan riwayat dan pilihannya. Kalau situsnya
+  dihapus di halaman "Data of sites", pilihannya ikut terhapus.
+- **Kamera, mikrofon, lokasi, notifikasi, dan papan klip** selalu ditolak. Halaman langsung
+  diberi tahu, jadi tidak menunggu, dan panel menyebutkan apa yang diminta.
+- Di jendela privat, pilihan hanya berlaku sampai jendelanya ditutup.
+
 ## Data yang disimpan
 
 - Tempatnya `$XDG_DATA_HOME/aegis`, biasanya `~/.local/share/aegis`. Hanya akun Linux pemiliknya yang
@@ -132,6 +154,8 @@ Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-suppor
 - Memindahkan tab ke jendela lain, menyematkan tab, ikon situs, dan membuka lagi tab setelah
   browser ditutup. Skrip tidak bisa tahu bahwa tabnya sedang tidak terlihat.
 - Formulir POST dengan `target` tetap terbuka di tab yang sama.
+- Mengizinkan kamera, mikrofon, lokasi, atau notifikasi. Pilihan untuk satu subdomain saja, atau
+  untuk semua situs sekaligus. Panel tidak menyebutkan rincian sertifikat.
 - Enkripsi data, mengubah masa simpan riwayat, dan menghapus data menurut waktu.
 - Bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat

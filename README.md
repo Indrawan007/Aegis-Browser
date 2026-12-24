@@ -64,7 +64,7 @@ cargo run --release -p aegis-desktop -- https://news.ycombinator.com
 ```
 
 Membutuhkan Rust 1.95 atau lebih baru dan desktop Linux (X11 atau Wayland) dengan OpenGL.
-Tersedia: tab, riwayat, jendela privat, bilah alamat, kembali, maju, muat ulang, gulir, klik, dan skrip yang terus berjalan. Lihat
+Tersedia: tab, riwayat, jendela privat, izin per situs, bilah alamat, kembali, maju, muat ulang, gulir, klik, dan skrip yang terus berjalan. Lihat
 `docs/desktop-support.md` untuk pintasan dan batasnya. Jangan dipakai untuk perbankan atau
 akun penting.
 

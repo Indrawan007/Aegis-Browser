@@ -11,6 +11,7 @@ mod icons;
 mod keys;
 mod library;
 mod page;
+mod site;
 mod tab;
 mod tabs;
 mod view;

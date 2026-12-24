@@ -9,7 +9,7 @@ use std::rc::Rc;
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{FetchRequest, FetchResponse, Url};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
-use aegis_html::{HtmlError, parse_document};
+use aegis_html::{HtmlError, parse_document, parse_document_with_scripts};
 use aegis_ipc::page::{
     Action, BrowserToPage, FileKind, LoadError, MAX_COOKIE_TEXT_BYTES, MAX_STORAGE_CHANGE_BYTES,
     MAX_UPLOAD_BYTES, Navigation, PageToBrowser, PageWishes, RenderPage, ViewChange,
@@ -20,7 +20,7 @@ use aegis_renderer::RenderError;
 use aegis_security::{LinuxSandbox, SandboxEnforcer, SandboxProfile};
 use aegis_webapi::{
     FetchId, ModuleSource, PageLayout, ReadyState, ScriptFile, ScriptLoader, SiteData, StorageArea,
-    StorageChange, WebContext, WebError,
+    StorageChange, WebConfig, WebContext, WebError,
 };
 
 use crate::data_url;
@@ -157,6 +157,8 @@ pub(crate) struct Browser {
     /// Areas that cannot change until the browser lets the page continue, as far as
     /// scripts know.
     is_fresh: HashSet<StorageArea>,
+    /// Whether the site can keep data. The browser decides that; this is for scripts.
+    keeps_data: bool,
 }
 
 impl Browser {
@@ -170,6 +172,7 @@ impl Browser {
             is_open: false,
             stored: HashMap::new(),
             is_fresh: HashSet::new(),
+            keeps_data: true,
         }
     }
 
@@ -334,6 +337,10 @@ impl ScriptLoader for Browser {
 
 /// After an error there is no browser anymore, and the page ends soon.
 impl SiteData for Browser {
+    fn keeps_data(&self) -> bool {
+        self.keeps_data
+    }
+
     fn cookies(&mut self) -> String {
         let sent = self.channel.send(&PageToBrowser::ReadCookies, &[]);
         match sent.and_then(|()| self.channel.receive(|_| u64::MAX)) {
@@ -414,16 +421,33 @@ impl OpenPage {
         html: &[u8],
         browser: &Rc<RefCell<Browser>>,
     ) -> Result<Self, RenderFailure> {
-        let document = parse_document(&decode_text(html))?;
+        let runs_scripts = page.settings.scripts;
+        browser.borrow_mut().keeps_data = page.settings.cookies;
+        let html = decode_text(html);
+        let document = if runs_scripts {
+            parse_document_with_scripts(&html)?
+        } else {
+            parse_document(&html)?
+        };
         let viewport = Viewport::new(page.width as f32, page.height as f32);
-        prepare_links(&document, &page.url, viewport, &mut browser.borrow_mut())?;
+        prepare_links(
+            &document,
+            &page.url,
+            viewport,
+            runs_scripts,
+            &mut browser.borrow_mut(),
+        )?;
 
-        let mut context = WebContext::new(document)?;
+        let config = WebConfig {
+            runs_scripts,
+            ..WebConfig::default()
+        };
+        let mut context = WebContext::with_config(document, config)?;
         context.set_page(&page.url, viewport.width, viewport.height);
         let script_loader = Rc::clone(browser);
         context.set_script_loader(script_loader);
         context.set_site_data(Rc::clone(browser) as Rc<RefCell<dyn SiteData>>);
-        let new_surface = || Surface::new(&page.url, viewport, browser);
+        let new_surface = || Surface::new(&page.url, viewport, runs_scripts, browser);
         let script_surface = Rc::new(RefCell::new(new_surface()));
         context.set_layout(Rc::clone(&script_surface) as Rc<RefCell<dyn PageLayout>>);
         run_scripts(&mut context, browser, &script_surface)?;
@@ -663,6 +687,7 @@ impl OpenPage {
                 choices_of(&self.surface.renderer, select)
             }),
             copied: self.copied.take(),
+            refused: self.context.take_refused(),
         };
         let mut warnings = self.context.take_errors();
         warnings.append(&mut self.surface.warnings);
@@ -747,13 +772,14 @@ fn prepare_links(
     document: &Document,
     page_url: &Url,
     viewport: Viewport,
+    runs_scripts: bool,
     browser: &mut Browser,
 ) -> Result<(), DomError> {
     let media = media_context(viewport);
     for node in document.descendants(document.root())? {
         let (href, kind) = if let Some(link) = stylesheet_link(document, node, &media) {
             (link.href, FileKind::Stylesheet)
-        } else if let Some(href) = module_href(document, node) {
+        } else if runs_scripts && let Some(href) = module_href(document, node) {
             (href, FileKind::Module)
         } else {
             continue;

@@ -5,8 +5,8 @@ use std::rc::Rc;
 use aegis_core::FetchRequest;
 use aegis_css::MediaContext;
 use aegis_dom::{Document, DomError, NodeId};
-use aegis_ipc::ConsoleMessage;
 use aegis_ipc::page::Navigation;
+use aegis_ipc::{ConsoleMessage, PermissionType};
 use aegis_js::{FunctionId, JsError};
 use url::Url;
 
@@ -67,6 +67,10 @@ pub(crate) struct WebState {
     pub(crate) image_sizes: HashMap<NodeId, (u32, u32)>,
     /// A list whose options the user wants to see.
     pub(crate) open_select: Option<NodeId>,
+    /// Whether the scripts of the page run. Those of this crate always do.
+    pub(crate) runs_scripts: bool,
+    /// What the page asked for and did not get since the host last asked.
+    pub(crate) refused: Vec<PermissionType>,
 }
 
 /// What scripts want to show of the page.
@@ -156,6 +160,8 @@ impl WebState {
             site_data: None,
             image_sizes: HashMap::new(),
             open_select: None,
+            runs_scripts: true,
+            refused: Vec::new(),
         }
     }
 
@@ -262,7 +268,10 @@ impl WebState {
     /// What to do with a script that did not run yet. `None` for everything
     /// else.
     pub(crate) fn script_kind(&self, node: NodeId) -> Option<ScriptKind> {
-        if self.document.tag_name(node) != Ok("script") || self.executed_scripts.contains(&node) {
+        if !self.runs_scripts
+            || self.document.tag_name(node) != Ok("script")
+            || self.executed_scripts.contains(&node)
+        {
             return None;
         }
         let attribute = |name| self.document.attribute(node, name).ok().flatten();

@@ -60,10 +60,17 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
-    pub(crate) fn new(url: &Url, viewport: Viewport, browser: &Rc<RefCell<Browser>>) -> Self {
+    pub(crate) fn new(
+        url: &Url,
+        viewport: Viewport,
+        runs_scripts: bool,
+        browser: &Rc<RefCell<Browser>>,
+    ) -> Self {
         let mut renderer = Renderer::new(viewport);
-        // Scripts run, so fallback content must not be shown.
-        renderer.add_author_css("noscript { display: none; }");
+        if runs_scripts {
+            // What is there instead of them must not be shown.
+            renderer.add_author_css("noscript { display: none; }");
+        }
         renderer.load_document(Document::new());
         Self {
             url: url.clone(),

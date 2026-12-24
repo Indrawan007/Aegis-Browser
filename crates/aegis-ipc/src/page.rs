@@ -11,8 +11,10 @@
 
 use std::fmt;
 
-use aegis_core::{FetchRequest, FetchResponse, Url};
+use aegis_core::{FetchRequest, FetchResponse, SiteSettings, Url};
 use serde::{Deserialize, Serialize};
+
+use crate::PermissionType;
 
 /// Most bytes that a script can send with one request.
 pub const MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024;
@@ -32,6 +34,8 @@ pub struct RenderPage {
     pub height: u32,
     /// Grow the image to the height of the document.
     pub full_page: bool,
+    /// What the user chose for the site.
+    pub settings: SiteSettings,
 }
 
 /// How the user clicked. All but the first open links in another tab.
@@ -215,6 +219,8 @@ pub struct PageWishes {
     pub choices: Option<Choices>,
     /// The answer to [`Action::Copy`].
     pub copied: Option<String>,
+    /// What the page asked for and did not get since the last answer.
+    pub refused: Vec<PermissionType>,
 }
 
 /// The state of a page that is shown together with its pixels.

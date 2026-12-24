@@ -1,4 +1,4 @@
-use aegis_core::{Origin, Site, StoragePartitionKey, UnixMillis};
+use aegis_core::{Origin, Site, SiteSettings, StoragePartitionKey, UnixMillis};
 use aegis_storage::{
     CookieInput, CookieRequestContext, SameSite, StorageConfig, StorageError, StorageService,
 };
@@ -534,4 +534,53 @@ fn deleted_data_is_not_in_the_files_anymore() {
     assert!(has_secret());
     store.delete_site_data(&own.top_level_site).unwrap();
     assert!(!has_secret());
+}
+
+#[test]
+fn choices_for_a_site_are_kept_until_they_are_revoked() {
+    let store = StorageService::open(StorageConfig::new(":memory:")).unwrap();
+    let site = Site::parse("https://a.example").unwrap();
+    let other = Site::parse("http://a.example").unwrap();
+    let usual = SiteSettings::default();
+    assert!(usual.scripts && usual.cookies && usual.blocks_trackers);
+    assert_eq!(store.site_settings(&site).unwrap(), usual);
+    let settings = SiteSettings {
+        scripts: false,
+        blocks_trackers: false,
+        ..usual
+    };
+    store.set_site_settings(&site, settings).unwrap();
+    assert_eq!(store.site_settings(&site).unwrap(), settings);
+    // Somebody else can pretend to be a site without a secure connection.
+    assert_eq!(store.site_settings(&other).unwrap(), usual);
+    let own = partition("https://a.example", "https://a.example");
+    store.local_storage_set(&own, "k", b"v").unwrap();
+    store
+        .record_visit(&Url::parse("https://a.example/").unwrap(), UnixMillis(5))
+        .unwrap();
+    let numbers = || {
+        let usage = store.site_usage(&site).unwrap();
+        (usage.bytes, usage.visits, usage.choices)
+    };
+    assert_eq!(numbers(), (2, 1, 2));
+    assert_eq!(store.site_usage(&other).unwrap().choices, 0);
+
+    store.delete_stored_data(&site).unwrap();
+    assert_eq!(numbers(), (0, 1, 2));
+    assert!(store.local_storage_items(&own).unwrap().is_empty());
+    let settings = SiteSettings {
+        scripts: false,
+        ..usual
+    };
+    store.set_site_settings(&site, settings).unwrap();
+    assert_eq!(numbers(), (0, 1, 1));
+    // Nothing tells about a site for which everything is as usual again.
+    store.set_site_settings(&site, usual).unwrap();
+    assert_eq!(numbers(), (0, 1, 0));
+
+    store.set_site_settings(&other, settings).unwrap();
+    assert_eq!(store.sites().unwrap().len(), 2);
+    store.delete_site_data(&other).unwrap();
+    assert_eq!(store.site_settings(&other).unwrap(), usual);
+    assert_eq!(store.sites().unwrap().len(), 1);
 }

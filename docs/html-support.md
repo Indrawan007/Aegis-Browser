@@ -149,8 +149,9 @@ Ini bukan implementasi WHATWG HTML5 penuh; belum diklaim lulus html5lib.
   tabel juga tidak di-foster.
 - **Script data escaped/double escaped states**: `script` diperlakukan
   sebagai rawtext sederhana; `<!--` dan `</script>` di dalam script tidak
-  mengikuti state escaped penuh. `noscript` tidak memiliki perilaku
-  scripting-enabled.
+  mengikuti state escaped penuh. Di
+  `parse_document_with_scripts`, isi `noscript` hanya teks; di `parse_document` isinya
+  elemen biasa.
 - **Template**: isi `template` diparse (termasuk potongan tabel) dan tetap
   menjadi anak elemennya di DOM; `aegis-webapi` yang memisahkannya menjadi
   fragment. `template` di antara `</head>` dan `<body>` masuk ke body.
