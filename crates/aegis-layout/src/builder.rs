@@ -4,6 +4,7 @@ mod controls;
 mod floats;
 mod inline;
 mod lists;
+mod out_of_flow;
 mod table;
 mod white_space;
 mod widths;
@@ -15,8 +16,7 @@ use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
     AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display,
     FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
-    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
-    WhiteSpace,
+    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, WhiteSpace,
 };
 
 use crate::ImageSizes;
@@ -29,6 +29,7 @@ use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
 pub use bidi::text_directions;
 pub use controls::SELECT_ARROW_WIDTH;
 use floats::Floats;
+use out_of_flow::OutOfFlow;
 use white_space::{is_visible, push_text};
 use widths::ContentWidths;
 
@@ -82,8 +83,12 @@ enum FlowItem {
     Element {
         element: NodeId,
     },
-    /// Start of an inline element that has a box of its own. `has_edges` tells
-    /// whether it takes up space without any content.
+    /// An element with `position: absolute` or `fixed`.
+    OutOfFlow {
+        element: NodeId,
+    },
+    /// Start of an inline element. `has_edges` tells whether it takes up space
+    /// without any content.
     InlineStart {
         element: NodeId,
         has_edges: bool,
@@ -217,14 +222,12 @@ pub(crate) struct Builder<'a> {
     floats: Floats,
     /// Styles whose widths depended on the content, with the widths in pixels.
     sized_styles: HashMap<NodeId, ComputedStyle>,
-    pending_out_of_flow: Vec<NodeId>,
+    /// Elements outside the flow, in the order of the document.
+    pending_out_of_flow: Vec<OutOfFlow>,
     relative_offsets: Vec<(LayoutBoxId, (f32, f32))>,
     relative_applied: usize,
     text_fragments: usize,
     inline_items: usize,
-    /// The element that gets a frame because the user came there with the
-    /// keyboard.
-    keyboard_focus: Option<NodeId>,
 }
 
 impl<'a> Builder<'a> {
@@ -257,10 +260,6 @@ impl<'a> Builder<'a> {
             relative_applied: 0,
             text_fragments: 0,
             inline_items: 0,
-            keyboard_focus: document
-                .focus()
-                .filter(|focus| focus.by_keyboard)
-                .map(|focus| focus.node),
         }
     }
 
@@ -562,6 +561,7 @@ impl<'a> Builder<'a> {
         };
 
         let outer_floats = (!containing.shares_floats).then(|| std::mem::take(&mut self.floats));
+        let first_left_out = self.pending_out_of_flow.len();
         let mut layout_height = match kind {
             BoxKind::Replaced | BoxKind::Control => {
                 replaced_size.map_or(0.0, |(_, height)| finite_extent(height))
@@ -603,6 +603,7 @@ impl<'a> Builder<'a> {
             for child in self.box_ref(id)?.children.clone() {
                 self.translate_box(child, 0.0, shift)?;
             }
+            self.shift_static_points(first_left_out, id, shift);
         }
 
         let rect = Rect::new(
@@ -735,7 +736,7 @@ impl<'a> Builder<'a> {
                 at_open_top = false;
             } else {
                 let y = cursor_y + pending_margin;
-                self.place_floats_of(parent, content, style, y, &inline_run, depth + 1)?;
+                self.place_beside_lines(parent, content, style, y, &inline_run, depth + 1)?;
             }
             inline_run.clear();
 
@@ -796,7 +797,7 @@ impl<'a> Builder<'a> {
             )?;
         } else {
             let y = cursor_y + pending_margin;
-            self.place_floats_of(parent, content, style, y, &inline_run, depth + 1)?;
+            self.place_beside_lines(parent, content, style, y, &inline_run, depth + 1)?;
             if !bottom_open {
                 cursor_y = y;
             }
@@ -844,7 +845,7 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     if matches!(style.position, Position::Absolute | Position::Fixed) {
-                        self.pending_out_of_flow.push(child);
+                        out.push(FlowItem::OutOfFlow { element: child });
                         continue;
                     }
                     if style.float != Float::None {
@@ -869,18 +870,12 @@ impl<'a> Builder<'a> {
                     match style.display {
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let is_marked = self.keyboard_focus == Some(child);
-                            let has_box = has_edges || is_marked || has_inline_box(&style);
-                            if has_box {
-                                out.push(FlowItem::InlineStart {
-                                    element: child,
-                                    has_edges,
-                                });
-                            }
+                            out.push(FlowItem::InlineStart {
+                                element: child,
+                                has_edges,
+                            });
                             out.extend(self.collect_inline_items(child, depth + 1)?);
-                            if has_box {
-                                out.push(FlowItem::InlineEnd { has_edges });
-                            }
+                            out.push(FlowItem::InlineEnd { has_edges });
                         }
                         Display::Contents => {
                             out.extend(self.collect_flow_items(child, depth + 1)?);
@@ -927,7 +922,7 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     if matches!(style.position, Position::Absolute | Position::Fixed) {
-                        self.pending_out_of_flow.push(child);
+                        out.push(FlowItem::OutOfFlow { element: child });
                         continue;
                     }
                     if style.float != Float::None {
@@ -955,18 +950,12 @@ impl<'a> Builder<'a> {
                         }
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let is_marked = self.keyboard_focus == Some(child);
-                            let has_box = has_edges || is_marked || has_inline_box(&style);
-                            if has_box {
-                                out.push(FlowItem::InlineStart {
-                                    element: child,
-                                    has_edges,
-                                });
-                            }
+                            out.push(FlowItem::InlineStart {
+                                element: child,
+                                has_edges,
+                            });
                             out.extend(self.collect_inline_items(child, depth + 1)?);
-                            if has_box {
-                                out.push(FlowItem::InlineEnd { has_edges });
-                            }
+                            out.push(FlowItem::InlineEnd { has_edges });
                         }
                         _ => out.push(FlowItem::Atomic { element: child }),
                     }
@@ -1045,7 +1034,14 @@ impl<'a> Builder<'a> {
             resolve_padding_value(&style.column_gap, content.rect.width)
         };
 
+        let first_left_out = self.pending_out_of_flow.len();
         let mut items = self.collect_flex_items(parent_element, style, content, row, depth + 1)?;
+        let (main, _) = justify_offsets(style.justify_content, 1.0, 1);
+        let main = if main_reverse { 1.0 - main } else { main };
+        self.align_left_out(first_left_out, parent, style.align_items, |cross| {
+            let cross = if cross_reverse { 1.0 - cross } else { cross };
+            if row { (main, cross) } else { (cross, main) }
+        })?;
         if items.is_empty() {
             return Ok(0.0);
         }
@@ -1346,7 +1342,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             if matches!(style.position, Position::Absolute | Position::Fixed) {
-                self.pending_out_of_flow.push(child);
+                self.pending_out_of_flow.push(OutOfFlow::new(child));
                 continue;
             }
             let edges = resolve_edges(&style, content.rect.width);
@@ -1547,6 +1543,7 @@ impl<'a> Builder<'a> {
         }
         let children: Vec<NodeId> = self.document.node(parent_element)?.children().to_vec();
         let mut elements: Vec<(ItemSource, ComputedStyle, ContentWidths)> = Vec::new();
+        let first_left_out = self.pending_out_of_flow.len();
         for child in children {
             let node = self.document.node(child)?;
             if let NodeKind::Text(text) = node.kind() {
@@ -1570,7 +1567,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             if matches!(child_style.position, Position::Absolute | Position::Fixed) {
-                self.pending_out_of_flow.push(child);
+                self.pending_out_of_flow.push(OutOfFlow::new(child));
                 continue;
             }
             let edges = resolve_edges(&child_style, content.rect.width);
@@ -1587,6 +1584,10 @@ impl<'a> Builder<'a> {
                 ContentWidths { min, max },
             ));
         }
+        let to_right = f32::from(u8::from(style.direction.is_rtl()));
+        self.align_left_out(first_left_out, parent, style.align_items, |cross| {
+            (to_right, cross)
+        })?;
         if elements.is_empty() {
             return Ok(0.0);
         }
@@ -1814,120 +1815,6 @@ impl<'a> Builder<'a> {
         Ok(finite_nonneg(consumed))
     }
 
-    fn process_out_of_flow(&mut self, roots: &mut Vec<LayoutBoxId>) -> Result<(), LayoutError> {
-        let mut index = 0;
-        while index < self.pending_out_of_flow.len() {
-            if index > self.limits.max_boxes {
-                return Err(LayoutError::LimitExceeded("out-of-flow queue"));
-            }
-            let element = self.pending_out_of_flow[index];
-            index += 1;
-            let style = self.element_style(element)?;
-            if style.display == Display::None {
-                continue;
-            }
-            let fixed = style.position == Position::Fixed;
-            let mut containing_block = self.viewport.rect();
-            let mut parent_box = None;
-            if let Ok(ancestors) = self.document.ancestors(element) {
-                for ancestor in ancestors {
-                    if ancestor == element {
-                        continue;
-                    }
-                    let Ok(ancestor_style) = self.element_style(ancestor) else {
-                        continue;
-                    };
-                    let contains_element = if fixed {
-                        ancestor_style.contains_fixed()
-                    } else {
-                        ancestor_style.contains_absolute()
-                    };
-                    if contains_element
-                        && let Some(box_id) = self.node_boxes.get(&ancestor).copied()
-                        && let Ok(box_) = self.box_ref(box_id)
-                    {
-                        containing_block = box_.padding_box();
-                        parent_box = Some(box_id);
-                        break;
-                    }
-                }
-            }
-            let edges = resolve_edges(&style, containing_block.width);
-            let left = resolve_inset(&style.left, Some(containing_block.width));
-            let right = resolve_inset(&style.right, Some(containing_block.width));
-            let top = resolve_inset(&style.top, Some(containing_block.height));
-            let bottom = resolve_inset(&style.bottom, Some(containing_block.height));
-
-            let forced_width = if style.width == Size::Auto {
-                if let (Some(left), Some(right)) = (left, right) {
-                    Some(
-                        (containing_block.width - left - right - edges.horizontal_outer()).max(0.0),
-                    )
-                } else {
-                    let available = (containing_block.width
-                        - left.unwrap_or(0.0)
-                        - right.unwrap_or(0.0)
-                        - edges.horizontal_outer())
-                    .max(0.0);
-                    Some(self.intrinsic_width(element, available, 0)?.min(available))
-                }
-            } else {
-                None
-            };
-            let forced_height = if style.height == Size::Auto {
-                if let (Some(top), Some(bottom)) = (top, bottom) {
-                    Some((containing_block.height - top - bottom - edges.vertical_outer()).max(0.0))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            let child = self.layout_element(
-                element,
-                ContainingBlock::new(containing_block, Some(containing_block.height)),
-                Point::default(),
-                forced_width,
-                forced_height,
-                0,
-            )?;
-            self.apply_pending_relative()?;
-            let child_box = self.box_ref(child)?;
-            let outer_width = child_box.outer_width();
-            let outer_height = child_box.outer_height();
-            // With both offsets, the one at the start of the text counts.
-            let rtl = style.direction.is_rtl();
-            let mx = if let Some(left) = left.filter(|_| !rtl || right.is_none()) {
-                containing_block.x + left
-            } else if let Some(right) = right {
-                containing_block.right() - right - outer_width
-            } else if rtl {
-                containing_block.right() - outer_width
-            } else {
-                containing_block.x
-            };
-            let my = if let Some(top) = top {
-                containing_block.y + top
-            } else if let Some(bottom) = bottom {
-                containing_block.bottom() - bottom - outer_height
-            } else {
-                containing_block.y
-            };
-            self.translate_box(child, mx, my)?;
-            if let Some(parent_box) = parent_box {
-                self.box_mut(parent_box)?.children.push(child);
-            } else if fixed {
-                roots.push(child);
-            } else if let Some(root) = roots.first().copied() {
-                self.box_mut(root)?.children.push(child);
-            } else {
-                roots.push(child);
-            }
-        }
-        Ok(())
-    }
-
     fn apply_pending_relative(&mut self) -> Result<(), LayoutError> {
         let pending: Vec<(LayoutBoxId, (f32, f32))> =
             self.relative_offsets[self.relative_applied..].to_vec();
@@ -1991,7 +1878,8 @@ impl<'a> Builder<'a> {
             return;
         }
         // Post-order traversal so each box's scrollable overflow includes
-        // nested descendants that extend past their immediate parent.
+        // nested descendants that extend past their immediate parent, unless a
+        // box in between cuts them off.
         let mut order = Vec::with_capacity(count);
         let mut visited = vec![false; count];
         let mut stack: Vec<(usize, bool)> =
@@ -2019,52 +1907,76 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let mut overflow_right = vec![0.0_f32; count];
-        let mut overflow_bottom = vec![0.0_f32; count];
+        let overflow_of = |box_: &LayoutBox| {
+            let style = box_.node.and_then(|node| self.styles.get(node));
+            style.map_or((Overflow::Visible, Overflow::Visible), |style| {
+                (style.overflow_x, style.overflow_y)
+            })
+        };
+        // How far the content of each box reaches, and what others see of it.
+        let mut content_ends = vec![(0.0_f32, 0.0_f32); count];
+        let mut visible_ends = vec![(0.0_f32, 0.0_f32); count];
         for &index in &order {
             let Some(box_) = self.boxes.get(index) else {
                 continue;
             };
-            let mut right = box_.content_rect.right().max(box_.rect.right());
-            let mut bottom = box_.content_rect.bottom().max(box_.rect.bottom());
+            let (overflow_x, overflow_y) = overflow_of(box_);
+            let (clips_x, clips_y) = (
+                overflow_x != Overflow::Visible,
+                overflow_y != Overflow::Visible,
+            );
+            // Space at the end can be scrolled to as well.
+            let end_x = if clips_x { box_.padding.right } else { 0.0 };
+            let end_y = if clips_y { box_.padding.bottom } else { 0.0 };
+            let inner = box_.padding_box();
+            let (mut right, mut bottom) = (inner.right(), inner.bottom());
             for &child_id in &box_.children {
                 let child_index = child_id.0 as usize;
                 if let Some(child) = self.boxes.get(child_index) {
+                    let in_flow = child
+                        .node
+                        .and_then(|node| self.styles.get(node))
+                        .is_none_or(|style| {
+                            !matches!(style.position, Position::Absolute | Position::Fixed)
+                        });
+                    let (end_x, end_y) = if in_flow { (end_x, end_y) } else { (0.0, 0.0) };
                     let margin_box = child.margin_box();
-                    right = right.max(margin_box.right());
-                    bottom = bottom.max(margin_box.bottom());
+                    right = right.max(margin_box.right() + end_x);
+                    bottom = bottom.max(margin_box.bottom() + end_y);
                 }
-                if child_index < count {
-                    right = right.max(overflow_right[child_index]);
-                    bottom = bottom.max(overflow_bottom[child_index]);
+                if let Some(&(child_right, child_bottom)) = visible_ends.get(child_index) {
+                    right = right.max(child_right);
+                    bottom = bottom.max(child_bottom);
                 }
             }
-            overflow_right[index] = right;
-            overflow_bottom[index] = bottom;
+            content_ends[index] = (right, bottom);
+            let (own_right, own_bottom) = (box_.rect.right(), box_.rect.bottom());
+            visible_ends[index] = (
+                if clips_x {
+                    own_right
+                } else {
+                    right.max(own_right)
+                },
+                if clips_y {
+                    own_bottom
+                } else {
+                    bottom.max(own_bottom)
+                },
+            );
         }
 
-        for index in 0..count {
+        for (index, (right, bottom)) in content_ends.into_iter().enumerate() {
             let Some(box_) = self.boxes.get(index) else {
                 continue;
             };
-            let right = overflow_right[index];
-            let bottom = overflow_bottom[index];
-            let scroll_width = finite_nonneg(right - box_.content_rect.x)
-                .max(finite_nonneg(box_.content_rect.width));
-            let scroll_height = finite_nonneg(bottom - box_.content_rect.y)
-                .max(finite_nonneg(box_.content_rect.height));
-            let (overflow_x, overflow_y) = box_
-                .node
-                .and_then(|node| self.styles.get(node))
-                .map_or((Overflow::Visible, Overflow::Visible), |style| {
-                    (style.overflow_x, style.overflow_y)
-                });
+            let inner = box_.padding_box();
+            let scroll_width = finite_nonneg(right - inner.x).max(finite_nonneg(inner.width));
+            let scroll_height = finite_nonneg(bottom - inner.y).max(finite_nonneg(inner.height));
+            let (overflow_x, overflow_y) = overflow_of(box_);
             let scrollable_x = overflow_allows_scroll(overflow_x)
-                && (overflow_x == Overflow::Scroll
-                    || scroll_width > box_.content_rect.width + EPSILON);
+                && (overflow_x == Overflow::Scroll || scroll_width > inner.width + EPSILON);
             let scrollable_y = overflow_allows_scroll(overflow_y)
-                && (overflow_y == Overflow::Scroll
-                    || scroll_height > box_.content_rect.height + EPSILON);
+                && (overflow_y == Overflow::Scroll || scroll_height > inner.height + EPSILON);
             if let Some(box_) = self.boxes.get_mut(index) {
                 box_.scroll_width = scroll_width;
                 box_.scroll_height = scroll_height;
@@ -2614,22 +2526,10 @@ fn is_blank_run(items: &[FlowItem]) -> bool {
         FlowItem::Text {
             text, white_space, ..
         } => !is_visible(text, *white_space),
-        FlowItem::WordBreak | FlowItem::Float { .. } => true,
+        FlowItem::WordBreak | FlowItem::Float { .. } | FlowItem::OutOfFlow { .. } => true,
         FlowItem::InlineStart { has_edges, .. } | FlowItem::InlineEnd { has_edges } => !has_edges,
         _ => false,
     })
-}
-
-/// Whether something of an inline element shows apart from its content, its
-/// content is painted as a group, or its text has a direction of its own.
-fn has_inline_box(style: &ComputedStyle) -> bool {
-    style.background_color.a > 0
-        || style.background.has_images()
-        || style.mask.has_images()
-        || style.border_top_width > 0.0
-        || style.border_bottom_width > 0.0
-        || style.opacity < 1.0
-        || style.unicode_bidi != UnicodeBidi::Normal
 }
 
 fn is_blank(text: &str) -> bool {

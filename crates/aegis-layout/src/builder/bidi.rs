@@ -110,7 +110,10 @@ impl Builder<'_> {
                     );
                 }
                 FlowItem::Atomic { .. } | FlowItem::Element { .. } => text.push('\u{fffc}'),
-                FlowItem::WordBreak | FlowItem::Float { .. } | FlowItem::Clear(_) => {}
+                FlowItem::WordBreak
+                | FlowItem::Float { .. }
+                | FlowItem::OutOfFlow { .. }
+                | FlowItem::Clear(_) => {}
                 FlowItem::Break => {
                     text.push('\n');
                     text.push_str(block_start);
@@ -187,7 +190,9 @@ impl Builder<'_> {
                         before = None;
                     }
                 }
-                FlowItem::InlineEnd { has_edges: false } | FlowItem::Float { .. } => {}
+                FlowItem::InlineEnd { has_edges: false }
+                | FlowItem::Float { .. }
+                | FlowItem::OutOfFlow { .. } => {}
                 _ => before = None,
             }
         }

@@ -315,7 +315,7 @@ flowchart LR
 **JavaScript**
 
 - Boa berjalan di renderer main thread. Renderer memakai `tokio::task::LocalSet` untuk task non-`Send`; I/O IPC berjalan di runtime Tokio, hasilnya dikirim sebagai event ke event loop.
-- `aegis-js` menyediakan evaluasi script, realm/context, microtask queue, timer hook, dan batas eksekusi. `aegis-webapi` menyediakan host object dan binding DOM.
+- `aegis-js` menyediakan evaluasi script, realm/context, microtask queue, timer hook, dan batas eksekusi. `aegis-webapi` menyediakan host object dan binding DOM. Ukuran dan letak elemen diminta skrip lewat trait `PageLayout`; `aegis-page` mengisinya dari layout tree, sehingga `aegis-webapi` tidak bergantung pada layout.
 - Resource limit bersifat best-effort: loop iteration limit, recursion/stack limit, heap limit, dan watchdog. **Boa bukan security boundary.** Batas keamanan sebenarnya adalah sandbox renderer; jika JS menyebabkan hang, renderer dapat dimatikan dan direstart.
 - Error JavaScript tidak boleh mematikan browser; error dilaporkan ke console lokal dan event loop tetap berjalan.
 - API surface memakai allowlist. Tidak ada filesystem, device, atau network langsung. `fetch`/XHR memakai IPC ke browser; `document.cookie`, localStorage, dan permission memakai IPC dengan validasi origin di browser.

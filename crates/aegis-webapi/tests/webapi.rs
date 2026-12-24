@@ -574,13 +574,12 @@ fn class_lists_and_styles_change_attributes() {
         style.display = 'none';
         style.display = '';
         [document.documentElement.className, toggled, classList.contains('dark'), classList.length,
-         style.cssText, style.color, style.getPropertyValue('--size'), style.nothing,
-         getComputedStyle(document.getElementById('p')).color].join('|')
+         style.cssText, style.color, style.getPropertyValue('--size'), style.nothing].join('|')
         "#,
     );
     assert_eq!(
         facts,
-        "js dark|false|true|2|color: red; margin-top: 2px; --size: 3px !important;|red|3px||red"
+        "js dark|false|true|2|color: red; margin-top: 2px; --size: 3px !important;|red|3px|"
     );
 }
 

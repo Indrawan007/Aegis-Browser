@@ -3,7 +3,7 @@
 
 use crate::parser::{BlockKind, ComponentValue, trim_whitespace};
 use crate::tokenizer::Token;
-use crate::values::{Length, LengthContext};
+use crate::values::{LengthContext, LengthPercentage};
 
 /// A comma-separated list of media queries (logical OR).
 #[derive(Clone, Debug, PartialEq)]
@@ -392,11 +392,12 @@ fn parse_comparison(values: &[ComponentValue]) -> Option<(LengthComparison, usiz
 }
 
 fn parse_media_length(values: &[ComponentValue]) -> Option<f32> {
-    let length = Length::parse(values)?;
-    length.to_px(&LengthContext {
+    let length = LengthPercentage::parse(values).filter(|length| !length.has_percentage())?;
+    let context = LengthContext {
         font_size: 16.0,
         root_font_size: 16.0,
         viewport_width: 16.0,
         viewport_height: 16.0,
-    })
+    };
+    length.resolve(&context, 0.0)
 }

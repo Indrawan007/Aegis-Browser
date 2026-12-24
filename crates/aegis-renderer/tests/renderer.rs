@@ -638,7 +638,7 @@ fn inline_backgrounds_and_borders_are_painted_behind_text_decorations() {
     let part = layout
         .boxes()
         .iter()
-        .find(|layout_box| layout_box.kind == BoxKind::Inline)
+        .rfind(|layout_box| layout_box.kind == BoxKind::Inline)
         .expect("inline box");
     let image = page.rasterize().expect("raster");
     let y = (part.rect.y + 5.0) as u32;
@@ -1123,7 +1123,7 @@ fn stacked_boxes_are_clipped_and_scrolled_by_their_ancestors() {
     assert_eq!(colors(&page, points), "rr..");
 
     // The clip does not apply to a box that it does not contain.
-    let css = css.replace("relative", "absolute");
+    let css = css.replace("relative", "absolute; top: 0");
     let page = renderer(html, &css, 60.0, 60.0);
     assert_eq!(colors(&page, [(25, 5), (25, 25)]), "rr");
 }

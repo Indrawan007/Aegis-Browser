@@ -12,6 +12,7 @@ use aegis_ipc::{ConsoleLevel, ConsoleMessage};
 use aegis_js::{HostFn, HostValue, JsError};
 use url::{Url, form_urlencoded, quirks};
 
+use crate::layout::rect_value;
 use crate::state::{FetchId, RootKind, ScriptKind, ScrollRequest, TimerEntry, WebState};
 use crate::{markup, query};
 
@@ -85,7 +86,7 @@ pub(crate) fn functions(state: &Rc<RefCell<WebState>>) -> Vec<(&'static str, Hos
         let call: HostFn = Rc::new(move |args| function(&mut state.borrow_mut(), Args(args)));
         (*name, call)
     };
-    [NODES, ELEMENTS, FORMS, PAGE, VIEW, FETCH]
+    [NODES, ELEMENTS, LAYOUT, FORMS, PAGE, VIEW, FETCH]
         .iter()
         .flat_map(|functions| functions.iter())
         .map(bind)
@@ -384,20 +385,97 @@ const PAGE: &[(&str, Function)] = &[
     }),
 ];
 
+fn numbers(numbers: [f32; 2]) -> HostValue {
+    HostValue::List(numbers.map(|number| f64::from(number).into()).into())
+}
+
+/// How the page looks. The answers are `undefined` if the host does not know it.
+const LAYOUT: &[(&str, Function)] = &[
+    ("elementBox", |state, args| {
+        let node = args.node(state, 0)?;
+        let Some(layout) = state.current_layout() else {
+            return Ok(HostValue::Undefined);
+        };
+        let found = layout.borrow().element_box(node);
+        Ok(found.map_or(HostValue::Null, |it| it.to_value()))
+    }),
+    ("visibleArea", |state, args| {
+        let node = args.node(state, 0)?;
+        let container = if args.is_null(1) {
+            None
+        } else {
+            Some(args.node(state, 1)?)
+        };
+        let Some(layout) = state.current_layout() else {
+            return Ok(HostValue::Undefined);
+        };
+        let area = layout.borrow().visible_area(node, container);
+        Ok(area.map_or(HostValue::Null, rect_value))
+    }),
+    ("elementsAt", |state, args| {
+        let (x, y) = (args.number(0)? as f32, args.number(1)? as f32);
+        let layout = state.current_layout();
+        let nodes = layout.map(|layout| {
+            let layout = &mut *layout.borrow_mut();
+            layout.elements_at(&mut state.document, x, y)
+        });
+        expose_all(state, nodes.unwrap_or_default())
+    }),
+    ("styleValue", |state, args| {
+        let node = args.node(state, 0)?;
+        let property = args.text(1)?;
+        let Some(layout) = state.current_layout() else {
+            return Ok(HostValue::Undefined);
+        };
+        let value = layout.borrow().style_value(node, property);
+        Ok(value.into())
+    }),
+    ("styleNames", |_, _| {
+        let names = aegis_style::COMPUTED_PROPERTIES.iter();
+        Ok(HostValue::List(names.map(|&name| name.into()).collect()))
+    }),
+    ("scrollElement", |state, args| {
+        let node = args.node(state, 0)?;
+        let (x, y) = (args.number(1)? as f32, args.number(2)? as f32);
+        if let Some(layout) = state.current_layout() {
+            layout.borrow_mut().scroll_element(node, x, y);
+        }
+        Ok(HostValue::Undefined)
+    }),
+    ("layoutVersion", |state, _| {
+        let layout = state.current_layout();
+        let version = layout.map(|layout| layout.borrow().version() as f64);
+        Ok(version.map_or(HostValue::Undefined, HostValue::from))
+    }),
+    ("layoutViewport", |state, _| {
+        let layout = state.layout.as_ref();
+        let size = layout.map(|layout| layout.borrow().viewport());
+        let sides = size.map_or([state.media.width, state.media.height], |size| {
+            [size.width, size.height]
+        });
+        Ok(numbers(sides))
+    }),
+];
+
 /// Where the page is, and what is visible of it.
 const VIEW: &[(&str, Function)] = &[
     ("navigate", navigate),
     ("scroll", |state, _| {
-        let (x, y) = state.scroll;
-        let sides = [x, y].map(|side| f64::from(side).into());
-        Ok(HostValue::List(sides.into()))
+        let layout = state.layout.as_ref();
+        let scroll = layout.map(|layout| layout.borrow().page_scroll());
+        let (x, y) = scroll.map_or(state.scroll, |scroll| (scroll.x, scroll.y));
+        Ok(numbers([x, y]))
     }),
     ("scrollTo", |state, args| {
-        // The host knows how far the page can scroll.
+        // The host knows how far the page can scroll. Later, more of it can be
+        // there.
         let (x, y) = (args.number(0)? as f32, args.number(1)? as f32);
         let side = |side: f32| if side.is_finite() { side.max(0.0) } else { 0.0 };
         let (x, y) = (side(x), side(y));
         state.scroll_request = Some(ScrollRequest::To(x, y));
+        if let Some(layout) = state.current_layout() {
+            layout.borrow_mut().scroll_page(x, y);
+        }
         Ok(HostValue::Undefined)
     }),
     ("scrollToNode", |state, args| {

@@ -605,8 +605,6 @@ const member = (element, name, create) => {
   return known[name] ??= create();
 };
 
-const EMPTY_RECT = { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 };
-
 class Element extends Node {
   get tagName() {
     const name = this.localName;
@@ -687,46 +685,11 @@ class Element extends Node {
     this.insertAdjacentElement(position, document.createTextNode(text));
   }
 
-  // Scripts do not know the sizes of elements. Only the page itself scrolls.
-  get clientWidth() { return isPageElement(this) ? host.viewport()[0] : 0; }
-  get clientHeight() { return this === document.documentElement ? host.viewport()[1] : 0; }
-  get clientLeft() { return 0; }
-  get clientTop() { return 0; }
-  get scrollWidth() { return this.clientWidth; }
-  get scrollHeight() { return this.clientHeight; }
-  get scrollTop() { return this === document.documentElement ? host.scroll()[1] : 0; }
-  set scrollTop(value) { this.scroll({ top: value }); }
-  get scrollLeft() { return this === document.documentElement ? host.scroll()[0] : 0; }
-  set scrollLeft(value) { this.scroll({ left: value }); }
-  getBoundingClientRect() {
-    const width = this.clientWidth;
-    return { ...EMPTY_RECT, width, right: width, toJSON() { return { ...this }; } };
-  }
-  getClientRects() { return []; }
-  scroll(...place) { if (this === document.documentElement) scrollPage(place); }
-  scrollTo(...place) { this.scroll(...place); }
-  scrollBy(...way) { if (this === document.documentElement) scrollPage(way, host.scroll()); }
-  scrollIntoView() { host.scrollToNode(handleOf(this)); }
   getAnimations() { return []; }
 }
 mixin(Element, ParentNode);
 mixin(Element, ChildNode);
 defineClass('Element', Element);
-
-const isPageElement = (element) => (
-  element === document.documentElement || element === document.body
-);
-
-/** Scroll to `(x, y)` or `({ left, top })`, counted from `start`. */
-const scrollPage = (place, start) => {
-  const now = host.scroll();
-  const [x, y] = typeof place[0] === 'object' && place[0] !== null
-    ? [place[0].left, place[0].top] : place;
-  const side = (value, index) => (
-    value === undefined ? now[index] : (Number(value) || 0) + (start?.[index] ?? 0)
-  );
-  host.scrollTo(side(x, 0), side(y, 1));
-};
 
 /** Members that HTML and SVG elements have. */
 class ElementMembers {
@@ -798,11 +761,6 @@ class HTMLElement extends Element {
   }
   get outerText() { return this.innerText; }
   get isContentEditable() { return false; }
-  get offsetParent() { return this.isConnected ? document.body : null; }
-  get offsetTop() { return 0; }
-  get offsetLeft() { return 0; }
-  get offsetWidth() { return this.clientWidth; }
-  get offsetHeight() { return this.clientHeight; }
   click() { clickOn(this, createTrusted('click', CLICK, PointerEvent)); }
 }
 mixin(HTMLElement, ElementMembers);

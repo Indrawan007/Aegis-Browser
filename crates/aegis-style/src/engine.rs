@@ -1,13 +1,14 @@
 //! Style engine: stylesheet matching, cascade, inheritance, CSS variables, and
 //! computed style resolution.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use aegis_css::parser::trim_whitespace;
 use aegis_css::{
     BlockKind, Color, ComponentValue, Declaration, LengthContext, LengthPercentage, MediaContext,
-    Rule, Specificity, Stylesheet, Token, parse_component_values, parse_declarations,
+    Specificity, Stylesheet, Token, parse_component_values, parse_declarations,
 };
 use aegis_dom::{Document, NodeId, NodeKind};
 
@@ -24,6 +25,7 @@ use crate::parse::{
     SpecifiedLineHeight, SpecifiedMargin, SpecifiedSize, SpecifiedTrackSize, SpecifiedValue,
     parse_declaration_value, shorthand_longhands_for,
 };
+use crate::rules::{IndexedDeclaration, RuleIndex, longhand_values};
 
 const MAX_VAR_DEPTH: usize = 32;
 
@@ -125,7 +127,7 @@ s, strike, del { text-decoration: line-through; }
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Origin {
+pub(crate) enum Origin {
     UserAgent,
     User,
     Author,
@@ -138,12 +140,11 @@ struct Priority {
     order: u32,
 }
 
-#[derive(Clone, Debug)]
-struct MatchedDeclaration {
+struct MatchedDeclaration<'a> {
     priority: Priority,
-    declaration: Declaration,
-    /// Address of the stylesheet, if it differs from the document.
-    base: Option<Arc<str>>,
+    declaration: Cow<'a, Declaration>,
+    /// `None` if it belongs to the element itself.
+    indexed: Option<&'a IndexedDeclaration<'a>>,
 }
 
 /// An author stylesheet with its address, if it differs from the document.
@@ -153,22 +154,105 @@ struct AuthorSheet {
     base: Option<Arc<str>>,
 }
 
-/// Where a rule comes from.
-#[derive(Clone, Copy)]
-struct Source<'a> {
-    origin: Origin,
-    base: Option<&'a Arc<str>>,
+/// Declarations for an element and for its `::after` pseudo-element.
+#[derive(Default)]
+struct MatchedDeclarations<'a> {
+    element: Vec<MatchedDeclaration<'a>>,
+    after: Vec<MatchedDeclaration<'a>>,
+    /// Number of declarations so far.
+    count: u32,
 }
 
-/// Declarations for an element and for its `::after` pseudo-element.
-#[derive(Clone, Debug, Default)]
-struct MatchedDeclarations {
-    element: Vec<MatchedDeclaration>,
-    after: Vec<MatchedDeclaration>,
+impl<'a> MatchedDeclarations<'a> {
+    fn next_order(&mut self) -> u32 {
+        let order = self.count;
+        self.count = order.wrapping_add(1);
+        order
+    }
+
+    /// Add declarations of the element itself, which come after those before.
+    fn add_own(&mut self, declarations: Vec<Declaration>, is_inline: bool) {
+        for declaration in declarations {
+            let priority = Priority {
+                rank: cascade_rank(Origin::Author, declaration.important, is_inline),
+                specificity: Specificity::default(),
+                order: self.next_order(),
+            };
+            self.element.push(MatchedDeclaration {
+                priority,
+                declaration: Cow::Owned(declaration),
+                indexed: None,
+            });
+        }
+    }
+}
+
+fn collect_declarations<'a>(
+    rules: &'a RuleIndex<'a>,
+    document: &Document,
+    element: NodeId,
+) -> Result<MatchedDeclarations<'a>, StyleError> {
+    let mut matched = MatchedDeclarations::default();
+    // Presentational attributes rank as author rules that precede every author
+    // stylesheet and have no specificity.
+    let mut hints = Some(presentational_hints(document, element)?);
+    for (rule, selectors) in rules.candidates(document, element)? {
+        if rule.origin == Origin::Author
+            && let Some(hints) = hints.take()
+        {
+            matched.add_own(hints, false);
+        }
+        let mut specificity: [Option<Specificity>; 2] = [None; 2];
+        for selector in selectors {
+            let is_after = selector.has_pseudo_element();
+            let matches = if is_after {
+                matches_with_after(document, element, selector)?
+            } else {
+                matches_selector(document, element, selector)?
+            };
+            if matches {
+                let best = &mut specificity[usize::from(is_after)];
+                *best = (*best).max(Some(selector.specificity));
+            }
+        }
+        for (is_after, specificity) in [false, true].into_iter().zip(specificity) {
+            let Some(specificity) = specificity else {
+                continue;
+            };
+            for indexed in &rule.declarations {
+                let declaration = indexed.declaration;
+                if is_after && !is_used_after(declaration) {
+                    continue;
+                }
+                let priority = Priority {
+                    rank: cascade_rank(rule.origin, declaration.important, false),
+                    specificity,
+                    order: matched.next_order(),
+                };
+                let list = if is_after {
+                    &mut matched.after
+                } else {
+                    &mut matched.element
+                };
+                list.push(MatchedDeclaration {
+                    priority,
+                    declaration: Cow::Borrowed(declaration),
+                    indexed: Some(indexed),
+                });
+            }
+        }
+    }
+    matched.add_own(hints.unwrap_or_default(), false);
+    if let Some(inline) = document.attribute(element, "style")? {
+        matched.add_own(parse_declarations(inline), true);
+    }
+    matched.element.sort_by_key(|item| item.priority);
+    matched.after.sort_by_key(|item| item.priority);
+    Ok(matched)
 }
 
 /// Whether a declaration for `::after` has an effect; see [`clear_after`].
-fn is_used_after(declaration: &Declaration) -> bool {
+pub(crate) fn is_used_after(declaration: &Declaration) -> bool {
     matches!(
         declaration.name.as_str(),
         "content" | "display" | "clear" | "float" | "position"
@@ -177,7 +261,7 @@ fn is_used_after(declaration: &Declaration) -> bool {
 
 /// The value of `clear` if the `::after` pseudo-element is a block, from its
 /// declarations in ascending priority order.
-fn clear_after(after: &[MatchedDeclaration]) -> Clear {
+fn clear_after(after: &[MatchedDeclaration<'_>]) -> Clear {
     let mut has_content = false;
     let mut display = Display::Inline;
     let mut clear = Clear::None;
@@ -367,11 +451,12 @@ impl StyleEngine {
                 .filter(|&parent| document.node(parent).is_ok_and(|node| node.is_element()));
         }
         chain.reverse();
+        let rules = self.index();
         let mut parent_style: Option<ComputedStyle> = None;
         let mut root_font: Option<f32> = None;
         for id in chain {
             let (style, root) =
-                self.compute_element_style(document, id, parent_style.as_ref(), root_font)?;
+                self.compute_element_style(&rules, document, id, parent_style.as_ref(), root_font)?;
             root_font = Some(root);
             parent_style = Some(style);
         }
@@ -381,11 +466,12 @@ impl StyleEngine {
     /// Compute styles for all elements connected to the document root.
     pub fn compute_styles(&self, document: &Document) -> Result<StyledDocument, StyleError> {
         let mut styled = StyledDocument::default();
+        let rules = self.index();
         let root = document.root();
         let children: Vec<NodeId> = document.node(root)?.children().to_vec();
         for child in children {
             if document.node(child)?.is_element() {
-                self.compute_subtree(document, child, None, None, &mut styled)?;
+                self.compute_subtree(&rules, document, child, None, None, &mut styled)?;
             }
         }
         move_overflow_to_viewport(document, &mut styled);
@@ -394,6 +480,7 @@ impl StyleEngine {
 
     fn compute_subtree(
         &self,
+        rules: &RuleIndex<'_>,
         document: &Document,
         element: NodeId,
         parent_style: Option<&ComputedStyle>,
@@ -401,187 +488,33 @@ impl StyleEngine {
         styled: &mut StyledDocument,
     ) -> Result<(), StyleError> {
         let (style, root) =
-            self.compute_element_style(document, element, parent_style, root_font)?;
-        let children: Vec<NodeId> = document.node(element)?.children().to_vec();
-        let child_parent = style.clone();
-        styled.styles.insert(element, style);
-        for child in children {
+            self.compute_element_style(rules, document, element, parent_style, root_font)?;
+        for &child in document.node(element)?.children() {
             if document.node(child)?.is_element() {
-                self.compute_subtree(document, child, Some(&child_parent), Some(root), styled)?;
+                self.compute_subtree(rules, document, child, Some(&style), Some(root), styled)?;
             }
         }
+        styled.styles.insert(element, style);
         Ok(())
     }
 
-    fn collect_declarations(
-        &self,
-        document: &Document,
-        element: NodeId,
-    ) -> Result<MatchedDeclarations, StyleError> {
-        let mut matched = MatchedDeclarations::default();
-        let mut order = 0_u32;
-        self.collect_from_stylesheet(
-            document,
-            element,
-            &self.user_agent,
-            Source {
-                origin: Origin::UserAgent,
-                base: None,
-            },
-            &mut order,
-            &mut matched,
-        )?;
+    /// All rules for the current medium.
+    fn index(&self) -> RuleIndex<'_> {
+        let mut index = RuleIndex::default();
+        index.add(&self.user_agent, Origin::UserAgent, None, &self.media);
         for sheet in &self.user_sheets {
-            self.collect_from_stylesheet(
-                document,
-                element,
-                sheet,
-                Source {
-                    origin: Origin::User,
-                    base: None,
-                },
-                &mut order,
-                &mut matched,
-            )?;
-        }
-        // Presentational attributes rank as author rules that precede every
-        // author stylesheet and have no specificity.
-        for declaration in presentational_hints(document, element)? {
-            matched.element.push(MatchedDeclaration {
-                priority: Priority {
-                    rank: cascade_rank(Origin::Author, false, false),
-                    specificity: Specificity::default(),
-                    order,
-                },
-                declaration,
-                base: None,
-            });
-            order = order.wrapping_add(1);
+            index.add(sheet, Origin::User, None, &self.media);
         }
         for sheet in &self.author_sheets {
-            self.collect_from_stylesheet(
-                document,
-                element,
-                &sheet.stylesheet,
-                Source {
-                    origin: Origin::Author,
-                    base: sheet.base.as_ref(),
-                },
-                &mut order,
-                &mut matched,
-            )?;
+            let base = sheet.base.as_ref();
+            index.add(&sheet.stylesheet, Origin::Author, base, &self.media);
         }
-        if let Some(inline) = document.attribute(element, "style")? {
-            for declaration in parse_declarations(inline) {
-                let priority = Priority {
-                    rank: cascade_rank(Origin::Author, declaration.important, true),
-                    specificity: Specificity::default(),
-                    order,
-                };
-                order = order.wrapping_add(1);
-                matched.element.push(MatchedDeclaration {
-                    priority,
-                    declaration,
-                    base: None,
-                });
-            }
-        }
-        matched.element.sort_by_key(|item| item.priority);
-        matched.after.sort_by_key(|item| item.priority);
-        Ok(matched)
-    }
-
-    fn collect_from_stylesheet(
-        &self,
-        document: &Document,
-        element: NodeId,
-        stylesheet: &Stylesheet,
-        source: Source<'_>,
-        order: &mut u32,
-        matched: &mut MatchedDeclarations,
-    ) -> Result<(), StyleError> {
-        for rule in &stylesheet.rules {
-            self.collect_rule(document, element, rule, source, order, matched)?;
-        }
-        Ok(())
-    }
-
-    fn collect_rule(
-        &self,
-        document: &Document,
-        element: NodeId,
-        rule: &Rule,
-        source: Source<'_>,
-        order: &mut u32,
-        matched: &mut MatchedDeclarations,
-    ) -> Result<(), StyleError> {
-        match rule {
-            Rule::Style(style) => {
-                let mut specificity: Option<Specificity> = None;
-                let mut after_specificity: Option<Specificity> = None;
-                for selector in &style.selectors.0 {
-                    let (matches, best) = if !selector.has_pseudo_element() {
-                        let matches = matches_selector(document, element, selector)?;
-                        (matches, &mut specificity)
-                    } else if style.declarations.iter().any(is_used_after) {
-                        let matches = matches_with_after(document, element, selector)?;
-                        (matches, &mut after_specificity)
-                    } else {
-                        continue;
-                    };
-                    if matches {
-                        *best = Some(best.map_or(selector.specificity, |current| {
-                            current.max(selector.specificity)
-                        }));
-                    }
-                }
-                if specificity.is_none() && after_specificity.is_none() {
-                    return Ok(());
-                }
-                let after_declarations = style.declarations.iter().filter(|it| is_used_after(it));
-                for (specificity, declarations, matched) in [
-                    (
-                        specificity,
-                        style.declarations.iter().collect::<Vec<_>>(),
-                        &mut matched.element,
-                    ),
-                    (
-                        after_specificity,
-                        after_declarations.collect(),
-                        &mut matched.after,
-                    ),
-                ] {
-                    let Some(specificity) = specificity else {
-                        continue;
-                    };
-                    for declaration in declarations {
-                        let priority = Priority {
-                            rank: cascade_rank(source.origin, declaration.important, false),
-                            specificity,
-                            order: *order,
-                        };
-                        *order = order.wrapping_add(1);
-                        matched.push(MatchedDeclaration {
-                            priority,
-                            declaration: declaration.clone(),
-                            base: source.base.cloned(),
-                        });
-                    }
-                }
-            }
-            Rule::Media(media) => {
-                if media.query.matches(&self.media) {
-                    for rule in &media.rules {
-                        self.collect_rule(document, element, rule, source, order, matched)?;
-                    }
-                }
-            }
-        }
-        Ok(())
+        index
     }
 
     fn compute_element_style(
         &self,
+        rules: &RuleIndex<'_>,
         document: &Document,
         element: NodeId,
         parent: Option<&ComputedStyle>,
@@ -590,16 +523,14 @@ impl StyleEngine {
         let MatchedDeclarations {
             element: matched,
             after,
-        } = self.collect_declarations(document, element)?;
+            ..
+        } = collect_declarations(rules, document, element)?;
 
         // Cascade custom properties first, then resolve var() references.
-        let mut custom_winners: BTreeMap<String, Vec<ComponentValue>> = BTreeMap::new();
+        let mut custom_winners: BTreeMap<&str, &[ComponentValue]> = BTreeMap::new();
         for item in &matched {
             if item.declaration.name.starts_with("--") {
-                custom_winners.insert(
-                    item.declaration.name.clone(),
-                    item.declaration.value.clone(),
-                );
+                custom_winners.insert(&item.declaration.name, &item.declaration.value);
             }
         }
         let custom_properties = resolve_custom_properties(parent, &custom_winners);
@@ -613,6 +544,11 @@ impl StyleEngine {
             if name.starts_with("--") {
                 continue;
             }
+            if let Some(values) = item.indexed.and_then(IndexedDeclaration::common_values) {
+                winners.extend(values.iter().cloned());
+                continue;
+            }
+            let base = item.indexed.and_then(|indexed| indexed.base);
             let contains_var = contains_var_function(&item.declaration.value);
             let values = substitute_vars(
                 &item.declaration.value,
@@ -623,18 +559,8 @@ impl StyleEngine {
             // A value that cannot be computed counts as `unset`.
             let values = values.unwrap_or_else(|| parse_component_values("unset"));
             let mut apply =
-                |name: &str, values: &[ComponentValue]| match parse_declaration_value(name, values)
-                {
-                    Some(mut entries) => {
-                        for (_, value) in &mut entries {
-                            if let (SpecifiedValue::Layers(layers), Some(base)) =
-                                (value, &item.base)
-                            {
-                                layers.set_base(base);
-                            }
-                        }
-                        winners.extend(entries);
-                    }
+                |name: &str, values: &[ComponentValue]| match longhand_values(name, values, base) {
+                    Some(entries) => winners.extend(entries),
                     None if contains_var => apply_unset(name, &mut winners),
                     None => {}
                 };
@@ -1013,7 +939,7 @@ fn propagate_text_decorations(
 
 /// The winning `direction` among declarations in ascending priority order.
 fn cascade_direction(
-    matched: &[MatchedDeclaration],
+    matched: &[MatchedDeclaration<'_>],
     custom_properties: &BTreeMap<String, String>,
     parent: Option<&ComputedStyle>,
 ) -> Direction {
@@ -1051,7 +977,7 @@ fn apply_unset(name: &str, winners: &mut HashMap<Longhand, SpecifiedValue>) {
     }
 }
 
-fn contains_var_function(values: &[ComponentValue]) -> bool {
+pub(crate) fn contains_var_function(values: &[ComponentValue]) -> bool {
     values.iter().any(|value| match value {
         ComponentValue::Function { name, arguments } => {
             name.eq_ignore_ascii_case("var") || contains_var_function(arguments)
@@ -1134,57 +1060,54 @@ fn substitute_vars(
     Some(out)
 }
 
+/// The custom properties of an element, with the variables in them replaced.
+/// Elements without own ones share those of their parent.
 fn resolve_custom_properties(
     parent: Option<&ComputedStyle>,
-    winners: &BTreeMap<String, Vec<ComponentValue>>,
-) -> BTreeMap<String, String> {
-    let mut raw: BTreeMap<String, Vec<ComponentValue>> = BTreeMap::new();
-    if let Some(parent) = parent {
-        for (name, text) in &parent.custom_properties {
-            raw.insert(name.clone(), parse_component_values(text));
-        }
+    winners: &BTreeMap<&str, &[ComponentValue]>,
+) -> Arc<BTreeMap<String, String>> {
+    let inherited = parent.map(|parent| Arc::clone(&parent.custom_properties));
+    let inherited = inherited.unwrap_or_default();
+    if winners.is_empty() {
+        return inherited;
     }
-    for (name, values) in winners {
-        if let Some(keyword) = CssWideKeyword::parse(values) {
-            match keyword {
-                CssWideKeyword::Initial => {
-                    raw.remove(name);
-                }
-                CssWideKeyword::Inherit | CssWideKeyword::Unset | CssWideKeyword::Revert => {
-                    if let Some(parent) = parent {
-                        if let Some(text) = parent.custom_properties.get(name) {
-                            raw.insert(name.clone(), parse_component_values(text));
-                        } else {
-                            raw.remove(name);
-                        }
-                    } else {
-                        raw.remove(name);
-                    }
-                }
+    let mut resolved = (*inherited).clone();
+    let mut own: BTreeMap<&str, &[ComponentValue]> = BTreeMap::new();
+    for (&name, &values) in winners {
+        match CssWideKeyword::parse(values) {
+            Some(CssWideKeyword::Initial) => {
+                resolved.remove(name);
             }
-        } else {
-            raw.insert(name.clone(), values.clone());
+            Some(CssWideKeyword::Inherit | CssWideKeyword::Unset | CssWideKeyword::Revert) => {}
+            None => {
+                resolved.remove(name);
+                own.insert(name, values);
+            }
         }
     }
 
+    let known = CustomProperties {
+        own: &own,
+        inherited: &resolved,
+    };
     let mut cache: BTreeMap<String, String> = BTreeMap::new();
-    let keys: Vec<String> = raw.keys().cloned().collect();
-    for key in keys {
-        let mut stack = Vec::new();
-        let _ = resolve_custom_key(&key, &raw, &mut cache, &mut stack, 0);
+    for name in own.keys() {
+        let _ = resolve_custom_key(name, &known, &mut cache, &mut Vec::new(), 0);
     }
-    let mut resolved = BTreeMap::new();
-    for (name, text) in cache {
-        if raw.contains_key(&name) {
-            resolved.insert(name, text);
-        }
-    }
-    resolved
+    resolved.extend(cache);
+    Arc::new(resolved)
+}
+
+struct CustomProperties<'a> {
+    /// Those of the element itself, which can contain variables.
+    own: &'a BTreeMap<&'a str, &'a [ComponentValue]>,
+    /// The others, without variables.
+    inherited: &'a BTreeMap<String, String>,
 }
 
 fn resolve_custom_key(
     name: &str,
-    raw: &BTreeMap<String, Vec<ComponentValue>>,
+    known: &CustomProperties<'_>,
     cache: &mut BTreeMap<String, String>,
     stack: &mut Vec<String>,
     depth: usize,
@@ -1195,9 +1118,11 @@ fn resolve_custom_key(
     if depth > MAX_VAR_DEPTH || stack.iter().any(|entry| entry == name) {
         return None;
     }
-    let values = raw.get(name)?;
+    let Some(values) = known.own.get(name) else {
+        return known.inherited.get(name).cloned();
+    };
     stack.push(name.to_owned());
-    let substituted = substitute_vars_raw(values, raw, cache, stack, depth + 1)?;
+    let substituted = substitute_vars_raw(values, known, cache, stack, depth + 1)?;
     stack.pop();
     let text = stringify_component_values(&substituted);
     cache.insert(name.to_owned(), text.clone());
@@ -1206,7 +1131,7 @@ fn resolve_custom_key(
 
 fn substitute_vars_raw(
     values: &[ComponentValue],
-    raw: &BTreeMap<String, Vec<ComponentValue>>,
+    known: &CustomProperties<'_>,
     cache: &mut BTreeMap<String, String>,
     stack: &mut Vec<String>,
     depth: usize,
@@ -1224,24 +1149,38 @@ fn substitute_vars_raw(
                 }
                 if stack.iter().any(|entry| entry == &var_name) {
                     let fallback = fallback?;
-                    out.extend(substitute_vars_raw(fallback, raw, cache, stack, depth + 1)?);
-                } else if raw.contains_key(&var_name) {
-                    let resolved = resolve_custom_key(&var_name, raw, cache, stack, depth + 1)?;
+                    out.extend(substitute_vars_raw(
+                        fallback,
+                        known,
+                        cache,
+                        stack,
+                        depth + 1,
+                    )?);
+                } else if known.own.contains_key(var_name.as_str())
+                    || known.inherited.contains_key(&var_name)
+                {
+                    let resolved = resolve_custom_key(&var_name, known, cache, stack, depth + 1)?;
                     out.extend(parse_component_values(&resolved));
                 } else {
                     let fallback = fallback?;
-                    out.extend(substitute_vars_raw(fallback, raw, cache, stack, depth + 1)?);
+                    out.extend(substitute_vars_raw(
+                        fallback,
+                        known,
+                        cache,
+                        stack,
+                        depth + 1,
+                    )?);
                 }
             }
             ComponentValue::Function { name, arguments } => {
-                let substituted = substitute_vars_raw(arguments, raw, cache, stack, depth + 1)?;
+                let substituted = substitute_vars_raw(arguments, known, cache, stack, depth + 1)?;
                 out.push(ComponentValue::Function {
                     name: name.clone(),
                     arguments: substituted,
                 });
             }
             ComponentValue::Block { kind, values } => {
-                let substituted = substitute_vars_raw(values, raw, cache, stack, depth + 1)?;
+                let substituted = substitute_vars_raw(values, known, cache, stack, depth + 1)?;
                 out.push(ComponentValue::Block {
                     kind: *kind,
                     values: substituted,

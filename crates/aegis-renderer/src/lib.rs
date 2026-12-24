@@ -93,6 +93,8 @@ pub struct Renderer {
     /// Identifiers of the style images in `images`.
     tile_ids: Vec<u64>,
     pending_dirty: DirtyFlags,
+    /// Counts how often something moved.
+    layout_version: u64,
 }
 
 impl Renderer {
@@ -117,6 +119,7 @@ impl Renderer {
             style_drawings: HashMap::new(),
             tile_ids: Vec::new(),
             pending_dirty: DirtyFlags::CLEAN,
+            layout_version: 0,
         }
     }
 
@@ -255,6 +258,22 @@ impl Renderer {
             || document_dirty.is_some_and(|dirty| !dirty.is_empty())
     }
 
+    /// Whether [`Self::update_layout`] has something to do.
+    #[must_use]
+    pub fn needs_layout(&self) -> bool {
+        let document_dirty = self.document.as_ref().map(Document::dirty);
+        let dirty = document_dirty.unwrap_or_default().union(self.pending_dirty);
+        self.layout.is_none()
+            || dirty.contains(DirtyFlags::STYLE)
+            || dirty.contains(DirtyFlags::LAYOUT)
+    }
+
+    /// Changes whenever elements can be in other places than before.
+    #[must_use]
+    pub const fn layout_version(&self) -> u64 {
+        self.layout_version
+    }
+
     /// Images that stylesheets refer to and that the last layout has a use for,
     /// in the order of their elements. Those that are set already are left out.
     #[must_use]
@@ -306,8 +325,8 @@ impl Renderer {
         self.frame.as_ref()
     }
 
-    /// Run the invalidated pipeline stages.
-    pub fn render(&mut self) -> Result<RenderUpdate, RenderError> {
+    /// Run the invalidated stages up to the layout. [`Self::render`] does the rest.
+    pub fn update_layout(&mut self) -> Result<RenderUpdate, RenderError> {
         if self.document.is_none() {
             return Err(RenderError::NoDocument);
         }
@@ -324,7 +343,8 @@ impl Renderer {
             .as_mut()
             .map_or(DirtyFlags::CLEAN, Document::take_dirty);
         let dirty = document_dirty.union(self.pending_dirty);
-        self.pending_dirty = DirtyFlags::CLEAN;
+        // After an error, everything remains to be done.
+        self.pending_dirty = dirty;
 
         let mut update = RenderUpdate::default();
 
@@ -351,14 +371,23 @@ impl Renderer {
                 )?
             };
             self.layout = Some(restore_scroll(new_layout, previous_scroll));
+            self.layout_version += 1;
             update.relaid_out = true;
         }
 
-        if update.restyled
-            || update.relaid_out
-            || self.frame.is_none()
-            || dirty.contains(DirtyFlags::PAINT)
-        {
+        self.pending_dirty = if update.did_work() || !dirty.is_empty() {
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::CLEAN
+        };
+        Ok(update)
+    }
+
+    /// Run the invalidated pipeline stages.
+    pub fn render(&mut self) -> Result<RenderUpdate, RenderError> {
+        let mut update = self.update_layout()?;
+        if self.frame.is_none() || !self.pending_dirty.is_empty() {
+            self.pending_dirty = DirtyFlags::CLEAN;
             self.show_text_cursor();
             let (frame, tiles, hits) = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
@@ -504,9 +533,14 @@ impl Renderer {
             return false;
         }
         if layout.scroll_offset(node) != before {
-            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+            self.note_scroll();
         }
         true
+    }
+
+    fn note_scroll(&mut self) {
+        self.layout_version += 1;
+        self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
     }
 
     pub fn scroll_by(&mut self, node: NodeId, dx: f32, dy: f32) -> bool {
@@ -518,7 +552,7 @@ impl Renderer {
             return false;
         }
         if layout.scroll_offset(node) != before {
-            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+            self.note_scroll();
         }
         true
     }
@@ -533,7 +567,7 @@ impl Renderer {
             return false;
         }
         if layout.viewport_scroll() != before {
-            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+            self.note_scroll();
         }
         true
     }
@@ -547,7 +581,7 @@ impl Renderer {
             return false;
         }
         if layout.viewport_scroll() != before {
-            self.pending_dirty = self.pending_dirty.union(DirtyFlags::PAINT);
+            self.note_scroll();
         }
         true
     }
@@ -556,7 +590,18 @@ impl Renderer {
     #[must_use]
     pub fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let list = &self.frame.as_ref()?.layers.first()?.display_list;
-        self.hits.find(list, Point { x, y })
+        self.hits.find(list, Point { x, y }).pop()
+    }
+
+    /// The elements at a point of the viewport, as of the last frame, starting
+    /// with the topmost one.
+    #[must_use]
+    pub fn elements_at(&self, x: f32, y: f32) -> Vec<NodeId> {
+        let list = self.frame.as_ref().and_then(|frame| frame.layers.first());
+        let found = list.map(|layer| self.hits.find(&layer.display_list, Point { x, y }));
+        let mut seen = HashSet::new();
+        let found = found.into_iter().flatten().rev();
+        found.filter(|&node| seen.insert(node)).collect()
     }
 
     /// Where the first box of an element is in the viewport, as of the last frame.

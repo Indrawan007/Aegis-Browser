@@ -81,6 +81,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `set_background`, `add_author_css`, `clear_author_css`, `load_html`,
   `load_document`, `set_image`, `document_mut`, `render`, `rasterize`, serta
   `scroll_to`/`scroll_by` dan `scroll_viewport_to`/`scroll_viewport_by`.
+- `update_layout()` berhenti sebelum menggambar, untuk pertanyaan skrip tentang ukuran.
+  `needs_layout()` memberi tahu apakah ada yang berubah, dan `layout_version()` naik setiap kali
+  elemen bisa berpindah, termasuk karena gulir.
 - `render()` mengembalikan `RenderUpdate { restyled, relaid_out, repainted }`.
   Dirty flag dari DOM digabung dengan dirty internal; style hanya dihitung
   ulang bila perlu, layout hanya bila style/ukuran berubah, dan paint hanya
@@ -136,8 +139,11 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   terhadap viewport dan menjadi root terpisah sehingga tidak ikut tergeser
   scroll viewport. `left`/`right`/`top`/`bottom` dengan `px`/persen
   didukung, termasuk `width`/`height: auto` saat kedua sisi ditentukan.
-  Inset `auto` memakai origin containing block sebagai aproksimasi static
-  position.
+  Jika kedua sisi `auto`, elemen berada di tempat yang akan ia dapat tanpa
+  `position` (static position): di bawah isi sebelumnya untuk block, di dalam
+  baris untuk elemen inline, dan menurut perataan container untuk anak flex/grid.
+  Builder hanya mencatat tempat itu; box-nya disusun paling akhir
+  (`builder/out_of_flow.rs`).
 - `transform` dan `translate` menggeser box beserta subtree setelah layout, dengan
   persentase terhadap ukuran box itu sendiri. Elemen itu juga menjadi containing block
   untuk isi `absolute` dan `fixed`. Putaran, skala, dan `skew` tidak berpengaruh.
@@ -193,8 +199,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - `display: inline` dan `display: contents` di-flatten ke run inline induk.
   Margin, border, dan padding horizontal elemen inline menempati ruang: sisi kiri
   pada bagian pertama dan sisi kanan pada bagian terakhir bila elemen terpotong
-  baris. Sisi vertikalnya digambar tetapi tidak menambah tinggi baris. Elemen hanya
-  mendapat box `Inline` bila ada sisi, background, atau opacity yang terlihat.
+  baris. Sisi vertikalnya digambar tetapi tidak menambah tinggi baris. Setiap elemen inline
+  yang punya isi atau sisi mendapat box `Inline`.
   `inline-block`, `inline-flex`, `inline-grid`, `inline-table`, replaced inline
   (`img`), dan elemen `inline` yang diposisikan absolute/fixed menjadi atomic
   box pada line box.
@@ -365,8 +371,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Belum ada `object-fit`, `tab-size`, `overflow-wrap`, `text-overflow`,
   `vertical-align` untuk teks dan dengan panjang, putaran dan skala `transform`,
   pseudo-element, atau animasi/transition.
-- Static position untuk absolute/fixed dengan inset `auto` belum menghitung
-  posisi flow asli; nilainya memakai origin containing block.
+- Static position untuk `fixed` dihitung terhadap dokumen tanpa scroll, dan tidak
+  mengikuti pergeseran `position: relative` pada elemen inline di sekitarnya.
 - Margin persen yang di-collapse melalui parent dihitung terhadap lebar container
   luar, bukan parent itu sendiri.
 - Gambar hanya PNG, JPEG, dan SVG: belum ada GIF, WebP, `srcset`,

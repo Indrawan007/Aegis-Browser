@@ -80,6 +80,8 @@ pub struct LayoutBox {
     /// Whether the box is taken out of the flow by `float`. It is a child of the
     /// block that it belongs to, next to the lines and blocks around it.
     pub floating: bool,
+    /// Size of everything that can be scrolled to, from the inner edge of the
+    /// border.
     pub scroll_width: f32,
     pub scroll_height: f32,
     pub scrollable_x: bool,
@@ -129,6 +131,10 @@ pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
     roots: Vec<LayoutBoxId>,
     node_boxes: HashMap<NodeId, LayoutBoxId>,
+    /// The box around each box, by position.
+    parents: Vec<Option<LayoutBoxId>>,
+    /// All boxes of the inline elements that have several.
+    parts: HashMap<NodeId, Vec<LayoutBoxId>>,
     scroll_offsets: HashMap<NodeId, Point>,
     viewport_scroll: Point,
 }
@@ -161,6 +167,19 @@ impl LayoutTree {
             .and_then(|id| self.boxes.get(id.0 as usize))
     }
 
+    /// All boxes of an element: one, or those on each line for an inline element.
+    pub fn boxes_for_node(&self, node: NodeId) -> impl Iterator<Item = &LayoutBox> {
+        let parts = self.parts.get(&node).map_or(&[][..], Vec::as_slice);
+        let single = self.box_for_node(node).filter(|_| parts.is_empty());
+        parts.iter().filter_map(|&id| self.get(id)).chain(single)
+    }
+
+    /// The box around a box. `None` for roots.
+    #[must_use]
+    pub fn parent(&self, id: LayoutBoxId) -> Option<&LayoutBox> {
+        self.get((*self.parents.get(id.0 as usize)?)?)
+    }
+
     #[must_use]
     pub fn scroll_offset(&self, node: NodeId) -> Point {
         self.scroll_offsets.get(&node).copied().unwrap_or_default()
@@ -186,8 +205,9 @@ impl LayoutTree {
         let Some(layout_box) = self.boxes.get(id.0 as usize) else {
             return false;
         };
-        let max_x = (layout_box.scroll_width - layout_box.content_rect.width).max(0.0);
-        let max_y = (layout_box.scroll_height - layout_box.content_rect.height).max(0.0);
+        let inner = layout_box.padding_box();
+        let max_x = (layout_box.scroll_width - inner.width).max(0.0);
+        let max_y = (layout_box.scroll_height - inner.height).max(0.0);
         if !layout_box.scrollable_x && !layout_box.scrollable_y {
             return false;
         }
@@ -258,11 +278,28 @@ impl LayoutTree {
         node_boxes: HashMap<NodeId, LayoutBoxId>,
         scroll_offsets: HashMap<NodeId, Point>,
     ) -> Self {
+        let mut parents = vec![None; boxes.len()];
+        for parent in &boxes {
+            for child in &parent.children {
+                if let Some(place) = parents.get_mut(child.0 as usize) {
+                    *place = Some(parent.id);
+                }
+            }
+        }
+        let mut parts: HashMap<NodeId, Vec<LayoutBoxId>> = HashMap::new();
+        for part in boxes.iter().filter(|it| it.kind == BoxKind::Inline) {
+            if let Some(node) = part.node {
+                parts.entry(node).or_default().push(part.id);
+            }
+        }
+        parts.retain(|_, parts| parts.len() > 1);
         Self {
             viewport,
             boxes,
             roots,
             node_boxes,
+            parents,
+            parts,
             scroll_offsets,
             viewport_scroll: Point::default(),
         }

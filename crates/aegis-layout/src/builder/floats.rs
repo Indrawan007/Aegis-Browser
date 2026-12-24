@@ -248,7 +248,7 @@ impl Builder<'_> {
     }
 
     /// Place the floating boxes among items that need no line.
-    pub(super) fn place_floats_of(
+    pub(super) fn place_beside_lines(
         &mut self,
         parent: LayoutBoxId,
         content: ContainingBlock,
@@ -258,9 +258,15 @@ impl Builder<'_> {
         depth: usize,
     ) -> Result<(), LayoutError> {
         for item in items {
-            if let FlowItem::Float { element } = item {
-                let float = self.layout_float(*element, content, container, depth)?;
-                self.place_float(parent, content, container, y, float)?;
+            match item {
+                FlowItem::Float { element } => {
+                    let float = self.layout_float(*element, content, container, depth)?;
+                    self.place_float(parent, content, container, y, float)?;
+                }
+                FlowItem::OutOfFlow { element } => {
+                    self.leave_out(parent, *element, content, container, y)?;
+                }
+                _ => {}
             }
         }
         Ok(())

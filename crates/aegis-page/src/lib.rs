@@ -3,7 +3,7 @@
 //!
 //! - The browser (`browser.rs`) sends all requests through the privacy policy
 //!   (`aegis-browser`), and holds cookies.
-//! - The page (`process.rs`, `view.rs`) runs scripts against the DOM
+//! - The page (`process.rs`, `surface.rs`) runs scripts against the DOM
 //!   (`aegis-webapi`), and styles, lays out, and rasterizes the result
 //!   (`aegis-renderer`). It is in a sandbox (`aegis-security`) and can only ask the
 //!   browser (`aegis-ipc`).
@@ -14,7 +14,9 @@
 
 mod browser;
 mod data_url;
+mod measure;
 mod process;
+mod surface;
 mod typing;
 mod view;
 
