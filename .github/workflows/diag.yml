@@ -14,26 +14,27 @@ jobs:
       - name: diff
         run: |
           cargo metadata --format-version 1 > /dev/null || true
-          git diff > o.txt; python3 .github/emit.py lock o.txt; cargo --version
+          cargo update -p smithay-clipboard --precise 0.7.2 || true
+          git diff | gzip -9 | base64 -w0 > lock.b; python3 .github/emit.py lock lock.b; cargo --version
       - name: lockb
         if: always()
-        run: python3 .github/emit.py lockb o.txt 1
+        run: python3 .github/emit.py lockb lock.b 1
       - name: lockc
         if: always()
-        run: python3 .github/emit.py lockc o.txt 2
+        run: python3 .github/emit.py lockc lock.b 2
       - name: lockd
         if: always()
-        run: python3 .github/emit.py lockd o.txt 3
+        run: python3 .github/emit.py lockd lock.b 3
       - name: fmt
         if: always()
         run: |
           git stash -q || true
           cargo fmt --all || true
-          git diff -- '*.rs' > o.txt; python3 .github/emit.py fmt o.txt
+          git diff -- '*.rs' | gzip -9 | base64 -w0 > fmt.b; python3 .github/emit.py fmt fmt.b
       - name: clippy
         if: always()
         run: |
-          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading) |unused dependency|manifest' > o.txt || true
+          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading|Adding|Locking|Updating) |unused dependency|manifest' > o.txt || true
           (python3 scripts/check_deps.py | head -3) >> o.txt 2>&1 || true
           cargo check --color never --manifest-path fuzz/Cargo.toml --bins 2>&1 | grep -E -A12 '^(error|warning)' >> o.txt || true
           python3 .github/emit.py clippy o.txt
