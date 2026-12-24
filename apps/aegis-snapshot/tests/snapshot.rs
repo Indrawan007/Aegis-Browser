@@ -1,9 +1,11 @@
 //! End-to-end tests against a local HTTP server.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Cursor, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use aegis_compositor::Rgba;
 use aegis_core::Url;
@@ -33,26 +35,31 @@ impl Server {
         let port = listener.local_addr().expect("addr").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&requests);
+        // Connections can stay open without a request, so each has a thread.
+        let serve = move |mut stream: TcpStream| {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut head = String::new();
+            while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+            let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            let route = routes.iter().find(|(candidate, _, _)| *candidate == path);
+            let (status, mime, body) = match route {
+                Some((_, mime, body)) => ("200 OK", *mime, body.as_slice()),
+                None => ("404 Not Found", "text/html", &b"missing"[..]),
+            };
+            log.lock().unwrap().push(path);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(body);
+        };
+        let serve = Arc::new(serve);
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                let mut head = String::new();
-                while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
-                let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
-                let route = routes.iter().find(|(candidate, _, _)| *candidate == path);
-                let (status, mime, body) = match route {
-                    Some((_, mime, body)) => ("200 OK", *mime, body.as_slice()),
-                    None => ("404 Not Found", "text/html", &b"missing"[..]),
-                };
-                log.lock().unwrap().push(path);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(body);
+            for stream in listener.incoming().map_while(Result::ok) {
+                let serve = Arc::clone(&serve);
+                std::thread::spawn(move || serve(stream));
             }
         });
         Self { port, requests }
@@ -66,8 +73,11 @@ impl Server {
         Url::parse(&format!("http://127.0.0.1:{}/", self.port)).unwrap()
     }
 
+    /// All requests, sorted, as many arrive at the same time.
     fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap().clone()
+        let mut requests = self.requests.lock().unwrap().clone();
+        requests.sort();
+        requests
     }
 }
 
@@ -342,7 +352,7 @@ fn images_load_once_and_obey_the_tracker_policy() {
     // Nothing shows in place of the tracker.
     assert_eq!(page.image.pixel(0, 60), Some(Rgba::WHITE));
     assert_eq!(page.image.pixel(50, 100), Some(Rgba::WHITE));
-    assert_eq!(server.requests(), ["/", "/red.png", "/missing.png"]);
+    assert_eq!(server.requests(), ["/", "/missing.png", "/red.png"]);
     assert!(tracker.requests().is_empty());
     assert_eq!(page.warnings.len(), 2, "{:?}", page.warnings);
     assert!(page.warnings[0].contains("HTTP 404"));
@@ -412,10 +422,10 @@ fn style_images_are_loaded_relative_to_their_stylesheet() {
     assert_eq!(page.image.pixel(50, 70), Some(RED));
     let expected = [
         "/",
-        "/css/site.css",
-        "/own.svg",
-        "/img/a.svg",
         "/css/gone.svg",
+        "/css/site.css",
+        "/img/a.svg",
+        "/own.svg",
     ];
     assert_eq!(server.requests(), expected);
     assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
@@ -513,11 +523,11 @@ fn modules_load_from_servers_that_agree() {
         server.requests(),
         [
             "/",
+            "/id.txt",
             "/js/app.js",
             "/js/color.js",
-            "/page.txt",
-            "/id.txt",
-            "/js/show.js"
+            "/js/show.js",
+            "/page.txt"
         ]
     );
     assert_eq!(other.requests(), ["/lib.js"]);
@@ -528,4 +538,88 @@ fn modules_load_from_servers_that_agree() {
         "{:?}",
         page.warnings
     );
+}
+
+/// Serves `page`, and other files only when three requests for files with the
+/// same start of the name are there at the same time.
+fn start_meeting_server(page: &'static str) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let arrived = Arc::new((Mutex::new(HashMap::new()), Condvar::new()));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let arrived = Arc::clone(&arrived);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut head = String::new();
+                while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                let (group, number) = path[1..].split_once('-').unwrap_or_default();
+                let (counts, changed) = &*arrived;
+                let is_met = path == "/" || {
+                    let mut counts = counts.lock().unwrap();
+                    *counts.entry(group.to_owned()).or_insert(0) += 1;
+                    changed.notify_all();
+                    let limit = Duration::from_secs(5);
+                    let wait = changed.wait_timeout_while(counts, limit, |it| it[group] < 3);
+                    !wait.unwrap().1.timed_out()
+                };
+                let status = if is_met { "200 OK" } else { "503 Too Late" };
+                let (mime, body) = match group {
+                    "" => ("text/html", page.to_owned()),
+                    "style" => ("text/css", format!("#s{number} {{ background: #00ff00 }}")),
+                    "script" => {
+                        // The last one answers first.
+                        let late = 200 - 50 * number.parse::<u64>().unwrap();
+                        std::thread::sleep(Duration::from_millis(late));
+                        ("text/javascript", format!("order.push({number})"))
+                    }
+                    "module" => ("text/javascript", format!("export const n = {number};")),
+                    "data" => ("text/plain", number.to_owned()),
+                    _ => (
+                        "image/svg+xml",
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>\
+                         <rect width='10' height='10' fill='#00ff00'/></svg>"
+                            .to_owned(),
+                    ),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
+}
+
+#[test]
+fn files_load_at_the_same_time_and_scripts_keep_their_order() {
+    let url = start_meeting_server(
+        "<html><head><style>body { margin: 0 } div { height: 10px } img { display: block }</style>
+         <link rel=stylesheet href=style-1><link rel=stylesheet href=style-2>
+         <link rel=stylesheet href=style-3>
+         <script>const order = []</script>
+         <script src=script-1></script><script src=script-2></script><script src=script-3></script>
+         <script type=module>
+         import { n as a } from './module-1';
+         import { n as b } from './module-2';
+         import { n as c } from './module-3';
+         const names = ['data-1', 'data-2', 'data-3'];
+         const texts = names.map((name) => fetch(name).then((response) => response.text()));
+         console.log(order.join(), a, b, c, (await Promise.all(texts)).join());
+         </script></head>
+         <body><div id=s1></div><div id=s2></div><div id=s3></div>
+         <img src=image-1><img src=image-2><img src=image-3></body></html>",
+    );
+
+    let page = snapshot(&url, &options()).expect("snapshot");
+
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert_eq!(page.console, ["Log: 1,2,3 1 2 3 1,2,3"]);
+    for y in [5, 15, 25, 35, 45, 55] {
+        assert_eq!(page.image.pixel(5, y), Some(GREEN), "{y}");
+    }
 }

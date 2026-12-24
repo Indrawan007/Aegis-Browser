@@ -1,8 +1,11 @@
 //! Messages between the browser and the process that renders one page.
 //!
-//! The process of the page asks, and waits for the answer before it asks again.
+//! The process of the page asks for files, and later waits for them one by one.
 //! It has no other way to reach the network, and the browser must check
 //! everything that it says: after an attack, it is the page that talks.
+//!
+//! The browser only talks when the page waits, so that neither of them writes
+//! while nobody reads.
 
 use std::fmt;
 
@@ -24,12 +27,16 @@ pub struct RenderPage {
     pub full_page: bool,
 }
 
-/// Files that a page can use from everywhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SubresourceKind {
+/// What a page wants to do with a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileKind {
     Script,
     Stylesheet,
     Image,
+    /// Scripts can read what modules export, so other servers must agree.
+    Module,
+    /// A JSON file that a module imports.
+    JsonModule,
 }
 
 /// Why there is no response. The reason is for the user, not for scripts.
@@ -73,30 +80,23 @@ pub enum BrowserToPage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageToBrowser {
     /// The first message: the sandbox is closed.
-    Ready {
-        version: u16,
-    },
+    Ready { version: u16 },
     /// Instead of `Ready`: there is no sandbox, for this reason.
     NoSandbox(String),
-    Load {
-        url: Url,
-        kind: SubresourceKind,
-    },
-    LoadModule {
-        url: Url,
-        is_json: bool,
-    },
-    /// The payload is the body; the one in the request is empty.
-    Fetch(FetchRequest),
-    /// Output of scripts. Has no answer.
+    /// Start to load a file. The page chooses a number that is not in use.
+    Load { id: u32, url: Url, kind: FileKind },
+    /// Start a request of a script. The payload is the body; the one in the
+    /// request is empty.
+    Fetch { id: u32, request: FetchRequest },
+    /// The only message with an answer: the one of the request with this number.
+    /// The number is free again afterwards.
+    Wait(u32),
+    /// Output of scripts.
     Console(String),
-    /// A problem that did not prevent rendering. Has no answer.
+    /// A problem that did not prevent rendering.
     Warning(String),
     /// The payload are the pixels, four bytes (RGBA) each. The last message.
-    Rendered {
-        width: u32,
-        height: u32,
-    },
+    Rendered { width: u32, height: u32 },
     /// Instead of `Rendered`.
     Failed(String),
 }

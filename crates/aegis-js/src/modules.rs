@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::task::Poll;
 
 use boa_engine::module::{ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::property::PropertyKey;
@@ -26,6 +27,9 @@ pub trait ModuleHost {
     /// the name of the script or the address of the module, if there is one.
     fn resolve(&self, specifier: &str, referrer: Option<&str>) -> Result<String, String>;
 
+    /// The runtime needs this module soon. The host can start to load it.
+    fn prepare(&self, _url: &str, _is_json: bool) {}
+
     /// Load a module. Called once for each address and type.
     fn load(&self, url: &str, is_json: bool) -> Result<ModuleSource, String>;
 }
@@ -39,6 +43,18 @@ pub(crate) struct Modules {
     /// Address, and whether it is JSON -> module.
     loaded: RefCell<HashMap<(String, bool), JsResult<Module>>>,
     max_bytes: usize,
+}
+
+/// Let the other jobs go on.
+fn yield_once() -> impl Future<Output = ()> {
+    let mut is_done = false;
+    std::future::poll_fn(move |context| {
+        if std::mem::replace(&mut is_done, true) {
+            return Poll::Ready(());
+        }
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
 }
 
 fn failure(message: String) -> boa_engine::JsError {
@@ -105,12 +121,8 @@ impl Modules {
         Module::parse(source, None, context)
     }
 
-    fn import(
-        &self,
-        referrer: &Referrer,
-        request: &ModuleRequest,
-        context: &mut Context,
-    ) -> JsResult<Module> {
+    /// The address of an import, and whether it is JSON.
+    fn locate(&self, referrer: &Referrer, request: &ModuleRequest) -> JsResult<(String, bool)> {
         let mut is_json = false;
         for attribute in request.attributes() {
             let value = attribute.value().to_std_string_lossy();
@@ -123,18 +135,24 @@ impl Modules {
         }
         let name = referrer.path().map(|path| path.display().to_string());
         let url = self.resolve(request.specifier().to_std_string_lossy(), name)?;
-        self.get(&url, is_json, context)
+        Ok((url, is_json))
     }
 }
 
 impl ModuleLoader for Modules {
-    fn load_imported_module(
+    async fn load_imported_module(
         self: Rc<Self>,
         referrer: Referrer,
         request: ModuleRequest,
         context: &RefCell<&mut Context>,
-    ) -> impl Future<Output = JsResult<Module>> {
-        std::future::ready(self.import(&referrer, &request, &mut context.borrow_mut()))
+    ) -> JsResult<Module> {
+        let key = self.locate(&referrer, &request)?;
+        if !self.loaded.borrow().contains_key(&key) {
+            self.host()?.prepare(&key.0, key.1);
+            // First, the other imports of the same module get here too.
+            yield_once().await;
+        }
+        self.get(&key.0, key.1, &mut context.borrow_mut())
     }
 
     fn init_import_meta(

@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
-use std::task::{self, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{self, Poll, Wake, Waker};
 
 use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 use boa_engine::context::HostHooks;
@@ -50,6 +52,16 @@ impl UncaughtErrors {
     }
 }
 
+/// Whether an asynchronous job wants to go on.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runs jobs until none is left. Unlike Boa's own executor it never waits: a
 /// job that is not ready when the queue is empty is dropped.
 #[derive(Default)]
@@ -86,13 +98,16 @@ impl JobExecutor for JobQueue {
 
     fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
         let context = RefCell::new(context);
-        let mut poll_context = task::Context::from_waker(Waker::noop());
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut poll_context = task::Context::from_waker(&waker);
         let mut waiting = Vec::new();
         let mut left = MAX_JOBS;
         loop {
             let started = self.async_jobs.take();
             waiting.extend(started.into_iter().map(|job| Box::pin(job.call(&context))));
             let mut progress = false;
+            woken.0.store(false, Ordering::Relaxed);
             waiting.retain_mut(|job| match job.as_mut().poll(&mut poll_context) {
                 Poll::Ready(result) => {
                     self.record(result);
@@ -101,6 +116,7 @@ impl JobExecutor for JobQueue {
                 }
                 Poll::Pending => true,
             });
+            progress |= woken.0.load(Ordering::Relaxed);
 
             let job = self.jobs.borrow_mut().pop_front();
             let context = &mut context.borrow_mut();

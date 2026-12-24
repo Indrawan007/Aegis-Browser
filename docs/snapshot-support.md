@@ -11,7 +11,7 @@ ber-policy, JavaScript, dan renderer.
 2. Skrip (inline dan `src`) dijalankan setelah parsing selesai, yang `defer` dan
    `async` serta ES module paling akhir, lalu `DOMContentLoaded`, `load`, dan timer yang jatuh
    tempo dalam 1 detik waktu virtual. Skrip yang disisipkan skrip lain ikut diambil,
-   dan permintaan `fetch` dan `XMLHttpRequest` dikirim satu per satu.
+   dan permintaan `fetch` dan `XMLHttpRequest` yang sedang menunggu dikirim bersamaan.
 3. `<link rel="stylesheet">` yang berlaku diganti dengan elemen `<style>` di
    posisi yang sama, sehingga urutan cascade tetap benar.
 4. Gambar PNG, JPEG, dan SVG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
@@ -20,6 +20,18 @@ ber-policy, JavaScript, dan renderer.
    `mask-image`) diambil, hanya untuk elemen yang tampil. Alamat relatif mengacu ke
    stylesheet-nya.
 6. Paint ulang, rasterisasi, lalu encoding PNG.
+
+### Unduhan paralel
+
+- Paling banyak 24 permintaan berjalan bersamaan, dan paling banyak 6 ke host yang
+  sama. Sisanya antre.
+- Stylesheet, skrip, dan modul (`modulepreload` dan modul yang di-`import`) mulai diambil sebelum
+  dibutuhkan, juga selagi skrip lain berjalan. Gambar diambil setelah skrip selesai.
+- Urutan tidak berubah: skrip berjalan sesuai urutan dokumen, dan jawaban `fetch`
+  diberikan sesuai urutan permintaannya. Selama batas waktu cukup, hasil render tidak
+  bergantung pada server mana yang lebih cepat.
+- Seperti di browser lain, skrip dapat terunduh walaupun skrip sebelumnya menghapusnya dari halaman.
+- File yang menunggu dipakai paling banyak 256 MiB.
 
 ## Keamanan dan privasi
 
@@ -48,9 +60,10 @@ ber-policy, JavaScript, dan renderer.
 
 - 64 skrip/stylesheet per halaman dan 60 detik total waktu jaringan.
 - 256 file ES module per halaman.
-- 64 permintaan `fetch` dan `XMLHttpRequest` per halaman, bersama-sama paling lama 15 detik dan 64 MiB.
-- 128 gambar berbeda per halaman (alamat `data:` tidak dihitung), 10 MB per file, dan 32 juta pixel untuk semua
-  gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan. SVG
+- 64 permintaan `fetch` dan `XMLHttpRequest` per halaman, dengan waktu tunggu
+  paling lama 15 detik dan 64 MiB untuk semuanya.
+- 256 gambar berbeda per halaman (alamat `data:` tidak dihitung), 10 MB per file,
+  dan 64 juta pixel untuk semua gambar bersama-sama. Ukuran diperiksa sebelum memori pixel dialokasikan. SVG
   punya batas sendiri; lihat `docs/layout-paint-support.md`.
 - PNG hasil maksimum 8192 px per sisi.
 

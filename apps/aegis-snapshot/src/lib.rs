@@ -90,7 +90,7 @@ pub enum SnapshotError {
     UnsupportedUrl(String),
     #[error("viewport must be between 1 and {MAX_RASTER_DIMENSION} pixels per side")]
     InvalidViewport,
-    #[error("the network budget was used up before the document loaded")]
+    #[error("the time for the network is used up")]
     Timeout,
     #[error("cannot render content type `{0}`")]
     UnsupportedContentType(String),
