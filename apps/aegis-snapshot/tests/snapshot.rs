@@ -1290,21 +1290,24 @@ fn diag_probe() {
         }
     };
     wait(&mut page, 4);
-    let probe = r#"DIAG:(() => {
-      const d = document, q = (s) => [...d.querySelectorAll(s)];
-      const show = (e) => { const s = getComputedStyle(e); const r = e.getBoundingClientRect();
-        return `${e.localName}.${e.className}#${e.id} display=${s.display} vis=${s.visibility} pos=${s.position} op=${s.opacity} ${[r.x, r.y, r.width, r.height].map(Math.round)}`; };
-      console.log('HEADER', q('header').map((h) => h.className).join(' | '));
-      for (const e of q('#p-search, .vector-search-box, .search-toggle, .cdx-typeahead-search, #p-search input[type=search], #searchform')) console.log('BOX', show(e));
-      console.log('ACTIVE', d.activeElement && show(d.activeElement));
-      for (let e = d.activeElement; e; e = e.parentElement) console.log('UP', show(e));
+    let _ = page.click(730, 34);
+    wait(&mut page, 4);
+    let probe = r#"DIAG:(async () => {
+      const texts = [...document.querySelectorAll('style')].map((s) => ['style', s.textContent]);
+      for (const l of document.querySelectorAll('link[rel=stylesheet]')) texts.push([l.href.slice(-60), await (await fetch(l.href)).text()]);
+      for (const [name, text] of texts) {
+        console.log('SHEET', name, text.length);
+        for (const word of ['search-toggled', 'typeahead-search-container']) {
+          let at = -1;
+          while ((at = text.indexOf(word, at + 1)) >= 0) {
+            let s = Math.max(text.lastIndexOf('}', at), 0);
+            console.log('RULE', name.slice(0, 10), text.slice(Math.max(s - 60, 0), text.indexOf('}', at) + 1).slice(0, 330));
+          }
+        }
+      }
     })()"#;
     let _ = page.paste(probe);
-    let changed = page.click(730, 34).expect("click");
-    println!("P clicked {changed} link {:?}", page.link_at(730, 34));
-    let _ = page.paste(probe);
-    wait(&mut page, 5);
-    let _ = page.paste(probe);
+    wait(&mut page, 4);
     for line in page.console() {
         println!("P {line}");
     }
