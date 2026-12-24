@@ -15,7 +15,9 @@ dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
 (cookie/localStorage/permission/privacy event) sebagai library.
 `aegis-desktop` adalah jendela browser pertama: cukup untuk membaca berita, blog, dan
-dokumentasi di beberapa tab, mencari, dan mengisi formulir di situs sederhana. Belum
+dokumentasi di beberapa tab, mencari, dan mengisi formulir di situs sederhana. Cookie,
+data situs, dan riwayat tersimpan tanpa enkripsi, dan bisa dihapus kapan saja; jendela privat
+tidak menyimpan apa pun. Belum
 aman untuk akun penting. Setiap halaman berjalan di proses terpisah dalam sandbox Linux. Belum ada proses terpisah per situs, GPU/wgpu backend
 untuk halaman, atau policy engine penuh. Jendelanya didokumentasikan di `docs/desktop-support.md`.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
@@ -45,7 +47,7 @@ Crate workspace:
 - `crates/aegis-js` — runtime ECMAScript (Boa) dengan binding host eksplisit dan limit eksekusi.
 - `crates/aegis-webapi` — binding DOM/event/timer/console dan loader script klasik.
 - `crates/aegis-network` — client HTTP/HTTPS ber-policy dengan validasi TLS, redirect aman, cache terpartisi, dan opsi DoH.
-- `crates/aegis-storage` — storage SQLite terpartisi (cookie/localStorage/permission/privacy event) dengan isolasi partition dan pemulihan DB korup.
+- `crates/aegis-storage` — storage SQLite terpartisi (cookie/localStorage/riwayat/permission/privacy event) dengan isolasi partition dan pemulihan DB korup.
 - `crates/aegis-privacy` — policy decision point untuk tracker/mixed-content/referrer/credential/partition.
 - `crates/aegis-browser` — glue library awal (privacy + network + storage cookie adapter), belum proses browser penuh.
 - `crates/aegis-page` — membuka halaman di proses tersendiri dalam sandbox, lalu menggulir,
@@ -62,7 +64,7 @@ cargo run --release -p aegis-desktop -- https://news.ycombinator.com
 ```
 
 Membutuhkan Rust 1.95 atau lebih baru dan desktop Linux (X11 atau Wayland) dengan OpenGL.
-Tersedia: bilah alamat, kembali, maju, muat ulang, gulir, klik, dan skrip yang terus berjalan. Lihat
+Tersedia: tab, riwayat, jendela privat, bilah alamat, kembali, maju, muat ulang, gulir, klik, dan skrip yang terus berjalan. Lihat
 `docs/desktop-support.md` untuk pintasan dan batasnya. Jangan dipakai untuk perbankan atau
 akun penting.
 

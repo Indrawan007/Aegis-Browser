@@ -4,8 +4,8 @@
 use aegis_core::{Site, UnixMillis, Url};
 use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
 use eframe::egui::{
-    Align, Color32, Key, Label, Layout, Modifiers, PointerButton, RichText, ScrollArea,
-    Sense, TextEdit, Ui, vec2,
+    Align, Color32, Key, Label, Layout, Modifiers, PointerButton, RichText, ScrollArea, Sense,
+    TextEdit, Ui, vec2,
 };
 
 use crate::address::short_text;

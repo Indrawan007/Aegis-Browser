@@ -5,33 +5,47 @@ This document records the implemented subset of `aegis-storage`.
 ## Scope
 
 `aegis-storage` is the browser-owned persistent storage service. It stores
-partitioned cookies, localStorage, permission decisions, and local privacy
-events in a per-profile SQLite database. Renderers/network must not open the
-database directly; access is intended to go through browser-mediated IPC.
+partitioned cookies, localStorage, the history, permission decisions, and local
+privacy events in a per-profile SQLite database. Renderers/network do not open the
+database: pages ask the browser over IPC (`aegis-page/src/site_data.rs`), which
+chooses the partition by itself.
 
 ## Implemented
 
 - **FR-STORAGE-004 Storage partitioning**: data is keyed by
   `StoragePartitionKey { top_level_site, origin }`. Opaque origins are rejected
   for persistent storage.
-- **FR-STORAGE-002 LocalStorage**: `set/get/remove/keys/clear` per partition.
+- **Profiles**: `StorageService::open_profile` uses a directory that only the user can
+  read (0700, files 0600), and locks it against a second browser.
+- **FR-STORAGE-002 LocalStorage**: `set/get/remove/keys/clear` per partition, at most
+  32 MiB for all origins of a site. A version number tells whether something changed.
 - **FR-STORAGE-001 Cookie storage**: partitioned cookie jar with
   `set_cookie`/`cookies_for_url`/`delete_cookie`.
-  - Domain matching (exact / dot-domain suffix), path matching, expiry.
-  - `Secure` cookies are not returned for `http://` requests.
+  - The origins of a site share a partition. Cookies without a `Domain` go only to the
+    host that set them; a `Domain` can be no wider than the site.
+  - Path matching, and expiry after at most 400 days, or 7 days for cookies of scripts.
+  - `Secure` cookies are only stored and returned for `https://` and this computer.
+  - `__Secure-` and `__Host-` names, at most 4096 bytes for each cookie and 180 cookies
+    for each partition. The oldest go first.
   - `HttpOnly` cookies can be excluded from JS-visible reads.
   - `SameSite` attribute stored (`Lax`/`Strict`/`None`); `SameSite=None`
     requires `Secure`.
   - `CookieInput::parse_set_cookie` parses common `Set-Cookie` attributes
-    (`Domain`, `Path`, `Secure`, `HttpOnly`, `SameSite`, `Max-Age`; `Expires`
-    ignored when `Max-Age` is present/no RFC-date parser yet).
+    (`Domain`, `Path`, `Secure`, `HttpOnly`, `SameSite`, `Max-Age`, `Expires`).
   - `cookies_for_url_with_context` evaluates SameSite using
     `CookieRequestContext` (cross-site subresource blocked for Lax/Strict; Lax
     allowed for safe top-level cross-site navigation). A form that another site
     sends with POST gets neither.
+  - `set_script_cookie` for `document.cookie`: scripts cannot set, change, or read
+    `HttpOnly` cookies.
+- **History**: each address once with its last visit, at most 90 days and 20,000
+  addresses. `record_visit`, `name_visit`, `history` (search), `delete_visit`.
+- **Sessions**: `end_session` deletes cookies without an end, privacy events, and
+  what is too old. It also runs when a profile is opened.
 - **FR-STORAGE-005 Site-specific deletion**: `delete_partition`,
-  `delete_site_data` (all partitions/permissions/events for a top-level site),
-  and `clear_all`.
+  `delete_site_data` (all partitions/permissions/history/events for a top-level
+  site), and `clear_all`. `sites` lists what each site has. SQLite overwrites deleted data
+  (`secure_delete`), and the write-ahead log is emptied.
 - **FR-STORAGE-006 Profile isolation**: each profile uses its own DB path/config;
   no shared connection/state.
 - **Permissions (foundation for FR-PRIVACY-020..026)**: store/read permission
@@ -39,12 +53,13 @@ database directly; access is intended to go through browser-mediated IPC.
 - **Privacy events (foundation for FR-PRIVACY-007)**: local metadata-only event
   records (`record_privacy_event`, count).
 - **Corruption handling**: schema versioned with `PRAGMA user_version`; corrupt
-  / non-database files are quarantined (`*.corrupt-<ts>`) and recreated.
+  / non-database files are quarantined (`*.corrupt-<ts>`) and recreated. `quick_check`
+  runs at the start. `clear_all` deletes the quarantined files too.
 
 ## Schema
 
-Tables: `meta`, `partitions`, `cookies`, `local_storage`, `permissions`,
-`privacy_events`. Foreign keys are enabled; partition rows cascade to cookies
+Version 2. Tables: `meta`, `partitions`, `cookies`, `local_storage`, `permissions`,
+`history`, `privacy_events`. Foreign keys are enabled; partition rows cascade to cookies
 and localStorage.
 
 ## Limits / known gaps
@@ -54,9 +69,6 @@ and localStorage.
 - **FR-STORAGE-007 Persistent storage encryption strategy**: not implemented.
   MVP relies on OS file permissions; schema keeps `key_id` for future per-
   partition DEK/crypto-erasure.
-- `CookieInput::parse_set_cookie` and `apply_response_headers`/`cookie_header_for_url`
-  provide basic HTTP header integration points; full RFC6265 date parsing,
-  ordering/limits, and browser-level request-context wiring remain pending.
 - Network integration is adapter-based (`aegis-network::CookieStore` hook);
   no direct storage DB access from the network crate.
 - `aegis-browser` provides an initial `StorageCookieStore` adapter and
@@ -65,10 +77,9 @@ and localStorage.
   re-check, HTTPS-downgrade block). After a form was sent with POST, 301, 302, and
   303 lead to a GET, and 307 and 308 send the form again. This is library glue, not a running browser
   process.
-- No history/session DB API yet (schema slots planned by architecture).
-- No IPC/storage-service thread wrapper yet; `StorageService` is a synchronous
-  library API.
-- No quota enforcement.
+- Open tabs are not saved.
+- `StorageService` is a synchronous library API without a thread of its own.
+- Migrations make no backup yet: version 1 was never written to a disk by a browser.
 
 ## Verification
 

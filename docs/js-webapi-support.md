@@ -29,8 +29,9 @@ This document records the JavaScript runtime and Web API subset implemented by
   sends it with `BrowserNetwork::fetch_for_script`, which applies the privacy
   policy to every request, and answers with what the page may see.
 - Every user gets the same answers from `navigator`, and the time zone is UTC.
-- Storage and `document.cookie` live as long as the page. They are never written
-  to disk, and cookies set by scripts are never sent.
+- `localStorage`, `sessionStorage`, and `document.cookie` belong to the host
+  (`WebContext::set_site_data`), which decides what the page can reach. Without a
+  host for them, they live as long as the page.
 - Boa is not a security boundary. That is the job of the renderer sandbox.
 
 ## JavaScript host (`aegis-js`)
@@ -98,7 +99,9 @@ This document records the JavaScript runtime and Web API subset implemented by
   accept addresses of the same origin, with the same user name.
 - `navigator`, `screen`, the size of the window, `matchMedia`
 - `scrollTo`, `scrollBy`, and `scrollIntoView` (always at once, never animated)
-- `localStorage` and `sessionStorage` (5 Mi characters each), `document.cookie`
+- `localStorage` and `sessionStorage` (5 Mi characters each), `document.cookie`.
+  Pages see the changes of other tabs the next time that they run, but there are
+  no `storage` events.
 - `setTimeout`, `setInterval`, `requestAnimationFrame`, `requestIdleCallback`,
   `queueMicrotask`, and `performance` on a virtual clock (`advance_time` while
   the page loads, `skip_time` with the real time afterwards)
