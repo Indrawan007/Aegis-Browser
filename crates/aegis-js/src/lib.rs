@@ -13,8 +13,10 @@
 mod error;
 mod host;
 mod jobs;
+mod modules;
 mod runtime;
 
 pub use error::JsError;
 pub use host::{FunctionId, HostFn, HostValue};
-pub use runtime::{JsEvaluation, JsLimits, JsRuntime};
+pub use modules::{ModuleHost, ModuleSource};
+pub use runtime::{JsEvaluation, JsLimits, JsModule, JsRuntime};

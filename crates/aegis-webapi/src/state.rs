@@ -5,6 +5,9 @@ use aegis_css::MediaContext;
 use aegis_dom::{Document, DomError, NodeId};
 use aegis_ipc::ConsoleMessage;
 use aegis_js::{FunctionId, JsError};
+use url::Url;
+
+use crate::modules::ImportMap;
 
 const MAX_ERRORS: usize = 4_096;
 
@@ -33,7 +36,10 @@ pub(crate) struct WebState {
     pub(crate) console: Vec<ConsoleMessage>,
     pub(crate) errors: Vec<String>,
     pub(crate) executed_scripts: HashSet<NodeId>,
-    /// A script that must be fetched was inserted since the last look.
+    /// The address of the page as it was loaded.
+    pub(crate) page_url: Option<Url>,
+    pub(crate) import_map: ImportMap,
+    /// A script that cannot run at once was inserted since the last look.
     pub(crate) has_new_scripts: bool,
     /// Requests that the host has not taken yet.
     pub(crate) fetches: Vec<(FetchId, FetchRequest)>,
@@ -45,6 +51,13 @@ pub(crate) struct WebState {
 /// Stands for a request of a script until the host has the response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FetchId(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptKind {
+    Classic,
+    Module,
+    ImportMap,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootKind {
@@ -88,6 +101,8 @@ impl WebState {
             console: Vec::new(),
             errors: Vec::new(),
             executed_scripts: HashSet::new(),
+            page_url: None,
+            import_map: ImportMap::default(),
             has_new_scripts: false,
             fetches: Vec::new(),
             next_fetch_id: 0,
@@ -167,27 +182,33 @@ impl WebState {
         last == Some(self.document.root())
     }
 
-    /// Whether a node is a script that could run now or once it is fetched.
-    pub(crate) fn is_runnable_script(&self, node: NodeId) -> bool {
-        self.document.tag_name(node) == Ok("script")
-            && !self.executed_scripts.contains(&node)
-            && is_classic_script_type(self.document.attribute(node, "type").ok().flatten())
-    }
-}
-
-fn is_classic_script_type(value: Option<&str>) -> bool {
-    let mime = value
-        .and_then(|value| value.split(';').next())
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        mime.as_str(),
-        "" | "text/javascript"
+    /// What to do with a script that did not run yet. `None` for everything
+    /// else.
+    pub(crate) fn script_kind(&self, node: NodeId) -> Option<ScriptKind> {
+        if self.document.tag_name(node) != Ok("script") || self.executed_scripts.contains(&node) {
+            return None;
+        }
+        let attribute = |name| self.document.attribute(node, name).ok().flatten();
+        let mime = attribute("type")
+            .and_then(|value| value.split(';').next())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        match mime.as_str() {
+            "module" => Some(ScriptKind::Module),
+            "importmap" => Some(ScriptKind::ImportMap),
+            "" | "text/javascript"
             | "application/javascript"
             | "application/ecmascript"
             | "text/ecmascript"
             | "text/jscript"
             | "application/x-javascript"
-    )
+                // Such a script is for browsers without modules.
+                if attribute("nomodule").is_none() =>
+            {
+                Some(ScriptKind::Classic)
+            }
+            _ => None,
+        }
+    }
 }

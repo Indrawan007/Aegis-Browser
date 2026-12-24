@@ -58,7 +58,8 @@ const READABLE_HEADERS: &[&str] = &[
 ];
 
 impl BrowserNetwork {
-    /// Send a request for a script of a page with the given origin.
+    /// Send a request for a script of a page with the given origin, or for a
+    /// module that it imports.
     ///
     /// The page may name any address. The policy sees every request, including
     /// the question to the other origin and every redirect.
@@ -66,6 +67,7 @@ impl BrowserNetwork {
         &self,
         top_level_site: &Site,
         page: &Origin,
+        resource_type: ResourceType,
         fetch: FetchRequest,
     ) -> Result<FetchResponse, BrowserError> {
         let mut request = BrowserRequest {
@@ -73,7 +75,7 @@ impl BrowserNetwork {
             initiator: page.clone(),
             url: fetch.url,
             method: parse_method(&fetch.method)?,
-            resource_type: ResourceType::Fetch,
+            resource_type,
             is_user_initiated: false,
             is_top_level_navigation: false,
             credentials: fetch.credentials,

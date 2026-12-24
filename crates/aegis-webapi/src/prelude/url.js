@@ -70,7 +70,7 @@ class URLSearchParams {
       .join('&');
   }
 }
-define('URLSearchParams', URLSearchParams);
+defineClass('URLSearchParams', URLSearchParams);
 
 class URL {
   #parts;
@@ -115,7 +115,7 @@ class URL {
   toString() { return this.href; }
   toJSON() { return this.href; }
 }
-define('URL', URL);
+defineClass('URL', URL);
 
 /** The address of the page, which scripts can change within its origin. */
 let pageUrl = new URL('about:blank');
@@ -164,7 +164,7 @@ class TextEncoder {
     return Uint8Array.from(bytes, (char) => char.charCodeAt(0));
   }
 }
-define('TextEncoder', TextEncoder);
+defineClass('TextEncoder', TextEncoder);
 
 /** Bytes as a string with one character for each. */
 const toBinary = (bytes) => {
@@ -193,4 +193,4 @@ class TextDecoder {
   get ignoreBOM() { return false; }
   decode(data = new Uint8Array()) { return host.decodeText(toBinary(viewOf(data))); }
 }
-define('TextDecoder', TextDecoder);
+defineClass('TextDecoder', TextDecoder);

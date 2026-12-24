@@ -92,14 +92,14 @@ for (const target of [Node, Node.prototype]) {
     DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32,
   });
 }
-define('Node', Node);
+defineClass('Node', Node);
 
 /** Lists with the state at the time of the call; they do not follow later changes. */
 class NodeList extends Array {
   static get [Symbol.species]() { return Array; }
   item(index) { return this[index] ?? null; }
 }
-define('NodeList', NodeList);
+defineClass('NodeList', NodeList);
 
 class HTMLCollection extends NodeList {
   namedItem(name) {
@@ -107,7 +107,7 @@ class HTMLCollection extends NodeList {
       ?? null;
   }
 }
-define('HTMLCollection', HTMLCollection);
+defineClass('HTMLCollection', HTMLCollection);
 
 /** Handle -> the one object that stands for this node. */
 const wrappers = [];
@@ -290,7 +290,7 @@ class MutationObserver {
 
   takeRecords() { return this.#observer.records.splice(0); }
 }
-define('MutationObserver', MutationObserver);
+defineClass('MutationObserver', MutationObserver);
 
 // Custom elements.
 
@@ -371,7 +371,7 @@ class CustomElementRegistry {
     return awaited.get(name).promise;
   }
 }
-define('CustomElementRegistry', CustomElementRegistry);
+defineClass('CustomElementRegistry', CustomElementRegistry);
 define('customElements', new CustomElementRegistry());
 
 // Members that several kinds of nodes share.
@@ -436,7 +436,7 @@ class CharacterData extends Node {
   }
 }
 mixin(CharacterData, ChildNode);
-define('CharacterData', CharacterData);
+defineClass('CharacterData', CharacterData);
 
 class Text extends CharacterData {
   constructor(key, handle) {
@@ -454,7 +454,7 @@ class Text extends CharacterData {
     return rest;
   }
 }
-define('Text', Text);
+defineClass('Text', Text);
 
 class Comment extends CharacterData {
   constructor(key, handle) {
@@ -464,7 +464,7 @@ class Comment extends CharacterData {
   get nodeType() { return Node.COMMENT_NODE; }
   get nodeName() { return '#comment'; }
 }
-define('Comment', Comment);
+defineClass('Comment', Comment);
 
 class DocumentType extends Node {
   get nodeType() { return Node.DOCUMENT_TYPE_NODE; }
@@ -476,7 +476,7 @@ class DocumentType extends Node {
   set textContent(text) {}
 }
 mixin(DocumentType, ChildNode);
-define('DocumentType', DocumentType);
+defineClass('DocumentType', DocumentType);
 
 class DocumentFragment extends Node {
   constructor(key, handle) {
@@ -488,7 +488,7 @@ class DocumentFragment extends Node {
   getElementById(id) { return wrap(host.byId(handleOf(this), String(id))); }
 }
 mixin(DocumentFragment, ParentNode);
-define('DocumentFragment', DocumentFragment);
+defineClass('DocumentFragment', DocumentFragment);
 
 /** The space-separated words of an attribute. */
 class DOMTokenList {
@@ -555,7 +555,7 @@ class DOMTokenList {
   [Symbol.iterator]() { return this.values(); }
   toString() { return this.value; }
 }
-define('DOMTokenList', DOMTokenList);
+defineClass('DOMTokenList', DOMTokenList);
 
 class Attr {
   #element;
@@ -574,14 +574,14 @@ class Attr {
 
   get ownerElement() { return this.#element; }
 }
-define('Attr', Attr);
+defineClass('Attr', Attr);
 
 class NamedNodeMap extends NodeList {
   getNamedItem(name) {
     return this.find((attribute) => attribute.name === String(name).toLowerCase()) ?? null;
   }
 }
-define('NamedNodeMap', NamedNodeMap);
+defineClass('NamedNodeMap', NamedNodeMap);
 
 /** Element -> name -> object, for members that are always the same object. */
 const members = new WeakMap();
@@ -610,7 +610,7 @@ class Element extends Node {
   get classList() {
     return member(this, 'classList', () => new DOMTokenList(constructing, this, 'class'));
   }
-  set classList(value) { this.className = value; }
+  set classList(value) { this.setAttribute('class', value); }
 
   get attributes() {
     const attributes = this.getAttributeNames()
@@ -697,7 +697,7 @@ class Element extends Node {
 }
 mixin(Element, ParentNode);
 mixin(Element, ChildNode);
-define('Element', Element);
+defineClass('Element', Element);
 
 const isPageElement = (element) => (
   element === document.documentElement || element === document.body
@@ -782,17 +782,32 @@ class HTMLElement extends Element {
 }
 mixin(HTMLElement, ElementMembers);
 defineHandlers(HTMLElement.prototype, COMMON_EVENTS);
-define('HTMLElement', HTMLElement);
+defineClass('HTMLElement', HTMLElement);
 
 class HTMLUnknownElement extends HTMLElement {}
-define('HTMLUnknownElement', HTMLUnknownElement);
+defineClass('HTMLUnknownElement', HTMLUnknownElement);
+
+class SVGAnimatedString {
+  #element;
+
+  constructor(key, element) {
+    if (key !== constructing) throw new TypeError('Illegal constructor');
+    this.#element = element;
+  }
+
+  get baseVal() { return this.#element.getAttribute('class') ?? ''; }
+  set baseVal(value) { this.#element.setAttribute('class', value); }
+  get animVal() { return this.baseVal; }
+}
+defineClass('SVGAnimatedString', SVGAnimatedString);
 
 class SVGElement extends Element {
+  get className() { return new SVGAnimatedString(constructing, this); }
   get ownerSVGElement() { return this.parentElement?.closest('svg') ?? null; }
 }
 mixin(SVGElement, ElementMembers);
 defineHandlers(SVGElement.prototype, COMMON_EVENTS);
-define('SVGElement', SVGElement);
+defineClass('SVGElement', SVGElement);
 
 class SVGSVGElement extends SVGElement {}
-define('SVGSVGElement', SVGSVGElement);
+defineClass('SVGSVGElement', SVGSVGElement);

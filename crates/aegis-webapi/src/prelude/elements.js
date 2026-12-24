@@ -45,7 +45,7 @@ const defineElement = (name, tags, attributes = {}, parent = HTMLElement) => {
   const ElementClass = { [name]: class extends parent {} }[name];
   reflect(ElementClass.prototype, attributes);
   for (const tag of tags.split(' ').filter(Boolean)) interfaces.set(tag, ElementClass);
-  define(name, ElementClass);
+  defineClass(name, ElementClass);
   return ElementClass;
 };
 
@@ -170,7 +170,7 @@ const HTMLScriptElement = defineElement('HTMLScriptElement', 'script', {
   text: 'type charset integrity crossOrigin referrerPolicy', flags: 'defer async noModule',
   urls: 'src',
 });
-HTMLScriptElement.supports = (type) => type === 'classic';
+HTMLScriptElement.supports = (type) => ['classic', 'module', 'importmap'].includes(type);
 Object.defineProperty(HTMLScriptElement.prototype, 'text', {
   get() { return this.textContent; },
   set(text) { this.textContent = text; },

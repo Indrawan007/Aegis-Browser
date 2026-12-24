@@ -1,7 +1,17 @@
 // Events, event targets, and `AbortController`.
 
+/** What `Object.prototype.toString` calls an object. Libraries depend on it. */
+const setTag = (target, name) => {
+  Object.defineProperty(target, Symbol.toStringTag, { value: name, configurable: true });
+};
+
 const define = (name, value) => {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+};
+
+const defineClass = (name, value) => {
+  setTag(value.prototype, name);
+  define(name, value);
 };
 
 /** Copy the members of the class `source` to the class `target`. */
@@ -88,7 +98,7 @@ class Event {
 for (const target of [Event, Event.prototype]) {
   Object.assign(target, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
 }
-define('Event', Event);
+defineClass('Event', Event);
 
 /** Define an event class. `fields` are its further members with their defaults. */
 const defineEvent = (name, parent, fields) => {
@@ -102,7 +112,7 @@ const defineEvent = (name, parent, fields) => {
       }
     },
   }[name];
-  define(name, EventClass);
+  defineClass(name, EventClass);
   return EventClass;
 };
 
@@ -185,7 +195,7 @@ class EventTarget {
     return dispatch(this ?? globalThis, event);
   }
 }
-define('EventTarget', EventTarget);
+defineClass('EventTarget', EventTarget);
 
 const invokeListeners = (target, event, phase) => {
   const state = stateOf(event);
@@ -330,7 +340,7 @@ class AbortSignal extends EventTarget {
   throwIfAborted() { if (this.#aborted) throw this.#reason; }
 }
 defineHandlers(AbortSignal.prototype, 'abort');
-define('AbortSignal', AbortSignal);
+defineClass('AbortSignal', AbortSignal);
 
 class AbortController {
   #signal = new AbortSignal(constructing);
@@ -338,7 +348,7 @@ class AbortController {
   get signal() { return this.#signal; }
   abort(reason) { abortWith(this.#signal, reason); }
 }
-define('AbortController', AbortController);
+defineClass('AbortController', AbortController);
 
 class DOMException extends Error {
   #name;
@@ -353,7 +363,8 @@ class DOMException extends Error {
 }
 const EXCEPTION_CODES = {
   HierarchyRequestError: 3, InvalidCharacterError: 5, NotFoundError: 8, NotSupportedError: 9,
+  InvalidStateError: 11,
   SyntaxError: 12, SecurityError: 18, NetworkError: 19, AbortError: 20, QuotaExceededError: 22,
   TimeoutError: 23,
 };
-define('DOMException', DOMException);
+defineClass('DOMException', DOMException);

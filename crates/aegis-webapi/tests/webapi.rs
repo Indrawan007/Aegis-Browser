@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use aegis_core::{CredentialMode, FetchMode, FetchResponse, ResponseKind};
 use aegis_dom::NodeId;
 use aegis_html::parse_document;
@@ -8,6 +11,12 @@ use url::Url;
 
 fn document(html: &str) -> aegis_dom::Document {
     parse_document(html).expect("valid HTML")
+}
+
+/// Give the page an address and the scripts it can load.
+fn connect(ctx: &mut WebContext, url: &str, loader: MemoryScriptLoader) {
+    ctx.set_page(&Url::parse(url).expect("page address"), 800.0, 600.0);
+    ctx.set_script_loader(Rc::new(RefCell::new(loader)));
 }
 
 fn body(ctx: &WebContext) -> NodeId {
@@ -276,20 +285,19 @@ fn script_loading_runs_inline_and_external_scripts_in_order() {
             <script>window.order = ['inline-1'];</script>
             <script src="js/app.js"></script>
             <script type="application/json">{"ignored": true}</script>
-            <script type="module">window.order.push('module-ignored');</script>
+            <script type="module">window.order.push('module');</script>
+            <script nomodule>window.order.push('nomodule-ignored');</script>
             <script>window.order.push('inline-2');</script>
         </head><body></body></html>"#,
     );
     let mut ctx = WebContext::new(html).expect("context");
-    let base = Url::parse("https://example.test/index.html").expect("base");
-    let mut loader = MemoryScriptLoader::new().insert(
+    let loader = MemoryScriptLoader::new().insert(
         "https://example.test/js/app.js",
         "window.order.push('external');",
     );
-    let reports = ctx
-        .run_document_scripts(Some(&base), &mut loader)
-        .expect("scripts");
-    assert_eq!(reports.len(), 3);
+    connect(&mut ctx, "https://example.test/index.html", loader);
+    let reports = ctx.run_document_scripts().expect("scripts");
+    assert_eq!(reports.len(), 4);
     assert!(reports.iter().all(|report| report.ok), "{reports:?}");
     assert_eq!(
         reports[1].url.as_deref(),
@@ -298,17 +306,15 @@ fn script_loading_runs_inline_and_external_scripts_in_order() {
     let order = ctx.eval("order.join(',')").expect("order");
     assert_eq!(
         order.value,
-        HostValue::String("inline-1,external,inline-2".into())
+        HostValue::String("inline-1,external,inline-2,module".into())
     );
 
     // Scripts are executed once per document node.
-    let second = ctx
-        .run_document_scripts(Some(&base), &mut loader)
-        .expect("second run");
+    let second = ctx.run_document_scripts().expect("second run");
     assert!(second.is_empty());
     assert_eq!(
         ctx.eval("order.length").expect("length").value,
-        HostValue::Number(3.0)
+        HostValue::Number(4.0)
     );
 }
 
@@ -322,11 +328,9 @@ fn script_load_and_syntax_errors_are_reported_without_crashing() {
         </head><body></body></html>"#,
     );
     let mut ctx = WebContext::new(html).expect("context");
-    let base = Url::parse("https://example.test/").expect("base");
-    let mut loader = MemoryScriptLoader::new();
-    let reports = ctx
-        .run_document_scripts(Some(&base), &mut loader)
-        .expect("scripts");
+    let loader = MemoryScriptLoader::new();
+    connect(&mut ctx, "https://example.test/", loader);
+    let reports = ctx.run_document_scripts().expect("scripts");
     assert_eq!(reports.len(), 3);
     assert!(!reports[0].ok);
     assert!(!reports[1].ok);
@@ -355,12 +359,16 @@ fn custom_loader_can_receive_relative_resolved_url() {
     );
     let mut ctx = WebContext::new(html).expect("context");
     let base = Url::parse("https://example.test/app/page.html").expect("base");
-    let mut loader = RecordingLoader { seen: Vec::new() };
-    let reports = ctx
-        .run_document_scripts(Some(&base), &mut loader)
-        .expect("scripts");
+    let loader = Rc::new(RefCell::new(RecordingLoader { seen: Vec::new() }));
+    let script_loader = Rc::clone(&loader);
+    ctx.set_page(&base, 800.0, 600.0);
+    ctx.set_script_loader(script_loader);
+    let reports = ctx.run_document_scripts().expect("scripts");
     assert_eq!(reports.len(), 1);
-    assert_eq!(loader.seen, vec!["https://example.test/shared/lib.js"]);
+    assert_eq!(
+        loader.borrow().seen,
+        vec!["https://example.test/shared/lib.js"]
+    );
     assert_eq!(
         ctx.eval("loaded").expect("loaded").value,
         HostValue::Bool(true)
@@ -447,9 +455,7 @@ fn html_text_becomes_nodes_and_back() {
                 .into()
         )
     );
-    let reports = ctx
-        .run_document_scripts(None, &mut MemoryScriptLoader::new())
-        .expect("scripts");
+    let reports = ctx.run_document_scripts().expect("scripts");
     assert!(reports.is_empty(), "inserted scripts must not run");
     assert!(
         ctx.eval("document.body.insertAdjacentHTML('x', '')")
@@ -732,15 +738,13 @@ fn inserted_and_waiting_scripts_run() {
         </script></head>"#,
     ))
     .expect("context");
-    let base = Url::parse("https://example.test/").expect("base");
-    let mut loader = MemoryScriptLoader::new()
+    let loader = MemoryScriptLoader::new()
         .insert("https://example.test/late.js", "order.push('late')")
         .insert("https://example.test/external.js", "order.push('external')");
-    ctx.run_document_scripts(Some(&base), &mut loader)
-        .expect("scripts");
+    connect(&mut ctx, "https://example.test/", loader);
+    ctx.run_document_scripts().expect("scripts");
     assert!(ctx.has_new_scripts());
-    ctx.run_document_scripts(Some(&base), &mut loader)
-        .expect("scripts");
+    ctx.run_document_scripts().expect("scripts");
     assert!(!ctx.has_new_scripts());
     assert_eq!(
         ctx.eval("order.join('|')").expect("order").text,
@@ -813,5 +817,226 @@ fn fetch_waits_for_the_host() {
     assert_eq!(
         log.text,
         "a GET request has no body|AbortError|true|true|https://example.test/a/data.json|2|13|é"
+    );
+}
+
+#[test]
+fn modules_import_each_other() {
+    let mut ctx = WebContext::new(document(
+        r#"<head>
+        <script>window.log = [];</script>
+        <script type="importmap">{ "imports": { "lib": "/lib/index.js" } }</script>
+        <script type="module">
+            import { count, add } from 'lib';
+            import data from './data.json' with { type: 'json' };
+            log.push(`inline ${count} ${data.name} ${import.meta.url} ${typeof this}`);
+            add();
+            log.push(count);
+            const hidden = 1;
+            const again = await import('./lib/index.js');
+            log.push(again.count, again.default);
+        </script>
+        <script type="module" src="app.js" onload="log.push('loaded')"></script>
+        <script type="module" src="/lib/index.js"></script>
+        <script>
+            log.push('classic', typeof hidden);
+            import('./late.js').then((late) => log.push(late.name));
+            import('./missing.js').catch((error) => log.push(error.message));
+            import('unknown').catch((error) => log.push(error.name));
+            import('./data.json', { with: { type: 'css' } }).catch((error) => log.push(error.name));
+        </script></head>"#,
+    ))
+    .expect("context");
+    let loader = MemoryScriptLoader::new()
+        .insert(
+            "https://example.test/lib/index.js",
+            "import { name } from '../app.js'; export let count = 1;
+             export const add = () => { count += 1; }; export default () => name;
+             log.push('lib');",
+        )
+        .insert(
+            "https://example.test/app.js",
+            "import * as lib from 'lib'; export const name = 'app'; log.push(typeof lib);",
+        )
+        .insert("https://example.test/data.json", r#"{ "name": "json" }"#)
+        .insert(
+            "https://example.test/late.js",
+            "export const name = await Promise.resolve('late');",
+        );
+    connect(&mut ctx, "https://example.test/page.html", loader);
+    ctx.run_document_scripts().expect("scripts");
+    let log = ctx.eval("log.map(String).join('|')").expect("log").text;
+    assert_eq!(
+        log,
+        "classic|undefined|failed to load module https://example.test/missing.js|TypeError|\
+         TypeError|late|object|lib|inline 1 json https://example.test/page.html undefined|2|2|\
+         () => name|loaded"
+    );
+    let errors = ctx.take_errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("missing.js: script not available"));
+}
+
+#[test]
+fn modules_that_fail_do_not_stop_others() {
+    let mut ctx = WebContext::new(document(
+        r#"<head><script>window.log = [];</script>
+        <script type="module">import './gone.js'; log.push('not reached');</script>
+        <script type="module">import { nothing } from './empty.js';</script>
+        <script type="module">let = ;</script>
+        <script type="module">throw new Error('oops');</script>
+        <script type="module" src="throws.js" onload="log.push('load')"></script>
+        <script type="module" src="gone.js" onerror="log.push('error')"></script>
+        <script type="module">log.push('last');</script></head>"#,
+    ))
+    .expect("context");
+    let loader = MemoryScriptLoader::new()
+        .insert("https://example.test/empty.js", "")
+        .insert("https://example.test/throws.js", "null.x;");
+    connect(&mut ctx, "https://example.test/", loader);
+    let reports = ctx.run_document_scripts().expect("scripts");
+    let ok: Vec<bool> = reports.iter().map(|report| report.ok).collect();
+    assert_eq!(ok, [true, false, false, false, false, false, false, true]);
+    assert_eq!(ctx.eval("log.join()").expect("log").text, "load,error,last");
+    let errors = ctx.take_errors();
+    // One more, because the reason for the missing file comes on its own.
+    assert_eq!(errors.len(), 7, "{errors:?}");
+    assert!(errors.iter().all(|error| !error.contains("in promise")));
+}
+
+#[test]
+fn xml_http_requests_use_the_fetch_queue() {
+    let mut ctx = WebContext::new(document("<body></body>")).expect("context");
+    connect(
+        &mut ctx,
+        "https://example.test/a/",
+        MemoryScriptLoader::new(),
+    );
+    ctx.eval(
+        r#"
+        var log = [];
+        var start = (method, url, setup, body) => {
+            const xhr = new XMLHttpRequest();
+            for (const type of ['readystatechange', 'load', 'error', 'abort', 'timeout', 'loadend']) {
+                xhr.addEventListener(type, () => log.push(type[0] + xhr.readyState));
+            }
+            xhr.open(method, url);
+            setup?.(xhr);
+            xhr.send(body);
+            return xhr;
+        };
+        var json = start('POST', 'data', (xhr) => {
+            xhr.responseType = 'json';
+            xhr.withCredentials = true;
+            xhr.setRequestHeader('X-Key', '1');
+            xhr.setRequestHeader('x-key', '2');
+        }, new URLSearchParams({ a: 'b' }));
+        var failing = start('GET', '/gone', undefined, 'ignored');
+        "#,
+    )
+    .expect("script");
+    let fetches = ctx.take_fetches();
+    let [(id, request), (failing, get)] = fetches.as_slice() else {
+        panic!("{fetches:?}");
+    };
+    assert_eq!(request.url.as_str(), "https://example.test/a/data");
+    assert_eq!(
+        (request.method.as_str(), get.method.as_str()),
+        ("POST", "GET")
+    );
+    assert_eq!(request.credentials, CredentialMode::Include);
+    assert_eq!((request.mode, get.mode), (FetchMode::Cors, FetchMode::Cors));
+    assert_eq!((&request.body[..], &get.body[..]), (&b"a=b"[..], &b""[..]));
+    let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        request.headers,
+        [
+            header(
+                "content-type",
+                "application/x-www-form-urlencoded;charset=UTF-8"
+            ),
+            header("x-key", "1, 2")
+        ]
+    );
+
+    assert_eq!(ctx.eval("log.splice(0).join()").expect("log").text, "r1,r1");
+    ctx.finish_fetch(
+        *id,
+        Ok(FetchResponse {
+            kind: ResponseKind::Basic,
+            url: Some(request.url.clone()),
+            is_redirected: false,
+            status: 404,
+            headers: vec![header("X-B", "2"), header("content-type", "text/html")],
+            body: "{\"name\":\"é\"}".into(),
+        }),
+    );
+    ctx.finish_fetch(*failing, Err("a reason for the user".into()));
+    let result = ctx
+        .eval(
+            r#"
+            let wrong;
+            try { json.responseText; } catch (error) { wrong = error.name; }
+            [log.splice(0).join(), json.status, json.response.name, json.response === json.response,
+             json.getResponseHeader('x-b'), JSON.stringify(json.getAllResponseHeaders()), wrong,
+             failing.status, failing.responseText === ''].join('|')
+            "#,
+        )
+        .expect("result");
+    assert_eq!(
+        result.text,
+        "r2,r3,r4,l4,l4,r4,e4,l4|404|é|true|2|\
+         \"content-type: text/html\\r\\nx-b: 2\\r\\n\"|InvalidStateError|0|true"
+    );
+
+    // Requests that were stopped are not sent.
+    ctx.eval(
+        r#"
+        var stopped = start('GET', '/stopped');
+        stopped.abort();
+        var slow = start('GET', '/slow', (xhr) => { xhr.timeout = 50; });
+        var names = ['connect', 'a b'].map((method) => {
+            try { start(method, '/'); } catch (error) { return error.name; }
+        });
+        "#,
+    )
+    .expect("script");
+    let fetches = ctx.take_fetches();
+    assert_eq!(fetches.len(), 1);
+    ctx.advance_time(60, 10).expect("timers");
+    ctx.finish_fetch(fetches[0].0, Err("too late".into()));
+    let result = ctx
+        .eval("[log, stopped.readyState, slow.readyState, names].join('|')")
+        .expect("result");
+    assert_eq!(
+        result.text,
+        "r1,r4,a4,l4,r1,r4,t4,l4|0|4|SecurityError,SyntaxError"
+    );
+}
+
+/// Vue wraps objects that call themselves `Object`, and then calls DOM members on
+/// the wrapper.
+#[test]
+fn objects_tell_their_class() {
+    let mut ctx = WebContext::new(document(
+        r#"<body><p id="p"></p><svg class="icon"></svg></body>"#,
+    ))
+    .expect("context");
+    let result = ctx
+        .eval(
+            r#"
+            const svg = document.querySelector('svg');
+            svg.classList.add('big');
+            [document.getElementById('p'), document.createTextNode(''), svg, window, new Event('x'),
+             new CustomEvent('x'), new XMLHttpRequest(), new Headers()]
+                .map((object) => Object.prototype.toString.call(object).slice(8, -1))
+                .concat(svg.className.baseVal, svg.className instanceof SVGAnimatedString).join()
+            "#,
+        )
+        .expect("script");
+    assert_eq!(
+        result.text,
+        "HTMLParagraphElement,Text,SVGSVGElement,Window,Event,CustomEvent,XMLHttpRequest,Headers,\
+         icon big,true"
     );
 }

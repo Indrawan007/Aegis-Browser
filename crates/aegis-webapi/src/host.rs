@@ -11,7 +11,7 @@ use aegis_ipc::{ConsoleLevel, ConsoleMessage};
 use aegis_js::{HostFn, HostValue, JsError};
 use url::{Url, form_urlencoded, quirks};
 
-use crate::state::{FetchId, RootKind, TimerEntry, WebState};
+use crate::state::{FetchId, RootKind, ScriptKind, TimerEntry, WebState};
 use crate::{markup, query};
 
 const MAX_CONSOLE_MESSAGES: usize = 4_096;
@@ -236,7 +236,7 @@ const ELEMENTS: &[(&str, Function)] = &[
             .set_attribute(node, name, args.text(2)?)
             .map_err(error)?;
         if name.eq_ignore_ascii_case("src")
-            && state.is_runnable_script(node)
+            && state.script_kind(node).is_some()
             && state.is_connected(node)
         {
             state.has_new_scripts = true;
@@ -553,15 +553,15 @@ fn insert(state: &mut WebState, parent: NodeId, node: NodeId, before: Option<Nod
     if !state.is_connected(parent) {
         return Ok(HostValue::List(Vec::new()));
     }
-    let scripts: Vec<NodeId> = state
+    let scripts: Vec<(NodeId, ScriptKind)> = state
         .document
         .descendants(node)
         .map_err(error)?
-        .filter(|&node| state.is_runnable_script(node))
+        .filter_map(|node| Some((node, state.script_kind(node)?)))
         .collect();
     let mut inline = Vec::new();
-    for script in scripts {
-        if state.document.attribute(script, "src") != Ok(None) {
+    for (script, kind) in scripts {
+        if kind != ScriptKind::Classic || state.document.attribute(script, "src") != Ok(None) {
             state.has_new_scripts = true;
         } else if !state
             .document

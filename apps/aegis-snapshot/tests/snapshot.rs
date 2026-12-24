@@ -420,3 +420,76 @@ fn scripts_fetch_data_but_not_from_servers_that_do_not_agree() {
     assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
     assert!(page.warnings[0].contains("does not allow this page"));
 }
+
+#[test]
+fn modules_load_from_servers_that_agree() {
+    let other = Server::start(vec![(
+        "/lib.js",
+        "text/javascript",
+        "document.getElementById('b').className = 'red';".to_owned(),
+    )]);
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            format!(
+                "<html><head><style>{BOX_CSS}</style>
+                 <script type=module src=/js/app.js></script>
+                 <script type=module>import 'http://localhost:{}/lib.js';</script>
+                 <script type=module>import '/page.txt';</script></head>
+                 <body><div id=a></div><div id=b class=blue></div></body></html>",
+                other.port
+            ),
+        ),
+        (
+            "/js/app.js",
+            "text/javascript",
+            "import { color } from './color.js';
+             const request = new XMLHttpRequest();
+             request.onload = async () => {
+                 const { show } = await import('./show.js');
+                 show(color, request.responseText);
+             };
+             request.open('GET', '/id.txt');
+             request.send();"
+                .to_owned(),
+        ),
+        (
+            "/js/color.js",
+            "text/javascript",
+            "export const color = 'green';".to_owned(),
+        ),
+        (
+            "/js/show.js",
+            "application/javascript",
+            "export const show = (color, id) => { document.getElementById(id).className = color; };"
+                .to_owned(),
+        ),
+        ("/id.txt", "text/plain", "a".to_owned()),
+        ("/page.txt", "text/plain", "document.body.remove()".to_owned()),
+    ]);
+
+    let page = render(&server);
+
+    assert_eq!(page.image.pixel(10, 10), Some(GREEN), "{:?}", page.warnings);
+    assert_eq!(page.image.pixel(10, 60), Some(BLUE));
+    assert_eq!(
+        server.requests(),
+        [
+            "/",
+            "/js/app.js",
+            "/js/color.js",
+            "/page.txt",
+            "/id.txt",
+            "/js/show.js"
+        ]
+    );
+    assert_eq!(other.requests(), ["/lib.js"]);
+    let has = |text: &str| page.warnings.iter().any(|warning| warning.contains(text));
+    assert!(has("does not allow this page"), "{:?}", page.warnings);
+    assert!(
+        has("wrong content type `text/plain`"),
+        "{:?}",
+        page.warnings
+    );
+}

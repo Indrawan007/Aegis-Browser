@@ -701,7 +701,7 @@ async fn scripts_only_read_other_origins_that_agree() {
     let page = Origin::parse("http://page.test").unwrap();
     let site = Site::parse("http://page.test").unwrap();
     let base = format!("http://localhost:{port}");
-    let fetch = |request| browser.fetch_for_script(&site, &page, request);
+    let fetch = |request| browser.fetch_for_script(&site, &page, ResourceType::Fetch, request);
     let take = |seen: &Seen| std::mem::take(&mut *seen.lock().unwrap());
 
     // The server gets the request, but the page gets nothing without agreement.
@@ -807,7 +807,7 @@ async fn scripts_send_cookies_only_to_the_origin_of_the_page() {
         BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
     let own = Url::parse(&format!("http://127.0.0.1:{port}/me")).unwrap();
     let (site, page) = (Site::from_url(&own).unwrap(), Origin::from_url(&own));
-    let fetch = |request| browser.fetch_for_script(&site, &page, request);
+    let fetch = |request| browser.fetch_for_script(&site, &page, ResourceType::Fetch, request);
 
     // The first response sets the cookie. Cookies do not depend on the port.
     for _ in 0..2 {
