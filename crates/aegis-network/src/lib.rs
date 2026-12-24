@@ -15,6 +15,7 @@
 mod cache;
 mod config;
 mod doh;
+mod encoding;
 mod error;
 mod resolver;
 
@@ -39,6 +40,7 @@ use tokio::time::timeout;
 
 use crate::cache::{ResponseCache, header_values, request_bypasses_cache};
 use crate::doh::DohResolver;
+use crate::encoding::{ACCEPT_ENCODING, decode_body};
 use crate::resolver::NetworkResolver;
 
 /// HTTP protocol version used for a response.
@@ -127,7 +129,10 @@ pub struct RedirectInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkResponse {
     pub status: u16,
+    /// As the server sent them, so `Content-Length` and `Content-Encoding`
+    /// describe the body before it was decoded.
     pub headers: Vec<(String, String)>,
+    /// Decoded, except for a redirect.
     pub body: Vec<u8>,
     pub url: Url,
     pub http_version: HttpVersion,
@@ -281,7 +286,7 @@ impl NetworkClient {
     ///
     /// Redirects are reported in [`NetworkResponse::redirect`] and are never
     /// followed here. Response bodies are capped by
-    /// [`NetworkConfig::max_body_bytes`].
+    /// [`NetworkConfig::max_body_bytes`], before and after they are decoded.
     pub async fn execute(&self, request: NetworkRequest) -> Result<NetworkResponse, NetworkError> {
         validate_authorization(&request.authorization, request.url.scheme())?;
         let mut url = request.url.clone();
@@ -444,8 +449,13 @@ impl NetworkClient {
             response_headers.push((name.as_str().to_owned(), value.to_owned()));
         }
 
-        let body = self.read_body(response.into_body()).await?;
+        let mut body = self.read_body(response.into_body()).await?;
         let redirect = build_redirect_info(url.as_str(), status, &response_headers)?;
+        // Nobody reads the body of a redirect, so it cannot make one fail.
+        if redirect.is_none() {
+            let encodings = header_values(&response_headers, "content-encoding");
+            body = decode_body(body, &encodings, self.config.max_body_bytes)?;
+        }
 
         let response = NetworkResponse {
             status: status.as_u16(),
@@ -717,6 +727,10 @@ fn sanitize_headers(
         if lower == "user-agent" && user_agent.is_some() {
             continue;
         }
+        // Decided below.
+        if lower == "accept-encoding" {
+            continue;
+        }
         if remove_headers
             .iter()
             .any(|removed| removed.eq_ignore_ascii_case(&lower))
@@ -765,6 +779,16 @@ fn sanitize_headers(
     if user_agent.is_none() {
         output.retain(|(name, _)| !name.eq_ignore_ascii_case("user-agent"));
     }
+    // A part of a compressed body cannot be decoded.
+    let is_partial = output
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("range"));
+    let encodings = if is_partial {
+        "identity"
+    } else {
+        ACCEPT_ENCODING
+    };
+    output.push(("accept-encoding".into(), encodings.into()));
     Ok(output)
 }
 

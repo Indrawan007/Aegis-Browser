@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,8 @@ use aegis_network::{
     NetworkClient, NetworkConfig, NetworkError, NetworkRequest, RequestInterceptor, TlsTrust,
 };
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::read::GzEncoder;
 use http_body_util::Full;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -698,6 +701,79 @@ async fn cache_is_partitioned_and_respects_vary() {
     assert!(!r3.from_cache, "different vary value must miss cache");
     assert!(!r4.from_cache, "different partition must miss cache");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compressed_bodies_are_decoded_within_the_limit() {
+    let gzip = |data: &[u8]| {
+        let mut output = Vec::new();
+        GzEncoder::new(data, Compression::default())
+            .read_to_end(&mut output)
+            .expect("gzip");
+        output
+    };
+    let bomb = gzip(&[0; 1_000_000]);
+    let (addr, shutdown) = spawn_http_server(move |req| {
+        let asked = req.headers()["accept-encoding"].to_str().unwrap();
+        let response = Response::builder().header("content-encoding", "gzip");
+        let (response, body) = match req.uri().path() {
+            "/bomb" => (response, bomb.clone()),
+            "/redirect" => (
+                response.status(StatusCode::FOUND).header("location", "/"),
+                b"not gzip".to_vec(),
+            ),
+            _ => (
+                response
+                    .header("cache-control", "max-age=60")
+                    .header("vary", "accept-encoding"),
+                gzip(asked.as_bytes()),
+            ),
+        };
+        let response = response.body(Full::new(Bytes::from(body))).unwrap();
+        async move { response }
+    })
+    .await;
+    let client = NetworkClient::new(NetworkConfig {
+        max_body_bytes: 2000,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
+    let request = |path: &str, headers: &[(&str, &str)]| {
+        let url = Url::parse(&format!("http://127.0.0.1:{}{path}", addr.port())).expect("url");
+        let mut request = NetworkRequest::get(
+            url,
+            auth_for(
+                12,
+                "http://example.test",
+                "http://example.test",
+                ReferrerPolicy::NoReferrer,
+                CredentialMode::Omit,
+            ),
+        );
+        for (name, value) in headers {
+            request
+                .headers
+                .push(((*name).to_owned(), (*value).to_owned()));
+        }
+        client.execute(request)
+    };
+
+    // Callers cannot ask for what the client is unable to decode.
+    let response = request("/", &[("Accept-Encoding", "br")]).await.unwrap();
+    assert_eq!(response.body_text(), "gzip, deflate");
+    assert_eq!(response.header("content-encoding"), Some("gzip"));
+    let cached = request("/", &[]).await.unwrap();
+    assert!(cached.from_cache);
+    assert_eq!(cached.body_text(), "gzip, deflate");
+    // This request must not get the cached answer.
+    let part = request("/", &[("Range", "bytes=0-9")]).await.unwrap();
+    assert_eq!(part.body_text(), "identity");
+
+    let error = request("/bomb", &[]).await.unwrap_err();
+    assert_eq!(error, NetworkError::BodyTooLarge { max: 2000 });
+    let redirect = request("/redirect", &[]).await.unwrap();
+    assert!(redirect.redirect.is_some());
     let _ = shutdown.send(());
 }
 
