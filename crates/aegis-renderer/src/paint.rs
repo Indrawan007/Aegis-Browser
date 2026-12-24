@@ -3,27 +3,31 @@ use std::collections::{HashMap, HashSet};
 
 use aegis_compositor::{
     BorderStyle as PaintBorderStyle, CompositorError, CompositorFrame, DisplayList, Layer, LayerId,
-    MAX_OPACITY_GROUPS, PaintBorder, Rgba, TextPaint, Transform,
+    MAX_OPACITY_GROUPS, PaintBorder, Rgba, RoundRect, TextPaint, Transform,
 };
 use aegis_core::{Point, Rect, Size};
 use aegis_css::Color;
 use aegis_dom::{Document, NodeId};
 use aegis_layout::{BorderSource, BoxKind, ImageSizes, LayoutBox, LayoutBoxId, LayoutTree, Side};
 use aegis_style::{
-    BorderStyle as StyleBorderStyle, ComputedStyle, Display, Overflow, Position, StyledDocument,
+    BorderStyle as StyleBorderStyle, BoxArea, ComputedStyle, Display, Overflow, Position,
+    StyledDocument,
 };
 
 use crate::text::{is_italic, typeface};
 
 mod controls;
+mod gradients;
 mod hits;
 mod images;
+mod shapes;
 mod stacking;
 
 pub(crate) use hits::Hits;
 pub(crate) use images::{StyleImages, Tile, Tiles, object_rect};
 
 use images::{ImagePlacer, box_area};
+use shapes::{area_shape, below_border, border_shape, paint_shadows};
 use stacking::{LayeredBox, Stacking};
 
 const MAX_PAINT_DEPTH: usize = 512;
@@ -210,7 +214,8 @@ impl Painter<'_> {
     ) {
         if style.catches_pointer {
             let mut hits = self.hits.borrow_mut();
-            hits.add(list.len(), layout_box.rect, node);
+            let shape = border_shape(self.layout, layout_box, style);
+            hits.add(list.len(), shape, node);
         }
     }
 
@@ -242,6 +247,12 @@ impl Painter<'_> {
             if layered.clip.is_some_and(Rect::is_empty) {
                 continue;
             }
+            let clips: Vec<RoundRect> = layered
+                .clip
+                .map(RoundRect::from)
+                .into_iter()
+                .chain(layered.round_clips.iter().copied())
+                .collect();
             let mut offset = layered.offset;
             if layered.fixed {
                 let scroll = self.layout.viewport_scroll();
@@ -249,8 +260,8 @@ impl Painter<'_> {
                 offset.y += scroll.y;
             }
             let translated = offset.x != 0.0 || offset.y != 0.0;
-            if let Some(clip) = layered.clip {
-                list.push_clip(clip);
+            for &clip in &clips {
+                list.push_round_clip(clip);
             }
             if translated {
                 list.push_transform(Transform::translation(offset.x, offset.y));
@@ -264,7 +275,7 @@ impl Painter<'_> {
             if translated {
                 list.pop_transform();
             }
-            if layered.clip.is_some() {
+            for _ in &clips {
                 list.pop_clip();
             }
         }
@@ -412,8 +423,9 @@ impl Painter<'_> {
             container.map_or(Point::default(), |node| self.layout.scroll_offset(node));
         let clip = container.is_some() && style.is_some_and(clips_overflow);
         let scrolling = scroll_offset.x != 0.0 || scroll_offset.y != 0.0;
-        if clip {
-            list.push_clip(layout_box.padding_box());
+        if let Some(style) = style.filter(|_| clip) {
+            let border = border_shape(self.layout, layout_box, style);
+            list.push_round_clip(area_shape(&border, layout_box, BoxArea::Padding));
         }
         if scrolling {
             list.push_transform(Transform::translation(-scroll_offset.x, -scroll_offset.y));
@@ -497,14 +509,6 @@ impl Painter<'_> {
             self.paint_focus(list, layout_box, node, style);
             return;
         }
-        if self.canvas_source != Some(node) && !layout_box.rect.is_empty() {
-            let area = box_area(layout_box, style.background.color_clip());
-            list.fill_rect(area, to_rgba(style.background_color));
-            for pattern in self.placer.patterns(&style.background, layout_box) {
-                list.pattern(pattern);
-            }
-        }
-
         let own = |side| BorderSource { node, side };
         let sources = layout_box.border_sources.as_deref().copied().unwrap_or([
             own(Side::Top),
@@ -521,8 +525,10 @@ impl Painter<'_> {
                 Side::Left => (style.border_left_color, style.border_left_style),
             }
         });
+        let outline = border_shape(self.layout, layout_box, style);
         let border = PaintBorder {
             rect: layout_box.rect,
+            radii: outline.radii,
             widths: [
                 layout_box.border.top,
                 layout_box.border.right,
@@ -532,6 +538,29 @@ impl Painter<'_> {
             colors: sides.map(|(color, _)| to_rgba(color)),
             styles: sides.map(|(_, style)| to_border_style(style)),
         };
+        paint_shadows(list, layout_box, style, &outline, false);
+        if self.canvas_source != Some(node) && !layout_box.rect.is_empty() {
+            let area = style.background.color_clip();
+            let shape = area_shape(&outline, layout_box, area);
+            let color = to_rgba(style.background_color);
+            list.fill_round(below_border(shape, &border), color);
+            for layer in style.background.iter().rev() {
+                let shape = area_shape(&outline, layout_box, layer.clip);
+                let shape = below_border(shape, &border);
+                let origin = box_area(layout_box, layer.origin);
+                let Some(pattern) = self.placer.pattern(layer, origin, shape.rect) else {
+                    continue;
+                };
+                if shape.is_rounded() {
+                    list.push_round_clip(shape);
+                    list.pattern(pattern);
+                    list.pop_clip();
+                } else {
+                    list.pattern(pattern);
+                }
+            }
+        }
+        paint_shadows(list, layout_box, style, &outline, true);
         if border.widths.iter().any(|width| *width > 0.0) {
             list.border(border);
         }
@@ -546,15 +575,17 @@ impl Painter<'_> {
             let area = layout_box.content_rect;
             let size = self.placer.sizes.and_then(|sizes| sizes.get(&node));
             let rect = object_rect(area, size.copied(), style);
-            let sticks_out = rect.x < area.x - 0.01
+            let shape = area_shape(&outline, layout_box, BoxArea::Content);
+            let is_cut = shape.is_rounded()
+                || rect.x < area.x - 0.01
                 || rect.y < area.y - 0.01
                 || rect.right() > area.right() + 0.01
                 || rect.bottom() > area.bottom() + 0.01;
-            if sticks_out {
-                list.push_clip(area);
+            if is_cut {
+                list.push_round_clip(shape);
             }
             list.image(rect, image_id(node), placeholder);
-            if sticks_out {
+            if is_cut {
                 list.pop_clip();
             }
         }

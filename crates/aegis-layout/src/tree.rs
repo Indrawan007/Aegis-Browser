@@ -292,7 +292,6 @@ impl LayoutTree {
                 parts.entry(node).or_default().push(part.id);
             }
         }
-        parts.retain(|_, parts| parts.len() > 1);
         Self {
             viewport,
             boxes,

@@ -1,11 +1,17 @@
 use std::sync::Arc;
 
 use aegis_compositor::{
-    BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, ImageBitmap,
-    ImagePattern, ImageStore, Layer, LayerId, PaintBorder, RasterImage, Rgba, SoftwareRasterizer,
-    TextPaint, Transform, decode_frame, encode_frame,
+    BorderStyle, CompositorError, CompositorFrame, DisplayItem, DisplayList, Gradient,
+    GradientShape, ImageBitmap, ImagePattern, ImageStore, Layer, LayerId, PaintBorder, PaintShadow,
+    PatternSource, RasterImage, Rgba, RoundRect, SoftwareRasterizer, TextPaint, Transform,
+    decode_frame, encode_frame,
 };
 use aegis_core::{Point, Rect, Size};
+
+const SQUARE: [Size; 4] = [Size {
+    width: 0.0,
+    height: 0.0,
+}; 4];
 
 fn solid_red_frame(width: f32, height: f32) -> CompositorFrame {
     let mut list = DisplayList::new();
@@ -66,6 +72,7 @@ fn display_list_validation_checks_stack_balance_and_bounds() {
     let mut negative_border = DisplayList::new();
     negative_border.border(PaintBorder {
         rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+        radii: SQUARE,
         widths: [1.0, -1.0, 1.0, 1.0],
         colors: [Rgba::BLACK; 4],
         styles: [BorderStyle::Solid; 4],
@@ -83,6 +90,7 @@ fn frame_roundtrip_preserves_items_and_colors() {
     list.fill_rect(Rect::new(1.0, 2.0, 30.0, 40.0), Rgba::new(10, 20, 30, 255));
     list.border(PaintBorder {
         rect: Rect::new(1.0, 2.0, 30.0, 40.0),
+        radii: SQUARE,
         widths: [1.0, 2.0, 3.0, 4.0],
         colors: [Rgba::new(1, 2, 3, 4); 4],
         styles: [
@@ -226,6 +234,7 @@ fn rasterizer_paints_borders_text_and_images() {
     let mut list = DisplayList::new();
     list.border(PaintBorder {
         rect: Rect::new(2.0, 2.0, 20.0, 12.0),
+        radii: SQUARE,
         widths: [2.0, 2.0, 2.0, 2.0],
         colors: [Rgba::new(255, 0, 0, 255); 4],
         styles: [
@@ -580,7 +589,7 @@ fn pattern(rect: Rect, tile: Rect, step: (f32, f32), image_id: u64) -> ImagePatt
             width: step.0,
             height: step.1,
         },
-        image_id,
+        source: PatternSource::Image(image_id),
     }
 }
 
@@ -672,12 +681,12 @@ fn invalid_patterns_and_masks_are_rejected() {
     ] {
         let pattern = pattern(area, tile, step, 7);
         assert_eq!(
-            is_valid(&|list| list.pattern(pattern)),
+            is_valid(&|list| list.pattern(pattern.clone())),
             expected,
             "{step:?}"
         );
         let mask = |list: &mut DisplayList| {
-            list.push_mask(vec![pattern]);
+            list.push_mask(vec![pattern.clone()]);
             list.pop_mask();
         };
         assert_eq!(is_valid(&mask), expected, "{step:?}");
@@ -688,4 +697,248 @@ fn invalid_patterns_and_masks_are_rejected() {
         list.push_mask(Vec::new());
         list.pop_opacity();
     }));
+}
+
+fn round(rect: Rect, radius: f32) -> RoundRect {
+    let radius = Size {
+        width: radius,
+        height: radius,
+    };
+    RoundRect::new(rect, [radius; 4])
+}
+
+fn gradient(shape: GradientShape, stops: &[(f32, Rgba)]) -> PatternSource {
+    PatternSource::Gradient(Arc::new(Gradient {
+        shape,
+        repeating: false,
+        stops: stops.to_vec(),
+    }))
+}
+
+/// Paint `list` on a white frame of 40x40 pixels.
+fn draw_square(list: DisplayList) -> RasterImage {
+    let size = Size {
+        width: 40.0,
+        height: 40.0,
+    };
+    let mut frame = CompositorFrame::new(size);
+    frame.background = Rgba::WHITE;
+    let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+    frame.add_layer(Layer::new(LayerId(0), area, list));
+    let decoded = decode_frame(&encode_frame(&frame).expect("encode")).expect("decode");
+    assert_eq!(decoded, frame);
+    SoftwareRasterizer::new().rasterize(&frame).expect("raster")
+}
+
+fn pixels(image: &RasterImage, places: &[(u32, u32)]) -> Vec<Rgba> {
+    let pixel = |&(x, y): &(u32, u32)| image.pixel(x, y).expect("pixel");
+    places.iter().map(pixel).collect()
+}
+
+#[test]
+fn round_shapes_leave_their_corners_free() {
+    let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let places = [(1, 1), (38, 1), (1, 38), (20, 0), (0, 20), (20, 20)];
+    let expected = [Rgba::WHITE, Rgba::WHITE, Rgba::WHITE, RED, RED, RED];
+
+    let mut list = DisplayList::new();
+    list.fill_round(round(area, 20.0), RED);
+    let image = draw_square(list);
+    assert_eq!(pixels(&image, &places), expected);
+    // The edge is smooth.
+    let mut colors: Vec<u8> = (0..40).filter_map(|x| Some(image.pixel(x, 3)?.g)).collect();
+    colors.sort_unstable();
+    colors.dedup();
+    assert!(colors.len() > 2, "{colors:?}");
+
+    // A clip does the same to everything in it, also in a group.
+    for grouped in [false, true] {
+        let mut list = DisplayList::new();
+        list.push_round_clip(round(area, 20.0));
+        if grouped {
+            list.push_opacity(1.0);
+        }
+        list.fill_rect(area, RED);
+        if grouped {
+            list.pop_opacity();
+        }
+        list.pop_clip();
+        list.fill_rect(Rect::new(0.0, 0.0, 1.0, 1.0), BLUE);
+        let image = draw_square(list);
+        assert_eq!(pixels(&image, &places), expected, "grouped: {grouped}");
+        assert_eq!(image.pixel(0, 0), Some(BLUE));
+    }
+
+    // Without a radius, these are plain rectangles.
+    let mut list = DisplayList::new();
+    list.fill_round(round(area, 0.0), RED);
+    assert!(matches!(list.items(), [DisplayItem::FillRect { .. }]));
+}
+
+#[test]
+fn round_borders_follow_the_corners() {
+    let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let mut list = DisplayList::new();
+    list.border(PaintBorder {
+        rect: area,
+        radii: round(area, 20.0).radii,
+        widths: [4.0; 4],
+        colors: [RED, BLUE, RED, BLUE],
+        styles: [BorderStyle::Solid; 4],
+    });
+    let image = draw_square(list);
+    let places = [
+        (1, 1),
+        (20, 2),
+        (37, 20),
+        (20, 37),
+        (2, 20),
+        (20, 20),
+        (20, 6),
+    ];
+    assert_eq!(
+        pixels(&image, &places),
+        [Rgba::WHITE, RED, BLUE, RED, BLUE, Rgba::WHITE, Rgba::WHITE]
+    );
+    // The ring passes through the corner of the inner square.
+    assert_ne!(image.pixel(7, 7), Some(Rgba::WHITE));
+}
+
+#[test]
+fn shadows_show_only_on_one_side_of_the_box() {
+    let outline = round(Rect::new(10.0, 10.0, 20.0, 20.0), 0.0);
+    let draw = |shape: RoundRect, blur, inset| {
+        let mut list = DisplayList::new();
+        list.shadow(PaintShadow {
+            outline,
+            shape,
+            blur,
+            color: Rgba::BLACK,
+            inset,
+        });
+        draw_square(list)
+    };
+    let image = draw(outline.moved(4.0, 4.0), 0.0, false);
+    assert_eq!(
+        pixels(
+            &image,
+            &[(5, 5), (20, 20), (29, 29), (32, 20), (20, 32), (35, 35)]
+        ),
+        [
+            Rgba::WHITE,
+            Rgba::WHITE,
+            Rgba::WHITE,
+            Rgba::BLACK,
+            Rgba::BLACK,
+            Rgba::WHITE
+        ]
+    );
+    let image = draw(outline, 3.0, false);
+    let shades: Vec<u8> = (30..40)
+        .filter_map(|x| Some(image.pixel(x, 20)?.r))
+        .collect();
+    assert!(
+        shades.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{shades:?}"
+    );
+    assert!(
+        (120..180).contains(&shades[0]) && shades[9] == 255,
+        "{shades:?}"
+    );
+    assert_eq!(image.pixel(20, 20), Some(Rgba::WHITE));
+
+    let image = draw(outline.inset([4.0; 4]), 0.0, true);
+    assert_eq!(
+        pixels(&image, &[(9, 20), (11, 20), (20, 28), (20, 20)]),
+        [Rgba::WHITE, Rgba::BLACK, Rgba::BLACK, Rgba::WHITE]
+    );
+}
+
+#[test]
+fn gradients_fill_the_tiles_of_patterns() {
+    let area = Rect::new(0.0, 0.0, 40.0, 40.0);
+    let to_right = GradientShape::Linear {
+        from: Point { x: 0.0, y: 0.0 },
+        to: Point { x: 20.0, y: 0.0 },
+    };
+    let steps = [(0.5, RED), (0.5, BLUE)];
+    let mut list = DisplayList::new();
+    list.pattern(ImagePattern {
+        rect: area,
+        tile: Rect::new(0.0, 0.0, 20.0, 20.0),
+        step: Size {
+            width: 20.0,
+            height: 0.0,
+        },
+        source: gradient(to_right, &steps),
+    });
+    let image = draw_square(list);
+    assert_eq!(
+        pixels(&image, &[(5, 5), (15, 5), (25, 5), (35, 5), (5, 25)]),
+        [RED, BLUE, RED, BLUE, Rgba::WHITE]
+    );
+
+    // A tile with parts of pixels leaves no gap at the edges of its area.
+    let rect = Rect::new(0.4, 0.4, 20.0, 20.0);
+    let mut list = DisplayList::new();
+    list.pattern(ImagePattern {
+        rect,
+        tile: rect,
+        step: Size {
+            width: 20.0,
+            height: 20.0,
+        },
+        source: gradient(to_right, &[(0.0, RED), (1.0, RED)]),
+    });
+    let image = draw_square(list);
+    assert_eq!(pixels(&image, &[(1, 1), (19, 19)]), [RED, RED]);
+
+    // In a mask, only the opacity counts.
+    let mut list = DisplayList::new();
+    list.push_mask(vec![ImagePattern {
+        rect: area,
+        tile: area,
+        step: Size {
+            width: 0.0,
+            height: 0.0,
+        },
+        source: gradient(to_right, &[(0.5, RED), (0.5, Rgba::TRANSPARENT)]),
+    }]);
+    list.fill_rect(area, BLUE);
+    list.pop_mask();
+    let image = draw_square(list);
+    assert_eq!(pixels(&image, &[(5, 5), (15, 5)]), [BLUE, Rgba::WHITE]);
+
+    let mut list = DisplayList::new();
+    list.pattern(ImagePattern {
+        rect: area,
+        tile: area,
+        step: Size {
+            width: 0.0,
+            height: 0.0,
+        },
+        source: gradient(to_right, &[]),
+    });
+    assert!(list.validate().is_err());
+}
+
+#[test]
+fn invalid_round_shapes_are_rejected() {
+    let area = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let mut shape = round(area, 2.0);
+    shape.radii[1].height = f32::NAN;
+    let mut list = DisplayList::new();
+    list.push_round_clip(shape);
+    list.pop_clip();
+    assert!(list.validate().is_err());
+
+    let mut list = DisplayList::new();
+    list.shadow(PaintShadow {
+        outline: round(area, 2.0),
+        shape: round(area, 2.0),
+        blur: -1.0,
+        color: RED,
+        inset: false,
+    });
+    assert!(list.validate().is_err());
 }

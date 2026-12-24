@@ -140,10 +140,16 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 ## 5. Properti dan shorthand yang didukung
 
 - Color: `color`, `background-color`.
-- Gambar latar: `background`, `background-image` (`url()`), `-position` (juga `-x`/`-y`),
+- Gambar latar: `background`, `background-image` (`url()` dan gradien), `-position` (juga `-x`/`-y`),
   `-size`, `-repeat`, `-origin`, dan `-clip`, dengan maksimum 64 lapis. Mask memakai
   properti yang sama dengan awalan `mask-` atau `-webkit-mask-`. Alamat relatif mengacu
   ke stylesheet-nya (`StyleEngine::add_author_css_from`).
+- Gradien: `linear-gradient()`, `radial-gradient()`, `conic-gradient()`, bentuk `repeating-*`,
+  dan `-webkit-linear-gradient()` lama, dengan maksimum 100 bagian. Berlaku untuk latar dan
+  mask. Ruang warna seperti `in oklab` diterima, tetapi warna selalu dicampur dalam sRGB.
+- Sudut dan bayangan: `border-radius` (+ longhand per sudut, bentuk `x / y`, dan
+  `border-start-start-radius` dkk.) serta `box-shadow` (maksimum 32, juga `inset`), keduanya
+  juga dengan awalan `-webkit-`.
 - Tumpukan: `z-index`, `visibility` (`collapse` sama dengan `hidden`), `opacity`,
   `translate`, dan dari `transform` hanya fungsi geser (`translate*()` dan `matrix()`).
   Fungsi lain sah tetapi tidak berpengaruh, dan geseran sesudahnya diabaikan.
@@ -243,10 +249,11 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
 - **`revert-layer`/`@layer`**, `@import`, `@supports`, `@font-face`, `@keyframes`
   tidak diimplementasikan; at-rule tak dikenal diabaikan.
 - **Nilai:** `env()`, fungsi matematika lain (`round()`, `abs()`, dll.), warna modern
-  (`oklch`, `lab`, `color-mix`), dan fungsi gambar tidak menghasilkan computed
-  value. Gradien dan `image-set()` tidak digambar: bila tidak ada `url()` atau warna di
-  sampingnya, declaration dianggap invalid sehingga cadangan sebelumnya berlaku. Mask
-  yang memuat salah satunya selalu diabaikan. `currentColor` didukung terbatas pada properti warna.
+  (`oklch`, `lab`, `color-mix`) tidak menghasilkan computed value. `image-set()`,
+  `-webkit-gradient()`, dan `-webkit-radial-gradient()` tidak digambar: bila tidak ada gambar
+  lain atau warna di sampingnya, declaration dianggap invalid sehingga cadangan sebelumnya
+  berlaku. Mask yang memuat salah satunya selalu diabaikan. Sudut di dalam gradien tidak
+  menerima `calc()`. `text-shadow`, `filter`, dan `clip-path` belum berpengaruh. `currentColor` didukung terbatas pada properti warna.
 - **Shorthand:** `background-attachment`, `mask-mode`, dan `mask-composite` tidak
   berpengaruh. `font` mensyaratkan ukuran dan family; variasi `font`
   lanjutan (stretch, variant, oblique angle) tidak didukung. `grid` shorthand

@@ -16,6 +16,7 @@ use crate::layers::{
     LayerField, LayerKind, SpecifiedLayers, SpecifiedPosition, parse_layer_positions,
     parse_layer_shorthand, parse_layers, parse_object_position, position_entries,
 };
+use crate::shadow::{SpecifiedShadow, parse_box_shadow};
 use crate::transform::{SpecifiedTranslations, parse_transform, parse_translate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +71,11 @@ pub enum Longhand {
     BorderRightColor,
     BorderBottomColor,
     BorderLeftColor,
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
+    BoxShadow,
     FontFamily,
     FontSize,
     FontWeight,
@@ -165,6 +171,11 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::BorderRightColor,
     Longhand::BorderBottomColor,
     Longhand::BorderLeftColor,
+    Longhand::BorderTopLeftRadius,
+    Longhand::BorderTopRightRadius,
+    Longhand::BorderBottomRightRadius,
+    Longhand::BorderBottomLeftRadius,
+    Longhand::BoxShadow,
     Longhand::FontFamily,
     Longhand::FontSize,
     Longhand::FontWeight,
@@ -242,6 +253,19 @@ impl Longhand {
             "border-right-color" => Self::BorderRightColor,
             "border-bottom-color" => Self::BorderBottomColor,
             "border-left-color" => Self::BorderLeftColor,
+            "border-top-left-radius" | "-webkit-border-top-left-radius" => {
+                Self::BorderTopLeftRadius
+            }
+            "border-top-right-radius" | "-webkit-border-top-right-radius" => {
+                Self::BorderTopRightRadius
+            }
+            "border-bottom-right-radius" | "-webkit-border-bottom-right-radius" => {
+                Self::BorderBottomRightRadius
+            }
+            "border-bottom-left-radius" | "-webkit-border-bottom-left-radius" => {
+                Self::BorderBottomLeftRadius
+            }
+            "box-shadow" | "-webkit-box-shadow" => Self::BoxShadow,
             "font-family" => Self::FontFamily,
             "font-size" => Self::FontSize,
             "font-weight" => Self::FontWeight,
@@ -448,6 +472,9 @@ pub enum SpecifiedValue {
     Padding(LengthPercentage),
     BorderWidth(SpecifiedBorderWidth),
     BorderStyle(BorderStyle),
+    /// Horizontal and vertical radius of a corner.
+    Radius([LengthPercentage; 2]),
+    BoxShadow(Vec<SpecifiedShadow>),
     FontFamily(Vec<String>),
     FontSize(SpecifiedFontSize),
     FontWeight(SpecifiedFontWeight),
@@ -1056,6 +1083,21 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
         | Longhand::BorderLeftColor => {
             return parse_color_spec(values).map(SpecifiedValue::Color);
         }
+        Longhand::BorderTopLeftRadius
+        | Longhand::BorderTopRightRadius
+        | Longhand::BorderBottomRightRadius
+        | Longhand::BorderBottomLeftRadius => {
+            let parts = whitespace_parts(values);
+            let ([x] | [x, _]) = parts.as_slice() else {
+                return None;
+            };
+            let y = parts.get(1).unwrap_or(x);
+            SpecifiedValue::Radius([
+                parse_non_negative_length_percentage(x)?,
+                parse_non_negative_length_percentage(y)?,
+            ])
+        }
+        Longhand::BoxShadow => SpecifiedValue::BoxShadow(parse_box_shadow(values)?),
         Longhand::FontFamily => SpecifiedValue::FontFamily(parse_font_family(values)?),
         Longhand::FontSize => SpecifiedValue::FontSize(parse_font_size_spec(values)?),
         Longhand::FontWeight => SpecifiedValue::FontWeight(parse_font_weight_spec(values)?),
@@ -1160,6 +1202,12 @@ const BORDER_COLOR_LONGHANDS: &[Longhand] = &[
     Longhand::BorderBottomColor,
     Longhand::BorderLeftColor,
 ];
+const BORDER_RADIUS_LONGHANDS: &[Longhand] = &[
+    Longhand::BorderTopLeftRadius,
+    Longhand::BorderTopRightRadius,
+    Longhand::BorderBottomRightRadius,
+    Longhand::BorderBottomLeftRadius,
+];
 const BORDER_ALL_LONGHANDS: &[Longhand] = &[
     Longhand::BorderTopWidth,
     Longhand::BorderRightWidth,
@@ -1250,6 +1298,7 @@ fn shorthand_longhands(name: &str) -> Option<&'static [Longhand]> {
         "border-width" => BORDER_WIDTH_LONGHANDS,
         "border-style" => BORDER_STYLE_LONGHANDS,
         "border-color" => BORDER_COLOR_LONGHANDS,
+        "border-radius" | "-webkit-border-radius" => BORDER_RADIUS_LONGHANDS,
         "background" => BACKGROUND_LONGHANDS,
         "background-position" => BACKGROUND_POSITION_LONGHANDS,
         "mask" | "-webkit-mask" => MASK_LONGHANDS,
@@ -1438,6 +1487,24 @@ fn parse_border_shorthand(
         }
         _ => None,
     }
+}
+
+/// `border-radius`: up to four horizontal radii, and vertical ones after a slash.
+fn parse_radius_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
+    let radii = |values: &[ComponentValue]| {
+        let parts = four_values(values)?.into_iter();
+        let radii: Option<Vec<_>> = parts.map(parse_non_negative_length_percentage).collect();
+        expand_four(radii?)
+    };
+    let mut axes = values.splitn(2, |it| matches!(it.as_token(), Some(Token::Delim('/'))));
+    let horizontal = radii(axes.next()?)?;
+    let vertical = match axes.next() {
+        Some(vertical) => radii(vertical)?,
+        None => horizontal.clone(),
+    };
+    let pairs = horizontal.into_iter().zip(vertical);
+    let pairs = pairs.map(|(x, y)| SpecifiedValue::Radius([x, y]));
+    Some(BORDER_RADIUS_LONGHANDS.iter().copied().zip(pairs).collect())
 }
 
 fn parse_overflow_shorthand(values: &[ComponentValue]) -> Option<Vec<(Longhand, SpecifiedValue)>> {
@@ -1716,6 +1783,7 @@ pub fn parse_declaration_value(
         "padding" => parse_margin_or_padding(values, PADDING_LONGHANDS, false),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
         | "border-width" | "border-style" | "border-color" => parse_border_shorthand(name, values),
+        "border-radius" | "-webkit-border-radius" => parse_radius_shorthand(values),
         "overflow" => parse_overflow_shorthand(values),
         "flex" => parse_flex_shorthand(values),
         "flex-flow" => parse_flex_flow_shorthand(values),

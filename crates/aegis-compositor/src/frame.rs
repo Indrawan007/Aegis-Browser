@@ -1,9 +1,15 @@
+use std::sync::Arc;
+
 use aegis_core::{Point, Rect, Size};
 
 use crate::display_list::{
-    DisplayItem, DisplayList, ImagePattern, PaintBorder, TextPaint, Transform,
+    DisplayItem, DisplayList, ImagePattern, PaintBorder, PaintShadow, PatternSource, TextPaint,
+    Transform,
 };
-use crate::{BorderStyle, CompositorError, MAX_DISPLAY_ITEMS, MAX_MASK_LAYERS, Rgba};
+use crate::{
+    BorderStyle, CompositorError, Gradient, GradientShape, MAX_DISPLAY_ITEMS, MAX_GRADIENT_STOPS,
+    MAX_MASK_LAYERS, Rgba, RoundRect,
+};
 
 pub const MAX_FRAME_LAYERS: usize = 4096;
 pub const MAX_DAMAGE_RECTS: usize = 100_000;
@@ -233,6 +239,7 @@ fn encode_item(out: &mut Vec<u8>, item: &DisplayItem) {
         DisplayItem::Border(border) => {
             out.push(1);
             push_rect(out, border.rect);
+            push_radii(out, border.radii);
             for width in border.widths {
                 push_f32(out, width);
             }
@@ -295,6 +302,23 @@ fn encode_item(out: &mut Vec<u8>, item: &DisplayItem) {
             }
         }
         DisplayItem::PopMask => out.push(12),
+        DisplayItem::FillRound { shape, color } => {
+            out.push(13);
+            push_shape(out, shape);
+            push_color(out, *color);
+        }
+        DisplayItem::Shadow(shadow) => {
+            out.push(14);
+            push_shape(out, &shadow.outline);
+            push_shape(out, &shadow.shape);
+            push_f32(out, shadow.blur);
+            push_color(out, shadow.color);
+            out.push(u8::from(shadow.inset));
+        }
+        DisplayItem::PushRoundClip { shape } => {
+            out.push(15);
+            push_shape(out, shape);
+        }
     }
 }
 
@@ -307,6 +331,7 @@ fn decode_item(cursor: &mut Cursor<'_>, out: &mut DisplayList) -> Result<(), Fra
         }
         1 => {
             let rect = cursor.rect()?;
+            let radii = cursor.radii()?;
             let mut widths = [0.0_f32; 4];
             for width in &mut widths {
                 *width = cursor.f32()?;
@@ -321,6 +346,7 @@ fn decode_item(cursor: &mut Cursor<'_>, out: &mut DisplayList) -> Result<(), Fra
             }
             out.border(PaintBorder {
                 rect,
+                radii,
                 widths,
                 colors,
                 styles,
@@ -383,6 +409,19 @@ fn decode_item(cursor: &mut Cursor<'_>, out: &mut DisplayList) -> Result<(), Fra
             out.push_mask(layers.collect::<Result<_, _>>()?);
         }
         12 => out.pop_mask(),
+        13 => {
+            let shape = cursor.shape()?;
+            let color = cursor.color()?;
+            out.fill_round(shape, color);
+        }
+        14 => out.shadow(PaintShadow {
+            outline: cursor.shape()?,
+            shape: cursor.shape()?,
+            blur: cursor.f32()?,
+            color: cursor.color()?,
+            inset: cursor.flag("invalid inset shadow flag")?,
+        }),
+        15 => out.push_round_clip(cursor.shape()?),
         _ => return Err(CompositorError::InvalidFrame("unknown display item tag")),
     }
     Ok(())
@@ -445,7 +484,45 @@ fn push_pattern(out: &mut Vec<u8>, pattern: &ImagePattern) {
     push_rect(out, pattern.tile);
     push_f32(out, pattern.step.width);
     push_f32(out, pattern.step.height);
-    push_u64(out, pattern.image_id);
+    match &pattern.source {
+        PatternSource::Image(id) => {
+            out.push(0);
+            push_u64(out, *id);
+        }
+        PatternSource::Gradient(gradient) => push_gradient(out, gradient),
+    }
+}
+
+fn push_gradient(out: &mut Vec<u8>, gradient: &Gradient) {
+    let (tag, values) = match gradient.shape {
+        GradientShape::Linear { from, to } => (1, vec![from.x, from.y, to.x, to.y]),
+        GradientShape::Radial { center, radius } => {
+            (2, vec![center.x, center.y, radius.width, radius.height])
+        }
+        GradientShape::Conic { center, turn } => (3, vec![center.x, center.y, turn]),
+    };
+    out.push(tag);
+    for value in values {
+        push_f32(out, value);
+    }
+    out.push(u8::from(gradient.repeating));
+    push_u32(out, u32::try_from(gradient.stops.len()).unwrap_or(u32::MAX));
+    for (place, color) in &gradient.stops {
+        push_f32(out, *place);
+        push_color(out, *color);
+    }
+}
+
+fn push_shape(out: &mut Vec<u8>, shape: &RoundRect) {
+    push_rect(out, shape.rect);
+    push_radii(out, shape.radii);
+}
+
+fn push_radii(out: &mut Vec<u8>, radii: [Size; 4]) {
+    for radius in radii {
+        push_f32(out, radius.width);
+        push_f32(out, radius.height);
+    }
 }
 
 fn push_string(out: &mut Vec<u8>, value: &str) {
@@ -541,7 +618,64 @@ impl<'a> Cursor<'a> {
                 width: self.f32()?,
                 height: self.f32()?,
             },
-            image_id: self.u64()?,
+            source: match self.u8()? {
+                0 => PatternSource::Image(self.u64()?),
+                tag => PatternSource::Gradient(Arc::new(self.gradient(tag)?)),
+            },
+        })
+    }
+
+    fn point(&mut self) -> Result<Point, FrameError> {
+        Ok(Point {
+            x: self.f32()?,
+            y: self.f32()?,
+        })
+    }
+
+    fn size(&mut self) -> Result<Size, FrameError> {
+        Ok(Size {
+            width: self.f32()?,
+            height: self.f32()?,
+        })
+    }
+
+    fn radii(&mut self) -> Result<[Size; 4], FrameError> {
+        Ok([self.size()?, self.size()?, self.size()?, self.size()?])
+    }
+
+    fn shape(&mut self) -> Result<RoundRect, FrameError> {
+        Ok(RoundRect {
+            rect: self.rect()?,
+            radii: self.radii()?,
+        })
+    }
+
+    fn gradient(&mut self, tag: u8) -> Result<Gradient, FrameError> {
+        let shape = match tag {
+            1 => GradientShape::Linear {
+                from: self.point()?,
+                to: self.point()?,
+            },
+            2 => GradientShape::Radial {
+                center: self.point()?,
+                radius: self.size()?,
+            },
+            3 => GradientShape::Conic {
+                center: self.point()?,
+                turn: self.f32()?,
+            },
+            _ => return Err(CompositorError::InvalidFrame("unknown pattern tag")),
+        };
+        let repeating = self.flag("invalid gradient flag")?;
+        let count = self.u32()? as usize;
+        if count > MAX_GRADIENT_STOPS {
+            return Err(CompositorError::LimitExceeded("gradient color count"));
+        }
+        let stops = (0..count).map(|_| Ok((self.f32()?, self.color()?)));
+        Ok(Gradient {
+            shape,
+            repeating,
+            stops: stops.collect::<Result<_, FrameError>>()?,
         })
     }
 

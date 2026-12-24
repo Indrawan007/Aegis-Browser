@@ -2,15 +2,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use aegis_compositor::ImagePattern;
+use aegis_compositor::{ImagePattern, PatternSource};
 use aegis_core::{Rect, Size};
 use aegis_layout::{ImageSizes, LayoutBox};
 use aegis_style::{
     BoxArea, ComputedStyle, ImageLayer, ImageLayers, ImagePosition, ImageRepeat, ImageSize,
-    ImageUrl, MarginValue, ObjectFit, Size as StyleSize,
+    ImageUrl, LayerImage, MarginValue, ObjectFit, Size as StyleSize,
 };
 
+use super::gradients;
 use crate::LoadedImage;
 
 /// Images that stylesheets refer to.
@@ -79,18 +81,24 @@ impl ImagePlacer<'_> {
         origin: Rect,
         rect: Rect,
     ) -> Option<ImagePattern> {
-        let url = layer.image?;
-        let image = self.images?.get(url)?;
+        let image = layer.image?;
+        let loaded = match image {
+            LayerImage::Url(url) => Some(self.images?.get(url)?),
+            LayerImage::Gradient(_) => None,
+        };
         if rect.is_empty() {
             return None;
         }
         let area = [origin.width, origin.height];
-        let mut size = tile_size(layer.size, image, area);
+        let mut size = tile_size(layer.size, loaded, area);
         for axis in 0..2 {
             if layer.repeat[axis] == ImageRepeat::Round && size[axis] > 0.0 && area[axis] > 0.0 {
                 let rounded = area[axis] / (area[axis] / size[axis]).round().max(1.0);
                 let other = 1 - axis;
-                if is_auto(layer.size, other) && layer.repeat[other] != ImageRepeat::Round {
+                if loaded.is_some()
+                    && is_auto(layer.size, other)
+                    && layer.repeat[other] != ImageRepeat::Round
+                {
                     size[other] *= rounded / size[axis];
                 }
                 size[axis] = rounded;
@@ -119,15 +127,26 @@ impl ImagePlacer<'_> {
             return None;
         }
 
-        let side = |axis: usize| match image {
-            LoadedImage::Bitmap(_) => 0,
-            // Like the compositor, which rounds the size to whole pixels.
-            LoadedImage::Svg(_) => size[axis].round().max(1.0) as u32,
-        };
-        let tile = Tile {
-            url: url.clone(),
-            width: side(0),
-            height: side(1),
+        let source = match (image, loaded) {
+            (LayerImage::Url(url), Some(image)) => {
+                let side = |axis: usize| match image {
+                    LoadedImage::Bitmap(_) => 0,
+                    // Like the compositor, which rounds the size to whole pixels.
+                    LoadedImage::Svg(_) => size[axis].round().max(1.0) as u32,
+                };
+                let tile = Tile {
+                    url: url.clone(),
+                    width: side(0),
+                    height: side(1),
+                };
+                PatternSource::Image(self.tiles.borrow_mut().id(tile))
+            }
+            (LayerImage::Gradient(gradient), _) => {
+                let [width, height] = size;
+                let gradient = gradients::place(gradient, Size { width, height })?;
+                PatternSource::Gradient(Arc::new(gradient))
+            }
+            (LayerImage::Url(_), None) => return None,
         };
         Some(ImagePattern {
             rect,
@@ -136,7 +155,7 @@ impl ImagePlacer<'_> {
                 width: step[0],
                 height: step[1],
             },
-            image_id: self.tiles.borrow_mut().id(tile),
+            source,
         })
     }
 }
@@ -156,8 +175,18 @@ fn is_auto(size: &ImageSize, axis: usize) -> bool {
     }
 }
 
-/// Width and height of an image in an area of the given size.
-fn tile_size(size: &ImageSize, image: &LoadedImage, area: [f32; 2]) -> [f32; 2] {
+/// Width and height of an image in an area of the given size. Gradients, which are
+/// not loaded, fill the area.
+fn tile_size(size: &ImageSize, image: Option<&LoadedImage>, area: [f32; 2]) -> [f32; 2] {
+    let Some(image) = image else {
+        let ImageSize::Explicit(width, height) = size else {
+            return area;
+        };
+        return [
+            resolve_size(width, area[0]).unwrap_or(area[0]),
+            resolve_size(height, area[1]).unwrap_or(area[1]),
+        ];
+    };
     let natural = image.size();
     let natural = [natural.width, natural.height];
     let scales = [area[0] / natural[0], area[1] / natural[1]];
@@ -222,7 +251,7 @@ pub(crate) fn object_rect(area: Rect, natural: Option<Size>, style: &ComputedSty
 }
 
 /// Offset of an image from the start of an area in which it leaves `free` pixels.
-fn resolve_position(position: &ImagePosition, free: f32) -> f32 {
+pub(super) fn resolve_position(position: &ImagePosition, free: f32) -> f32 {
     let offset = match &position.offset {
         MarginValue::Auto => 0.0,
         MarginValue::Px(value) => *value,

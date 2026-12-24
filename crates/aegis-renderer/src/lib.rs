@@ -320,7 +320,7 @@ impl Renderer {
             for url in [&style.background, &style.mask]
                 .into_iter()
                 .flat_map(|layers| layers.iter())
-                .filter_map(|layer| layer.image)
+                .filter_map(|layer| layer.image?.url())
             {
                 if !self.style_images.contains_key(url) && seen.insert(url) {
                     urls.push(url.clone());

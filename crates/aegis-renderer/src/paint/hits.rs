@@ -1,6 +1,6 @@
 //! Which element is below a point of the page.
 
-use aegis_compositor::{DisplayItem, DisplayList, Transform};
+use aegis_compositor::{DisplayItem, DisplayList, RoundRect, Transform};
 use aegis_core::{Point, Rect};
 use aegis_dom::NodeId;
 
@@ -13,14 +13,14 @@ struct Hit {
     /// How many items were in the display list. The clips and transforms among
     /// them apply to the box as well.
     items: usize,
-    rect: Rect,
+    shape: RoundRect,
     node: NodeId,
 }
 
 impl Hits {
-    pub(super) fn add(&mut self, items: usize, rect: Rect, node: NodeId) {
-        if !rect.is_empty() {
-            self.0.push(Hit { items, rect, node });
+    pub(super) fn add(&mut self, items: usize, shape: RoundRect, node: NodeId) {
+        if !shape.rect.is_empty() {
+            self.0.push(Hit { items, shape, node });
         }
     }
 
@@ -41,7 +41,7 @@ impl Hits {
                 _ => {}
             }
         }
-        Some((transforms.pop().unwrap_or_default(), hit.rect))
+        Some((transforms.pop().unwrap_or_default(), hit.shape.rect))
     }
 
     /// The elements of the boxes at `point`, the topmost one last. `list` must be
@@ -56,13 +56,18 @@ impl Hits {
             let transform = transforms.last().copied().unwrap_or_default();
             let is_visible = clips.last().copied().unwrap_or(true);
             while let Some(hit) = hits.next_if(|hit| hit.items <= index) {
-                if is_visible && contains(transform.apply_rect(hit.rect), point) {
+                if is_visible && hit.shape.transformed(transform).contains(point) {
                     found.push(hit.node);
                 }
             }
             match list.items().get(index) {
                 Some(DisplayItem::PushClip { rect }) => {
-                    clips.push(is_visible && contains(transform.apply_rect(*rect), point));
+                    let shape = RoundRect::from(transform.apply_rect(*rect));
+                    clips.push(is_visible && shape.contains(point));
+                }
+                Some(DisplayItem::PushRoundClip { shape }) => {
+                    let shape = shape.transformed(transform);
+                    clips.push(is_visible && shape.contains(point));
                 }
                 Some(DisplayItem::PopClip) => {
                     clips.pop();
@@ -78,8 +83,4 @@ impl Hits {
         }
         found
     }
-}
-
-fn contains(rect: Rect, point: Point) -> bool {
-    (rect.x..rect.right()).contains(&point.x) && (rect.y..rect.bottom()).contains(&point.y)
 }

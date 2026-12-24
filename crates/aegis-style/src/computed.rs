@@ -7,6 +7,7 @@ use aegis_css::{Calc, Color};
 use aegis_dom::NodeId;
 
 use crate::layers::{ImageLayers, ImagePosition, LayerKind};
+use crate::shadow::BoxShadow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -787,6 +788,11 @@ pub struct ComputedStyle {
     pub border_right_color: Color,
     pub border_bottom_color: Color,
     pub border_left_color: Color,
+    /// Horizontal and vertical radii of the corners, clockwise from the top left
+    /// one. Percentages refer to the border box.
+    pub border_radii: [[PaddingValue; 2]; 4],
+    /// The shadows of the box, starting with the topmost one.
+    pub box_shadow: Vec<BoxShadow>,
     pub font_family: Vec<String>,
     pub font_size: f32,
     pub font_weight: u16,
@@ -903,6 +909,8 @@ impl ComputedStyle {
             border_right_color: Color::BLACK,
             border_bottom_color: Color::BLACK,
             border_left_color: Color::BLACK,
+            border_radii: [const { [PaddingValue::Px(0.0), PaddingValue::Px(0.0)] }; 4],
+            box_shadow: Vec::new(),
             font_family: vec!["serif".to_owned()],
             font_size: 16.0,
             font_weight: 400,

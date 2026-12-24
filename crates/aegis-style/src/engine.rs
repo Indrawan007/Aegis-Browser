@@ -1417,10 +1417,10 @@ fn apply_longhand(
             style.background_color = resolve_color(*spec, style.color);
         }
         (Longhand::Background(field), SpecifiedValue::Layers(value)) => {
-            Arc::make_mut(&mut style.background).set(field, value, context);
+            Arc::make_mut(&mut style.background).set(field, value, context, style.color);
         }
         (Longhand::Mask(field), SpecifiedValue::Layers(value)) => {
-            Arc::make_mut(&mut style.mask).set(field, value, context);
+            Arc::make_mut(&mut style.mask).set(field, value, context, style.color);
         }
         (Longhand::Visibility, SpecifiedValue::Visibility(value)) => style.visible = *value,
         (Longhand::PointerEvents, SpecifiedValue::PointerEvents(value)) => {
@@ -1512,6 +1512,16 @@ fn apply_longhand(
                 Longhand::BorderBottomWidth => style.border_bottom_width = width,
                 _ => style.border_left_width = width,
             }
+        }
+        (_, SpecifiedValue::Radius(radii)) => {
+            if let Some(corner) = corner_index(longhand) {
+                let radii = radii.each_ref().map(|it| resolve_padding(it, context));
+                style.border_radii[corner] = radii;
+            }
+        }
+        (Longhand::BoxShadow, SpecifiedValue::BoxShadow(shadows)) => {
+            let shadows = shadows.iter().map(|it| it.compute(context, style.color));
+            style.box_shadow = shadows.collect();
         }
         (
             Longhand::BorderTopStyle
@@ -1647,6 +1657,18 @@ fn apply_longhand(
     }
 }
 
+/// The place of a corner in [`ComputedStyle::border_radii`].
+fn corner_index(longhand: Longhand) -> Option<usize> {
+    [
+        Longhand::BorderTopLeftRadius,
+        Longhand::BorderTopRightRadius,
+        Longhand::BorderBottomRightRadius,
+        Longhand::BorderBottomLeftRadius,
+    ]
+    .iter()
+    .position(|corner| *corner == longhand)
+}
+
 fn is_border_color(longhand: Longhand) -> bool {
     matches!(
         longhand,
@@ -1682,7 +1704,7 @@ fn default_border_colors(style: &mut ComputedStyle, winners: &HashMap<Longhand, 
     }
 }
 
-fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
+pub(crate) fn resolve_color(spec: SpecifiedColor, current: Color) -> Color {
     match spec {
         SpecifiedColor::Color(color) => color,
         SpecifiedColor::CurrentColor => current,
@@ -1860,6 +1882,15 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         Longhand::BorderRightColor => target.border_right_color = source.border_right_color,
         Longhand::BorderBottomColor => target.border_bottom_color = source.border_bottom_color,
         Longhand::BorderLeftColor => target.border_left_color = source.border_left_color,
+        Longhand::BorderTopLeftRadius
+        | Longhand::BorderTopRightRadius
+        | Longhand::BorderBottomRightRadius
+        | Longhand::BorderBottomLeftRadius => {
+            if let Some(corner) = corner_index(longhand) {
+                target.border_radii[corner].clone_from(&source.border_radii[corner]);
+            }
+        }
+        Longhand::BoxShadow => target.box_shadow.clone_from(&source.box_shadow),
         Longhand::FontFamily => target.font_family = source.font_family.clone(),
         Longhand::FontSize => target.font_size = source.font_size,
         Longhand::FontWeight => target.font_weight = source.font_weight,

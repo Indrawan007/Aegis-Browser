@@ -9,7 +9,9 @@ use crate::computed::{
     ObjectFit, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
     VerticalAlign, WhiteSpace,
 };
-use crate::layers::{BoxArea, ImageLayers, ImagePosition, ImageRepeat, ImageSize};
+use crate::gradient::{Gradient, GradientShape, GradientSize, GradientStop};
+use crate::layers::{BoxArea, ImageLayers, ImagePosition, ImageRepeat, ImageSize, LayerImage};
+use crate::shadow::BoxShadow;
 
 /// Longhands with a value of their own, in alphabetical order.
 pub const COMPUTED_PROPERTIES: &[&str] = &[
@@ -24,6 +26,8 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "background-repeat",
     "background-size",
     "border-bottom-color",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
     "border-bottom-style",
     "border-bottom-width",
     "border-collapse",
@@ -35,9 +39,12 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "border-right-width",
     "border-spacing",
     "border-top-color",
+    "border-top-left-radius",
+    "border-top-right-radius",
     "border-top-style",
     "border-top-width",
     "bottom",
+    "box-shadow",
     "box-sizing",
     "clear",
     "color",
@@ -106,12 +113,6 @@ const WITHOUT_EFFECT: &[(&str, &str)] = &[
     ("animation-name", "none"),
     ("backdrop-filter", "none"),
     ("background-attachment", "scroll"),
-    ("border-bottom-left-radius", "0px"),
-    ("border-bottom-right-radius", "0px"),
-    ("border-radius", "0px"),
-    ("border-top-left-radius", "0px"),
-    ("border-top-right-radius", "0px"),
-    ("box-shadow", "none"),
     ("clip-path", "none"),
     ("contain", "none"),
     ("content", "normal"),
@@ -191,6 +192,13 @@ impl ComputedStyle {
             };
             return Some(sized.map_or_else(|| padding(value), |used| px(used.padding[index])));
         }
+        let corner = property.strip_prefix("border-");
+        if let Some(corner) = corner.and_then(|name| name.strip_suffix("-radius")) {
+            const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-right", "bottom-left"];
+            let index = CORNERS.iter().position(|name| *name == corner)?;
+            let [x, y] = self.border_radii[index].each_ref().map(padding);
+            return Some(if x == y { x } else { format!("{x} {y}") });
+        }
         Some(match property {
             "align-items" => align_items(self.align_items).into(),
             "align-self" => align_self(self.align_self).into(),
@@ -243,6 +251,15 @@ impl ComputedStyle {
             "border-top-style" => border_style(self.border_top_style).into(),
             "border-top-width" => px(self.border_top_width),
             "bottom" => margin(&self.bottom),
+            "box-shadow" if self.box_shadow.is_empty() => "none".into(),
+            "box-shadow" => {
+                let shadow = |shadow: &BoxShadow| {
+                    let lengths = [shadow.x, shadow.y, shadow.blur, shadow.spread].map(px);
+                    let inset = if shadow.inset { " inset" } else { "" };
+                    format!("{} {}{inset}", color(shadow.color), lengths.join(" "))
+                };
+                list(self.box_shadow.iter().map(shadow))
+            }
             "box-sizing" => match self.box_sizing {
                 BoxSizing::ContentBox => "content-box",
                 BoxSizing::BorderBox => "border-box",
@@ -415,6 +432,13 @@ impl ComputedStyle {
             "border-width" => sides("border-", "-width"),
             "border-style" => sides("border-", "-style"),
             "border-color" => sides("border-", "-color"),
+            "border-radius" => {
+                let [x, y] = [0, 1].map(|axis| {
+                    let radii = self.border_radii.each_ref();
+                    join_sides(radii.map(|radii| padding(&radii[axis])))
+                });
+                Some(if x == y { x } else { format!("{x} / {y}") })
+            }
             "border-top" | "border-right" | "border-bottom" | "border-left" => {
                 let part = |part| value(&format!("{property}-{part}"));
                 Some(format!(
@@ -574,14 +598,80 @@ fn quoted(text: &str) -> String {
 }
 
 fn layers(list: &ImageLayers, value: impl Fn(crate::layers::ImageLayer<'_>) -> String) -> String {
-    list.iter().map(value).collect::<Vec<_>>().join(", ")
+    self::list(list.iter().map(value))
+}
+
+fn list(values: impl Iterator<Item = String>) -> String {
+    values.collect::<Vec<_>>().join(", ")
 }
 
 fn layer_images(list: &ImageLayers) -> String {
     layers(list, |layer| match layer.image {
-        Some(image) => format!("url({})", quoted(&image.url)),
+        Some(LayerImage::Url(image)) => format!("url({})", quoted(&image.url)),
+        Some(LayerImage::Gradient(value)) => gradient(value),
         None => "none".into(),
     })
+}
+
+fn gradient(value: &Gradient) -> String {
+    let center = |center: &[ImagePosition; 2]| {
+        let center = center.each_ref().map(image_position).join(" ");
+        if center == "50% 50%" {
+            None
+        } else {
+            Some(format!("at {center}"))
+        }
+    };
+    // Default values are left out.
+    let (name, start) = match &value.shape {
+        GradientShape::Linear(180.0) => ("linear", vec![]),
+        GradientShape::Linear(angle) => {
+            let side = [(0.0, "to top"), (90.0, "to right"), (270.0, "to left")]
+                .iter()
+                .find(|(side, _)| side == angle);
+            let angle = || format!("{}deg", number(*angle));
+            let line = side.map_or_else(angle, |(_, name)| (*name).to_owned());
+            ("linear", vec![Some(line)])
+        }
+        GradientShape::ToCorner { right, bottom } => {
+            let vertical = if *bottom { "bottom" } else { "top" };
+            let horizontal = if *right { "right" } else { "left" };
+            ("linear", vec![Some(format!("to {vertical} {horizontal}"))])
+        }
+        GradientShape::Radial {
+            is_circle,
+            size,
+            center: middle,
+        } => {
+            let circle = is_circle.then(|| "circle".to_owned());
+            let (circle, size) = match size {
+                GradientSize::ClosestSide => (circle, Some("closest-side".into())),
+                GradientSize::FarthestSide => (circle, Some("farthest-side".into())),
+                GradientSize::ClosestCorner => (circle, Some("closest-corner".into())),
+                GradientSize::FarthestCorner => (circle, None),
+                GradientSize::Radii([radius, _]) if *is_circle => (circle, Some(margin(radius))),
+                GradientSize::Radii(radii) => (None, Some(radii.each_ref().map(margin).join(" "))),
+            };
+            ("radial", vec![circle, size, center(middle)])
+        }
+        GradientShape::Conic {
+            from,
+            center: middle,
+        } => {
+            let from = (*from != 0.0).then(|| format!("from {}deg", number(*from)));
+            ("conic", vec![from, center(middle)])
+        }
+    };
+    let start = start.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let start = Some(start).filter(|start| !start.is_empty());
+    let stops = value.stops.iter().map(|stop| match stop {
+        GradientStop::Color(value, None) => color(*value),
+        GradientStop::Color(value, Some(place)) => format!("{} {}", color(*value), margin(place)),
+        GradientStop::Middle(place) => margin(place),
+    });
+    let repeating = if value.repeating { "repeating-" } else { "" };
+    let parts = list(start.into_iter().chain(stops));
+    format!("{repeating}{name}-gradient({parts})")
 }
 
 fn image_position(position: &ImagePosition) -> String {

@@ -6,12 +6,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use aegis_compositor::RoundRect;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId};
 use aegis_layout::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
-use aegis_style::{ComputedStyle, Position, StyledDocument};
+use aegis_style::{BoxArea, ComputedStyle, Position, StyledDocument};
 
 use super::clips_overflow;
+use super::shapes::{area_shape, border_shape};
 
 /// A box that is painted by its stacking context instead of its parent.
 #[derive(Clone, Debug)]
@@ -23,6 +25,8 @@ pub(super) struct LayeredBox {
     /// The visible part according to the boxes between this one and the
     /// context.
     pub clip: Option<Rect>,
+    /// Round corners of the same boxes.
+    pub round_clips: Vec<RoundRect>,
     /// How far those boxes are scrolled, as a distance for this one.
     pub offset: Point,
     /// Whether the box stays in place when the page is scrolled.
@@ -59,6 +63,7 @@ impl Stacking {
                 z: 0,
                 parent,
                 clip: None,
+                round_clips: Vec::new(),
                 offset: Point::default(),
                 fixed: false,
             },
@@ -102,17 +107,22 @@ impl Stacking {
                 if is_extra_root || style.is_some_and(|style| is_context(style, kind, is_item)) {
                     context = id;
                     entry.clip = None;
+                    entry.round_clips.clear();
                     entry.offset = Point::default();
                 }
             }
 
             // Inline elements neither clip nor scroll.
             if let Some(node) = layout_box.node.filter(|_| kind != BoxKind::Inline) {
-                if style.is_some_and(clips_overflow) {
-                    let mut own = layout_box.padding_box();
-                    own.x += entry.offset.x;
-                    own.y += entry.offset.y;
+                if let Some(style) = style.filter(|style| clips_overflow(style)) {
+                    let border = border_shape(layout, layout_box, style);
+                    let shape = area_shape(&border, layout_box, BoxArea::Padding);
+                    let shape = shape.moved(entry.offset.x, entry.offset.y);
+                    let own = shape.rect;
                     entry.clip = Some(entry.clip.map_or(own, |clip| intersect(clip, own)));
+                    if shape.is_rounded() {
+                        entry.round_clips.push(shape);
+                    }
                 }
                 let scroll = layout.scroll_offset(node);
                 entry.offset.x -= scroll.x;

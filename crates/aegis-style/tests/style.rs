@@ -1195,7 +1195,9 @@ fn layers(css: &str) -> Vec<String> {
             ImageRepeat::Round => 'o',
             ImageRepeat::Space => 's',
         });
-        let url = layer.image.map_or("-", |image| &*image.url);
+        let url = layer
+            .image
+            .map_or("-", |image| image.url().map_or("gradient", |it| &*it.url));
         format!("{url} {x} {y} {size} {}{}", repeat[0], repeat[1])
     };
     style.background.iter().map(describe).collect()
@@ -1276,9 +1278,11 @@ fn background_shorthand_resets_and_rejects_unknown_parts() {
         assert!(!style.background.has_images(), "{invalid}");
     }
 
-    // Gradients cannot be shown, so that an earlier image or the color remains.
-    let images = layers("background: url(a); background: linear-gradient(red, blue)");
+    // Without support for an image, an earlier one or the color remains.
+    let images = layers("background: url(a); background: -webkit-gradient(linear, 0 0, 0 100%)");
     assert_eq!(images, ["a 0% 0% auto/auto rr"]);
+    let images = layers("background: url(a); background: linear-gradient(red, blue)");
+    assert_eq!(images, ["gradient 0% 0% auto/auto rr"]);
     let images = layers("background: linear-gradient(red, blue), url(a)");
     assert_eq!(images.len(), 2);
     let css = "#a { background: linear-gradient(to top, #000, #fff) red }";
@@ -1298,13 +1302,17 @@ fn image_addresses_refer_to_their_stylesheet() {
         "https://example.com/css/site.css",
     );
     let style = computed_for_with_engine(&engine, &document, "a");
-    let background = style.background.iter().next().and_then(|it| it.image);
+    let background = style
+        .background
+        .iter()
+        .next()
+        .and_then(|it| it.image?.url());
     let background = background.expect("background");
     assert_eq!(
         (&*background.url, background.base.as_deref()),
         ("a.png", None)
     );
-    let mask = style.mask.iter().next().and_then(|it| it.image);
+    let mask = style.mask.iter().next().and_then(|it| it.image?.url());
     let mask = mask.expect("mask");
     assert_eq!(&*mask.url, "b.png");
     assert_eq!(
@@ -1313,7 +1321,7 @@ fn image_addresses_refer_to_their_stylesheet() {
     );
 
     let body = computed_for_with_engine(&engine, &document, "body");
-    let image = body.background.iter().next().and_then(|it| it.image);
+    let image = body.background.iter().next().and_then(|it| it.image?.url());
     assert_eq!(&*image.expect("image").url, "page.png");
 }
 
@@ -1329,7 +1337,8 @@ fn masks_accept_the_webkit_prefix() {
         -webkit-mask-repeat: no-repeat; -webkit-mask-position: center";
     assert_eq!(prefixed, mask(longhands));
     // A part of a mask would hide too much.
-    assert!(!mask("mask: url(a), linear-gradient(#000, #0000)").has_images());
+    assert!(!mask("mask: url(a), image-set(url(b) 1x)").has_images());
+    assert!(mask("mask: url(a), linear-gradient(#000, #0000)").has_images());
     assert!(!mask("mask-image: url(#shape)").has_images());
 }
 
@@ -1497,4 +1506,138 @@ fn scope_is_the_root_element_in_stylesheets() {
     let css = ":scope { opacity: 0.5 } :scope > body > p { opacity: 0.25 }";
     assert_eq!(computed(html, css, "root").opacity, 0.5);
     assert_eq!(computed(html, css, "a").opacity, 0.25);
+}
+
+#[test]
+fn gradients_are_parsed_and_serialized() {
+    let image = |value: &str| {
+        let css = format!("#a {{ color: #010203; font-size: 10px; background-image: {value} }}");
+        let style = computed("<div id=a></div>", &css, "a");
+        style.css_value("background-image", None).expect("value")
+    };
+    let (red, blue) = ("rgb(255, 0, 0)", "rgb(0, 0, 255)");
+    for (value, expected) in [
+        (
+            "linear-gradient(red, blue)",
+            format!("linear-gradient({red}, {blue})"),
+        ),
+        (
+            "linear-gradient(to right in oklab, red, blue 2em)",
+            format!("linear-gradient(to right, {red}, {blue} 20px)"),
+        ),
+        (
+            "linear-gradient( to top left , red 10% 20% , 30% , currentcolor)",
+            format!("linear-gradient(to top left, {red} 10%, {red} 20%, 30%, rgb(1, 2, 3))"),
+        ),
+        (
+            "linear-gradient(.125turn,rgba(255,0,0,.5)0%,blue)",
+            format!("linear-gradient(45deg, rgba(255, 0, 0, 0.5) 0%, {blue})"),
+        ),
+        // Old names start at the side that they mention.
+        (
+            "-webkit-linear-gradient(left, red, blue)",
+            format!("linear-gradient(to right, {red}, {blue})"),
+        ),
+        (
+            "-webkit-linear-gradient(45deg, red, blue)",
+            format!("linear-gradient(45deg, {red}, {blue})"),
+        ),
+        (
+            "repeating-radial-gradient(circle at left, red, blue 5px)",
+            format!("repeating-radial-gradient(circle at 0% 50%, {red}, {blue} 5px)"),
+        ),
+        (
+            "radial-gradient(closest-side, red, blue)",
+            format!("radial-gradient(closest-side, {red}, {blue})"),
+        ),
+        (
+            "radial-gradient(3px 50% at 1px 2px, red, blue)",
+            format!("radial-gradient(3px 50% at 1px 2px, {red}, {blue})"),
+        ),
+        (
+            "conic-gradient(from 90deg, red 0 180deg, blue 0)",
+            format!("conic-gradient(from 90deg, {red} 0%, {red} 50%, {blue} 0%)"),
+        ),
+        ("linear-gradient(red)", "none".to_owned()),
+        ("linear-gradient(to, red, blue)", "none".to_owned()),
+        (
+            "linear-gradient(to left right, red, blue)",
+            "none".to_owned(),
+        ),
+        ("linear-gradient(45, red, blue)", "none".to_owned()),
+        ("linear-gradient(10%, red, blue)", "none".to_owned()),
+        ("linear-gradient(red, 10%, 20%, blue)", "none".to_owned()),
+        ("linear-gradient(red, blue 1px 2px 3px)", "none".to_owned()),
+        (
+            "radial-gradient(circle 1px 2px, red, blue)",
+            "none".to_owned(),
+        ),
+        ("radial-gradient(circle 10%, red, blue)", "none".to_owned()),
+        ("radial-gradient(-1px, red, blue)", "none".to_owned()),
+        ("conic-gradient(red 1px, blue)", "none".to_owned()),
+        ("-moz-linear-gradient(red, blue)", "none".to_owned()),
+    ] {
+        assert_eq!(image(value), expected, "{value}");
+    }
+}
+
+#[test]
+fn corners_and_shadows_are_parsed_and_serialized() {
+    let value = |css: &str, property: &str| {
+        let css = format!("#a {{ color: #010203; font-size: 10px; {css} }}");
+        let style = computed("<div id=a></div>", &css, "a");
+        style.css_value(property, None).expect("value")
+    };
+    for (css, expected) in [
+        ("", "0px"),
+        ("border-radius: 4px", "4px"),
+        ("border-radius: 1em 50%", "10px 50%"),
+        ("border-radius: 1px 2px 3px 4px", "1px 2px 3px 4px"),
+        ("border-radius: 1px 2px/3px", "1px 2px / 3px"),
+        ("-webkit-border-radius: 2px", "2px"),
+        (
+            "border-radius: 1px; border-top-left-radius: 5px 6px",
+            "5px 1px 1px / 6px 1px 1px",
+        ),
+        (
+            "border-radius: 1px; border-end-end-radius: 5px",
+            "1px 1px 5px",
+        ),
+        (
+            "direction: rtl; border-start-start-radius: 5px",
+            "0px 5px 0px 0px",
+        ),
+        ("border-radius: 1px; border-radius: -1px", "1px"),
+        (
+            "border-radius: 1px; border-radius: 1px 2px 3px 4px 5px",
+            "1px",
+        ),
+        ("border-radius: 1px; border-radius: 1px /", "1px"),
+    ] {
+        assert_eq!(value(css, "border-radius"), expected, "{css}");
+    }
+    let corner = "border-radius: 1px / 2px";
+    assert_eq!(value(corner, "border-bottom-left-radius"), "1px 2px");
+
+    for (css, expected) in [
+        ("", "none"),
+        ("box-shadow: 1px 2px", "rgb(1, 2, 3) 1px 2px 0px 0px"),
+        (
+            "box-shadow: 0 1px 1em -2px rgba(0,0,0,.2), inset red 0 0 3px",
+            "rgba(0, 0, 0, 0.2) 0px 1px 10px -2px, rgb(255, 0, 0) 0px 0px 3px 0px inset",
+        ),
+        (
+            "-webkit-box-shadow: 1px 1px red",
+            "rgb(255, 0, 0) 1px 1px 0px 0px",
+        ),
+        ("box-shadow: 1px 1px; box-shadow: none", "none"),
+        ("box-shadow: 1px", "none"),
+        ("box-shadow: 1px 1px -1px", "none"),
+        ("box-shadow: 1px red 1px", "none"),
+        ("box-shadow: 1px 1px red blue", "none"),
+        ("box-shadow: 10% 1px", "none"),
+        ("box-shadow: 1px 1px,", "none"),
+    ] {
+        assert_eq!(value(css, "box-shadow"), expected, "{css}");
+    }
 }

@@ -7,6 +7,7 @@ use aegis_dom::{ControlKind, NodeId};
 use aegis_layout::{LayoutBox, SELECT_ARROW_WIDTH};
 use aegis_style::ComputedStyle;
 
+use super::shapes::border_shape;
 use super::{Painter, to_rgba};
 use crate::field::FieldText;
 use crate::text::{is_italic, typeface};
@@ -162,14 +163,11 @@ impl Painter<'_> {
         if !style.shows_focus || !focus.is_some_and(|focus| is_needed(focus.by_keyboard)) {
             return;
         }
-        let rect = layout_box.rect;
+        let border = border_shape(self.layout, layout_box, style);
+        let shape = border.inset([-FOCUS_WIDTH; 4]);
         list.border(PaintBorder {
-            rect: Rect::new(
-                rect.x - FOCUS_WIDTH,
-                rect.y - FOCUS_WIDTH,
-                rect.width + 2.0 * FOCUS_WIDTH,
-                rect.height + 2.0 * FOCUS_WIDTH,
-            ),
+            rect: shape.rect,
+            radii: shape.radii,
             widths: [FOCUS_WIDTH; 4],
             colors: [ACCENT; 4],
             styles: [BorderStyle::Solid; 4],
