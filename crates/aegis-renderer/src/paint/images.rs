@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use aegis_compositor::ImagePattern;
+use aegis_compositor::{ImagePattern, PatternSource};
 use aegis_core::{Rect, Size};
 use aegis_layout::{ImageSizes, LayoutBox};
 use aegis_style::{
@@ -136,7 +136,7 @@ impl ImagePlacer<'_> {
                 width: step[0],
                 height: step[1],
             },
-            image_id: self.tiles.borrow_mut().id(tile),
+            source: PatternSource::Image(self.tiles.borrow_mut().id(tile)),
         })
     }
 }

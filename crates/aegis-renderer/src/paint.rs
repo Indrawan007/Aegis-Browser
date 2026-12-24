@@ -523,6 +523,7 @@ impl Painter<'_> {
         });
         let border = PaintBorder {
             rect: layout_box.rect,
+            radii: [Size::default(); 4],
             widths: [
                 layout_box.border.top,
                 layout_box.border.right,

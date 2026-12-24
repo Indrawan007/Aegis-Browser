@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use aegis_core::{Point, Rect, Size};
 use aegis_text::{FontFamily, Typeface};
 
-use crate::{CompositorError, Rgba};
+use crate::shadow::REACH;
+use crate::{CompositorError, Gradient, Rgba, RoundRect};
 
 /// Upper bound on paint commands in a single display list.
 pub const MAX_DISPLAY_ITEMS: usize = 1_000_000;
@@ -133,9 +136,49 @@ pub enum BorderStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaintBorder {
     pub rect: Rect,
+    /// The outer radii of the corners, like those of a [`RoundRect`].
+    pub radii: [Size; 4],
     pub widths: [f32; 4],
     pub colors: [Rgba; 4],
     pub styles: [BorderStyle; 4],
+}
+
+/// The shadow of a box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintShadow {
+    /// The box. Its shadow never shows inside of it or, if `inset`, only there.
+    pub outline: RoundRect,
+    /// The shadow before it is blurred. An inset shadow covers everything else.
+    pub shape: RoundRect,
+    /// Standard deviation of the blur.
+    pub blur: f32,
+    pub color: Rgba,
+    pub inset: bool,
+}
+
+impl PaintShadow {
+    /// The area that the shadow can change.
+    pub(crate) fn bounds(&self) -> Rect {
+        if self.inset {
+            return self.outline.rect;
+        }
+        let reach = self.blur * REACH;
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = self.shape.rect;
+        if width <= 0.0 || height <= 0.0 {
+            return Rect::new(x, y, 0.0, 0.0);
+        }
+        Rect::new(
+            x - reach,
+            y - reach,
+            width + 2.0 * reach,
+            height + 2.0 * reach,
+        )
+    }
 }
 
 /// A text run of one direction. `origin` is the left end of its baseline in the
@@ -172,8 +215,16 @@ impl TextPaint {
     }
 }
 
+/// What a pattern consists of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatternSource {
+    /// Nothing shows if there is no image with this identifier.
+    Image(u64),
+    Gradient(Arc<Gradient>),
+}
+
 /// An area covered with copies of an image, like a CSS background.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImagePattern {
     /// The area to cover.
     pub rect: Rect,
@@ -182,8 +233,7 @@ pub struct ImagePattern {
     /// Distance between the starts of neighboring copies in each direction, or
     /// zero if there is only one copy.
     pub step: Size,
-    /// Nothing shows if there is no such image.
-    pub image_id: u64,
+    pub source: PatternSource,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,7 +242,12 @@ pub enum DisplayItem {
         rect: Rect,
         color: Rgba,
     },
+    FillRound {
+        shape: RoundRect,
+        color: Rgba,
+    },
     Border(PaintBorder),
+    Shadow(PaintShadow),
     Text(TextPaint),
     /// An image stretched to `rect`. The pixels are looked up by `image_id` in
     /// the [`crate::ImageStore`] passed to the rasterizer. An image that is not
@@ -206,6 +261,10 @@ pub enum DisplayItem {
     Pattern(ImagePattern),
     PushClip {
         rect: Rect,
+    },
+    /// Like `PushClip`, and ends with `PopClip` as well.
+    PushRoundClip {
+        shape: RoundRect,
     },
     PopClip,
     PushTransform {
@@ -263,6 +322,20 @@ impl DisplayList {
         }
     }
 
+    pub fn fill_round(&mut self, shape: RoundRect, color: Rgba) {
+        if !shape.is_rounded() {
+            self.fill_rect(shape.rect, color);
+        } else if !color.is_transparent() {
+            self.items.push(DisplayItem::FillRound { shape, color });
+        }
+    }
+
+    pub fn shadow(&mut self, shadow: PaintShadow) {
+        if !shadow.color.is_transparent() {
+            self.items.push(DisplayItem::Shadow(shadow));
+        }
+    }
+
     pub fn border(&mut self, border: PaintBorder) {
         self.items.push(DisplayItem::Border(border));
     }
@@ -287,6 +360,14 @@ impl DisplayList {
 
     pub fn push_clip(&mut self, rect: Rect) {
         self.items.push(DisplayItem::PushClip { rect });
+    }
+
+    pub fn push_round_clip(&mut self, shape: RoundRect) {
+        if shape.is_rounded() {
+            self.items.push(DisplayItem::PushRoundClip { shape });
+        } else {
+            self.push_clip(shape.rect);
+        }
     }
 
     pub fn pop_clip(&mut self) {
@@ -332,8 +413,21 @@ impl DisplayList {
                 DisplayItem::FillRect { rect, .. } | DisplayItem::Image { rect, .. } => {
                     validate_rect(*rect)?;
                 }
+                DisplayItem::FillRound { shape, .. } => validate_shape(shape)?,
+                DisplayItem::Shadow(shadow) => {
+                    validate_shape(&shadow.outline)?;
+                    validate_shape(&shadow.shape)?;
+                    if !shadow.blur.is_finite() || shadow.blur < 0.0 {
+                        return Err(CompositorError::InvalidFrame(
+                            "shadow blur must be finite and non-negative",
+                        ));
+                    }
+                }
                 DisplayItem::Border(border) => {
-                    validate_rect(border.rect)?;
+                    validate_shape(&RoundRect {
+                        rect: border.rect,
+                        radii: border.radii,
+                    })?;
                     for width in border.widths {
                         if !width.is_finite() || width < 0.0 {
                             return Err(CompositorError::InvalidFrame(
@@ -356,8 +450,12 @@ impl DisplayList {
                         ));
                     }
                 }
-                DisplayItem::PushClip { rect } => {
-                    validate_rect(*rect)?;
+                DisplayItem::PushClip { .. } | DisplayItem::PushRoundClip { .. } => {
+                    match item {
+                        DisplayItem::PushRoundClip { shape } => validate_shape(shape)?,
+                        DisplayItem::PushClip { rect } => validate_rect(*rect)?,
+                        _ => {}
+                    }
                     clip_depth += 1;
                     if clip_depth > MAX_NESTING {
                         return Err(CompositorError::LimitExceeded("clip nesting"));
@@ -446,6 +544,10 @@ impl DisplayList {
             match item {
                 DisplayItem::FillRect { rect, .. }
                 | DisplayItem::Image { rect, .. }
+                | DisplayItem::FillRound {
+                    shape: RoundRect { rect, .. },
+                    ..
+                }
                 | DisplayItem::Pattern(ImagePattern { rect, .. })
                 | DisplayItem::Border(PaintBorder { rect, .. }) => {
                     union_rect(&mut bounds, transform.apply_rect(*rect));
@@ -453,7 +555,13 @@ impl DisplayList {
                 DisplayItem::Text(text) => {
                     union_rect(&mut bounds, transform.apply_rect(text.bounds()));
                 }
-                DisplayItem::PushClip { rect } => {
+                DisplayItem::Shadow(shadow) => {
+                    union_rect(&mut bounds, transform.apply_rect(shadow.bounds()));
+                }
+                DisplayItem::PushClip { rect }
+                | DisplayItem::PushRoundClip {
+                    shape: RoundRect { rect, .. },
+                } => {
                     union_rect(&mut bounds, transform.apply_rect(*rect));
                 }
                 DisplayItem::PushTransform { transform: inner } => {
@@ -491,9 +599,28 @@ fn validate_rect(rect: Rect) -> Result<(), CompositorError> {
     Ok(())
 }
 
+fn validate_shape(shape: &RoundRect) -> Result<(), CompositorError> {
+    validate_rect(shape.rect)?;
+    let is_valid = |side: f32| side.is_finite() && side >= 0.0;
+    if shape
+        .radii
+        .iter()
+        .all(|radius| is_valid(radius.width) && is_valid(radius.height))
+    {
+        Ok(())
+    } else {
+        Err(CompositorError::InvalidFrame(
+            "corner radii must be finite and non-negative",
+        ))
+    }
+}
+
 fn validate_pattern(pattern: &ImagePattern) -> Result<(), CompositorError> {
     validate_rect(pattern.rect)?;
     validate_rect(pattern.tile)?;
+    if let PatternSource::Gradient(gradient) = &pattern.source {
+        gradient.validate()?;
+    }
     let ImagePattern { tile, step, .. } = pattern;
     for (step, size) in [(step.width, tile.width), (step.height, tile.height)] {
         if !step.is_finite() || size <= 0.0 || (step != 0.0 && step < size) {

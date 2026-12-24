@@ -170,6 +170,7 @@ impl Painter<'_> {
                 rect.width + 2.0 * FOCUS_WIDTH,
                 rect.height + 2.0 * FOCUS_WIDTH,
             ),
+            radii: [aegis_core::Size::default(); 4],
             widths: [FOCUS_WIDTH; 4],
             colors: [ACCENT; 4],
             styles: [BorderStyle::Solid; 4],

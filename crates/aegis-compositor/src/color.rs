@@ -66,4 +66,26 @@ impl Rgba {
         let alpha = (f32::from(self.a) * coverage).round() as u8;
         Self::new(self.r, self.g, self.b, alpha).over(backdrop)
     }
+
+    /// The color between `self` and `other`. Transparent colors do not change the
+    /// hue.
+    #[must_use]
+    pub fn mixed_with(self, other: Self, part: f32) -> Self {
+        let own_weight = f32::from(self.a) * (1.0 - part);
+        let other_weight = f32::from(other.a) * part;
+        let alpha = own_weight + other_weight;
+        if alpha <= 0.0 {
+            return Self::TRANSPARENT;
+        }
+        let channel = |own: u8, other: u8| {
+            let sum = f32::from(own) * own_weight + f32::from(other) * other_weight;
+            (sum / alpha).round() as u8
+        };
+        Self::new(
+            channel(self.r, other.r),
+            channel(self.g, other.g),
+            channel(self.b, other.b),
+            alpha.round() as u8,
+        )
+    }
 }

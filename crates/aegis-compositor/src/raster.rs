@@ -1,12 +1,17 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use aegis_core::Rect;
+use aegis_core::{Point, Rect};
 use aegis_text::{FontFamily, Glyph, GlyphMask, Typeface};
 
 use crate::display_list::{
-    BorderStyle, DisplayItem, ImagePattern, PaintBorder, TextPaint, Transform, union_rect,
+    BorderStyle, DisplayItem, ImagePattern, PaintBorder, PaintShadow, PatternSource, TextPaint,
+    Transform, union_rect,
 };
-use crate::{CompositorError, CompositorFrame, ImageBitmap, ImageStore, Rgba};
+use crate::gradient::GradientSampler;
+use crate::image::ScaledImage;
+use crate::shadow::BlurredRow;
+use crate::{CompositorError, CompositorFrame, ImageBitmap, ImageStore, Rgba, RoundRect};
 
 /// Maximum width or height accepted by the software rasterizer.
 pub const MAX_RASTER_DIMENSION: u32 = 8192;
@@ -14,6 +19,8 @@ const MAX_RASTER_PIXELS: u64 = 64 * 1024 * 1024;
 /// Pixels of an opacity group painted at once. Groups nest, so this bounds the
 /// memory they take together.
 const MAX_GROUP_PIXELS: u32 = 1024 * 1024;
+/// Clips with round corners inside of each other. Further ones have sharp corners.
+const MAX_ROUND_CLIPS: usize = 32;
 
 /// A straight-alpha RGBA8 image produced by the software rasterizer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,9 +183,9 @@ impl SoftwareRasterizer {
             let clip = intersect(viewport, layer.bounds);
             let mut state = PaintState {
                 transform: to_image.then(offset),
-                clips: vec![to_image.apply_rect(clip)],
+                clips: vec![Clip::from(to_image.apply_rect(clip))],
             };
-            if state.clips[0].is_empty() {
+            if state.clips[0].rect.is_empty() {
                 continue;
             }
             paint_items(
@@ -195,7 +202,92 @@ impl SoftwareRasterizer {
 
 struct PaintState {
     transform: Transform,
-    clips: Vec<Rect>,
+    clips: Vec<Clip>,
+}
+
+/// The part of an image that can be painted on.
+#[derive(Clone)]
+struct Clip {
+    rect: Rect,
+    corners: Option<Rc<RoundClip>>,
+}
+
+/// A shape that cuts off corners, with those around it.
+struct RoundClip {
+    shape: RoundRect,
+    outer: Option<Rc<RoundClip>>,
+    depth: usize,
+}
+
+impl From<Rect> for Clip {
+    fn from(rect: Rect) -> Self {
+        Self {
+            rect,
+            corners: None,
+        }
+    }
+}
+
+impl Clip {
+    /// The part of the clip that is inside of `rect`.
+    fn within(&self, rect: Rect) -> Self {
+        Self {
+            rect: intersect(self.rect, rect),
+            corners: self.corners.clone(),
+        }
+    }
+
+    fn within_shape(&self, shape: RoundRect) -> Self {
+        let mut clip = self.within(shape.rect);
+        let depth = self.corners.as_ref().map_or(0, |corners| corners.depth) + 1;
+        if shape.is_rounded() && depth <= MAX_ROUND_CLIPS {
+            clip.corners = Some(Rc::new(RoundClip {
+                shape,
+                outer: clip.corners.take(),
+                depth,
+            }));
+        }
+        clip
+    }
+
+    fn moved(&self, x: f32, y: f32) -> Self {
+        let mut shapes = Vec::new();
+        let mut next = self.corners.as_deref();
+        while let Some(corners) = next {
+            shapes.push(corners.shape);
+            next = corners.outer.as_deref();
+        }
+        let rect = Rect::new(
+            self.rect.x + x,
+            self.rect.y + y,
+            self.rect.width,
+            self.rect.height,
+        );
+        // The outermost shape comes first.
+        let clip = shapes
+            .iter()
+            .rev()
+            .fold(Self::from(rect), |clip, shape| {
+                clip.within_shape(shape.moved(x, y))
+            });
+        Self { rect, ..clip }
+    }
+
+    /// How much of a pixel inside of `rect` is left by the corners.
+    fn corner_coverage(&self, x: i32, y: i32) -> f32 {
+        let mut coverage = 1.0;
+        let mut next = self.corners.as_deref();
+        while let Some(corners) = next {
+            coverage *= corners.shape.corner_coverage(x as f32, y as f32);
+            next = corners.outer.as_deref();
+        }
+        coverage
+    }
+
+    /// How much of a pixel can be painted on.
+    fn coverage(&self, x: i32, y: i32) -> f32 {
+        RoundRect::from(self.rect).coverage(x as f32, y as f32) * self.corner_coverage(x, y)
+    }
 }
 
 fn paint_items(
@@ -212,9 +304,22 @@ fn paint_items(
         match item {
             DisplayItem::FillRect { rect, color } => {
                 let rect = state.transform.apply_rect(*rect);
-                fill_rect(image, state.clips.last().copied(), rect, *color);
+                fill_rect(image, state.clips.last(), rect, *color);
             }
-            DisplayItem::Border(border) => paint_border(image, state, border),
+            DisplayItem::FillRound { shape, color } => {
+                let shape = shape.transformed(state.transform);
+                visit_pixels(image, state, shape.rect, None, |x, y| {
+                    Some((*color, shape.coverage(x, y)))
+                });
+            }
+            DisplayItem::Shadow(shadow) => paint_shadow(image, state, shadow),
+            DisplayItem::Border(border) => {
+                if border.radii.iter().any(|it| it.width > 0.0 && it.height > 0.0) {
+                    paint_round_border(image, state, border);
+                } else {
+                    paint_border(image, state, border);
+                }
+            }
             DisplayItem::Text(text) => paint_text(image, state, glyphs, text),
             DisplayItem::Image {
                 rect,
@@ -223,24 +328,27 @@ fn paint_items(
             } => {
                 let rect = state.transform.apply_rect(*rect);
                 if let Some(bitmap) = images.get(image_id) {
-                    draw_bitmap(image, state.clips.last().copied(), rect, bitmap);
+                    draw_bitmap(image, state.clips.last(), rect, bitmap);
                     continue;
                 }
                 if color.is_transparent() {
                     continue;
                 }
-                fill_rect(image, state.clips.last().copied(), rect, *color);
+                fill_rect(image, state.clips.last(), rect, *color);
                 let outline = Rect::new(rect.x, rect.y, rect.width, 1.0);
-                fill_rect(image, state.clips.last().copied(), outline, Rgba::BLACK);
+                fill_rect(image, state.clips.last(), outline, Rgba::BLACK);
             }
             DisplayItem::PushClip { rect } => {
                 let rect = state.transform.apply_rect(*rect);
-                let clip = state
-                    .clips
-                    .last()
-                    .copied()
-                    .map_or(rect, |current| intersect(current, rect));
+                let clip = state.clips.last();
+                let clip = clip.map_or_else(|| Clip::from(rect), |clip| clip.within(rect));
                 state.clips.push(clip);
+            }
+            DisplayItem::PushRoundClip { shape } => {
+                let shape = shape.transformed(state.transform);
+                let clip = state.clips.last().cloned();
+                let clip = clip.unwrap_or_else(|| Clip::from(shape.rect));
+                state.clips.push(clip.within_shape(shape));
             }
             DisplayItem::PopClip => {
                 if state.clips.len() > 1 {
@@ -267,8 +375,8 @@ fn paint_items(
                 paint_group(image, state, glyphs, images, group, 1.0, layers);
             }
             DisplayItem::Pattern(pattern) => {
-                visit_pattern(image, state, images, pattern, |pixel, color| {
-                    *pixel = color.over_with_coverage(*pixel, 1.0);
+                visit_pattern(image, state, images, pattern, |pixel, color, coverage| {
+                    *pixel = color.over_with_coverage(*pixel, coverage);
                 });
             }
             DisplayItem::PopOpacity | DisplayItem::PopMask => {}
@@ -305,10 +413,10 @@ fn paint_group(
     opacity: f32,
     masks: &[ImagePattern],
 ) {
-    let Some(&clip) = state.clips.last() else {
+    let Some(clip) = state.clips.last() else {
         return;
     };
-    let Some(area) = painted_area(items, state.transform, clip) else {
+    let Some(area) = painted_area(items, state.transform, clip.rect) else {
         return;
     };
     let left = area.x.floor().max(0.0) as u32;
@@ -331,11 +439,11 @@ fn paint_group(
         let strip = Rect::new(0.0, 0.0, width as f32, height as f32);
         let mut group_state = PaintState {
             transform: to_group.then(state.transform),
-            clips: vec![intersect(to_group.apply_rect(clip), strip)],
+            clips: vec![clip.moved(-(left as f32), -(top as f32)).within(strip)],
         };
         paint_items(&mut group, &mut group_state, glyphs, images, items);
         if !masks.is_empty() {
-            group_state.clips = vec![strip];
+            group_state.clips = vec![Clip::from(strip)];
             apply_masks(&mut group, &group_state, images, masks);
         }
         for (y, row) in (top..).zip(group.pixels.chunks_exact(width as usize)) {
@@ -354,7 +462,12 @@ fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Opti
         let rect =
             match item {
                 DisplayItem::FillRect { rect, .. }
+                | DisplayItem::FillRound {
+                    shape: RoundRect { rect, .. },
+                    ..
+                }
                 | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
+                DisplayItem::Shadow(shadow) => shadow.bounds(),
                 // The edges are snapped to whole pixels.
                 DisplayItem::Image { rect, .. }
                 | DisplayItem::Pattern(ImagePattern { rect, .. }) => outset(*rect, 1.0),
@@ -388,10 +501,16 @@ pub fn visible_images(frame: &CompositorFrame) -> HashMap<u64, Rect> {
             };
             match item {
                 DisplayItem::Image { rect, image_id, .. } => add(*rect, *image_id),
-                DisplayItem::Pattern(pattern) => add(pattern.rect, pattern.image_id),
+                DisplayItem::Pattern(pattern) => {
+                    if let PatternSource::Image(id) = pattern.source {
+                        add(pattern.rect, id);
+                    }
+                }
                 DisplayItem::PushMask { layers } => {
                     for layer in layers {
-                        add(layer.rect, layer.image_id);
+                        if let PatternSource::Image(id) = layer.source {
+                            add(layer.rect, id);
+                        }
                     }
                 }
                 _ => {}
@@ -412,7 +531,10 @@ fn visit_items(
     let mut clips = Vec::new();
     for item in items {
         match item {
-            DisplayItem::PushClip { rect } => {
+            DisplayItem::PushClip { rect }
+            | DisplayItem::PushRoundClip {
+                shape: RoundRect { rect, .. },
+            } => {
                 clips.push(clip);
                 clip = intersect(clip, transform.apply_rect(*rect));
             }
@@ -438,7 +560,7 @@ fn outset(rect: Rect, by: f32) -> Rect {
 
 /// Draw a bitmap with its edges snapped to whole pixels, so that images shown at
 /// their natural size are not blurred by a fractional position.
-fn draw_bitmap(image: &mut RasterImage, clip: Option<Rect>, rect: Rect, bitmap: &ImageBitmap) {
+fn draw_bitmap(image: &mut RasterImage, clip: Option<&Clip>, rect: Rect, bitmap: &ImageBitmap) {
     let Some(clip) = clip else {
         return;
     };
@@ -450,18 +572,19 @@ fn draw_bitmap(image: &mut RasterImage, clip: Option<Rect>, rect: Rect, bitmap: 
         return;
     }
     let scaled = bitmap.scaled(width as usize, height as usize);
-    let columns = left.max(clip.x.round() as i64).max(0)
+    let columns = left.max(clip.rect.x.round() as i64).max(0)
         ..(left.saturating_add(width))
-            .min(clip.right().round() as i64)
+            .min(clip.rect.right().round() as i64)
             .min(i64::from(image.width));
-    let rows = top.max(clip.y.round() as i64).max(0)
+    let rows = top.max(clip.rect.y.round() as i64).max(0)
         ..(top.saturating_add(height))
-            .min(clip.bottom().round() as i64)
+            .min(clip.rect.bottom().round() as i64)
             .min(i64::from(image.height));
     for y in rows {
         for x in columns.clone() {
             let color = scaled.pixel((x - left) as usize, (y - top) as usize);
-            blend_pixel(image, x as i32, y as i32, color, 1.0);
+            let (x, y) = (x as i32, y as i32);
+            blend_pixel(image, x, y, color, clip.corner_coverage(x, y));
         }
     }
 }
@@ -473,21 +596,28 @@ struct PatternAxis {
     length: f32,
     pixels: usize,
     step: f32,
+    /// Whether a single copy covers everything. Its edge pixels then fill what
+    /// rounding leaves open.
+    is_filled: bool,
 }
 
 impl PatternAxis {
-    fn new(start: f32, length: f32, step: f32) -> Self {
+    fn new(start: f32, length: f32, step: f32, area: (f32, f32)) -> Self {
         Self {
             first: start.round(),
             length,
             pixels: length.round().max(1.0) as usize,
             step,
+            is_filled: start <= area.0 + 0.01 && start + length >= area.1 - 0.01,
         }
     }
 
     /// The pixel of a copy that is shown at `position`.
     fn source(&self, position: i64) -> Option<usize> {
         let offset = position as f32 + 0.5 - self.first;
+        if self.is_filled {
+            return Some((offset.max(0.0) as usize).min(self.pixels - 1));
+        }
         if self.step <= 0.0 {
             let is_inside = offset >= 0.0 && offset < self.pixels as f32;
             return is_inside.then_some(offset as usize);
@@ -502,27 +632,60 @@ impl PatternAxis {
     }
 }
 
-/// Call `visit` with every pixel that a pattern covers and the color there.
+/// The pixels of one copy of a pattern.
+enum Tile<'a> {
+    Image(ScaledImage<'a>),
+    /// With the size of a pixel in the units of the gradient.
+    Gradient(GradientSampler<'a>, f32, f32),
+}
+
+impl Tile<'_> {
+    fn pixel(&mut self, x: usize, y: usize) -> Rgba {
+        match self {
+            Self::Image(image) => image.pixel(x, y),
+            Self::Gradient(sampler, width, height) => sampler.color(Point {
+                x: (x as f32 + 0.5) * *width,
+                y: (y as f32 + 0.5) * *height,
+            }),
+        }
+    }
+}
+
+/// Call `visit` with every pixel that a pattern covers, the color there, and how
+/// much of the pixel is inside of the clip.
 fn visit_pattern(
     image: &mut RasterImage,
     state: &PaintState,
     images: &ImageStore,
     pattern: &ImagePattern,
-    mut visit: impl FnMut(&mut Rgba, Rgba),
+    mut visit: impl FnMut(&mut Rgba, Rgba, f32),
 ) {
-    let (Some(&clip), Some(bitmap)) = (state.clips.last(), images.get(&pattern.image_id)) else {
+    let Some(clip) = state.clips.last() else {
         return;
     };
-    let rect = intersect(state.transform.apply_rect(pattern.rect), clip);
+    let whole = state.transform.apply_rect(pattern.rect);
+    let rect = intersect(whole, clip.rect);
     let tile = state.transform.apply_rect(pattern.tile);
     if rect.is_empty() || tile.is_empty() {
         return;
     }
     let step_x = pattern.step.width * state.transform.scale_x.abs();
     let step_y = pattern.step.height * state.transform.scale_y.abs();
-    let columns = PatternAxis::new(tile.x, tile.width, step_x);
-    let rows = PatternAxis::new(tile.y, tile.height, step_y);
-    let scaled = bitmap.scaled(columns.pixels, rows.pixels);
+    let columns = PatternAxis::new(tile.x, tile.width, step_x, (whole.x, whole.right()));
+    let rows = PatternAxis::new(tile.y, tile.height, step_y, (whole.y, whole.bottom()));
+    let mut copy = match &pattern.source {
+        PatternSource::Image(id) => {
+            let Some(bitmap) = images.get(id) else {
+                return;
+            };
+            Tile::Image(bitmap.scaled(columns.pixels, rows.pixels))
+        }
+        PatternSource::Gradient(gradient) => Tile::Gradient(
+            GradientSampler::new(gradient),
+            pattern.tile.width / columns.pixels as f32,
+            pattern.tile.height / rows.pixels as f32,
+        ),
+    };
 
     let left = rect.x.round().max(0.0) as i64;
     let right = (rect.right().round() as i64).min(i64::from(image.width));
@@ -537,7 +700,9 @@ fn visit_pattern(
         };
         let row = y as usize * image.width as usize;
         for &(x, source_x) in &sources {
-            visit(&mut image.pixels[row + x], scaled.pixel(source_x, source_y));
+            let coverage = clip.corner_coverage(x as i32, y as i32);
+            let color = copy.pixel(source_x, source_y);
+            visit(&mut image.pixels[row + x], color, coverage);
         }
     }
 }
@@ -555,7 +720,7 @@ fn apply_masks(
         pixels: vec![Rgba::TRANSPARENT; image.pixels.len()],
     };
     for mask in masks {
-        visit_pattern(&mut coverage, state, images, mask, |pixel, color| {
+        visit_pattern(&mut coverage, state, images, mask, |pixel, color, _| {
             let uncovered = u16::from(255 - pixel.a) * u16::from(255 - color.a);
             pixel.a = 255 - (uncovered / 255) as u8;
         });
@@ -565,8 +730,163 @@ fn apply_masks(
     }
 }
 
+/// Blend the color that `color_at` returns for a pixel into all pixels of `area`
+/// that the clip leaves. `skipped` tells which part of a row has none.
+fn visit_pixels(
+    image: &mut RasterImage,
+    state: &PaintState,
+    area: Rect,
+    skipped: Option<&RoundRect>,
+    mut color_at: impl FnMut(f32, f32) -> Option<(Rgba, f32)>,
+) {
+    let Some(clip) = state.clips.last() else {
+        return;
+    };
+    let area = intersect(area, clip.rect);
+    if area.is_empty() {
+        return;
+    }
+    let columns = area.x.floor().max(0.0) as i32..area.right().ceil().min(image.width as f32) as i32;
+    let rows = area.y.floor().max(0.0) as i32..area.bottom().ceil().min(image.height as f32) as i32;
+    for y in rows {
+        let gap = skipped.and_then(|shape| shape.solid_span(y as f32));
+        let mut x = columns.start;
+        while x < columns.end {
+            if let Some((start, end)) = gap
+                && (start..end).contains(&(x as f32))
+            {
+                x = end as i32;
+                continue;
+            }
+            if let Some((color, coverage)) = color_at(x as f32, y as f32)
+                && coverage > 0.0
+            {
+                blend_pixel(image, x, y, color, coverage * clip.coverage(x, y));
+            }
+            x += 1;
+        }
+    }
+}
+
+fn paint_shadow(image: &mut RasterImage, state: &PaintState, shadow: &PaintShadow) {
+    let outline = shadow.outline.transformed(state.transform);
+    let shape = shadow.shape.transformed(state.transform);
+    let scale = (state.transform.scale_x.abs() + state.transform.scale_y.abs()) / 2.0;
+    let area = state.transform.apply_rect(shadow.bounds());
+    let mut current: Option<(f32, BlurredRow)> = None;
+    // Nothing shows behind the box.
+    let hidden = Some(&outline).filter(|_| !shadow.inset);
+    visit_pixels(image, state, area, hidden, |x, y| {
+        let inside = outline.coverage(x, y);
+        let visible = if shadow.inset { inside } else { 1.0 - inside };
+        if visible <= 0.0 {
+            return None;
+        }
+        let row = match &mut current {
+            Some((row_y, row)) if *row_y == y => row,
+            other => &mut other.insert((y, BlurredRow::new(&shape, shadow.blur * scale, y))).1,
+        };
+        let dark = row.coverage(x);
+        let dark = if shadow.inset { 1.0 - dark } else { dark };
+        Some((shadow.color, dark * visible))
+    });
+}
+
+/// The colors of the parts of a border that looks raised or sunken: the outer and
+/// the inner one.
+fn relief_colors(style: BorderStyle, color: Rgba) -> (Rgba, Rgba) {
+    let dark = Rgba::new(
+        color.r.saturating_sub(40),
+        color.g.saturating_sub(40),
+        color.b.saturating_sub(40),
+        color.a,
+    );
+    let light = Rgba::new(
+        color.r.saturating_add(40),
+        color.g.saturating_add(40),
+        color.b.saturating_add(40),
+        color.a,
+    );
+    if matches!(style, BorderStyle::Groove | BorderStyle::Inset) {
+        (dark, light)
+    } else {
+        (light, dark)
+    }
+}
+
+/// Length of the dashes and of the gaps between them.
+fn dash_lengths(thickness: f32, dotted: bool) -> (f32, f32) {
+    if dotted {
+        let length = (thickness * 1.5).max(1.0);
+        (length, length)
+    } else {
+        ((thickness * 3.0).max(2.0), (thickness * 2.0).max(2.0))
+    }
+}
+
+/// Paint a border between two shapes with round corners. Sides meet on the line
+/// between the outer and the inner corner.
+fn paint_round_border(image: &mut RasterImage, state: &PaintState, border: &PaintBorder) {
+    let outer = RoundRect::new(border.rect, border.radii).transformed(state.transform);
+    let scales = [state.transform.scale_y.abs(), state.transform.scale_x.abs()];
+    let mut widths = border.widths;
+    for (index, width) in widths.iter_mut().enumerate() {
+        *width *= scales[index % 2];
+    }
+    let part = |share: f32| outer.inset(widths.map(|width| width * share));
+    let inner = part(1.0);
+    let half = part(0.5);
+    let thirds = [part(1.0 / 3.0), part(2.0 / 3.0)];
+    let rect = outer.rect;
+    visit_pixels(image, state, rect, Some(&inner), |x, y| {
+        let (from_outside, from_inside) = (outer.coverage(x, y), inner.coverage(x, y));
+        let coverage = from_outside - from_inside;
+        if coverage <= 0.0 {
+            return None;
+        }
+        let (middle_x, middle_y) = (x + 0.5, y + 0.5);
+        let distances = [
+            middle_y - rect.y,
+            rect.right() - middle_x,
+            rect.bottom() - middle_y,
+            middle_x - rect.x,
+        ];
+        let side = (0..4)
+            .filter(|&side| widths[side] > 0.0)
+            .min_by(|&a, &b| {
+                let depth = |side: usize| distances[side] / widths[side];
+                depth(a).total_cmp(&depth(b))
+            })?;
+        let color = border.colors[side];
+        match border.styles[side] {
+            BorderStyle::None => None,
+            BorderStyle::Solid => Some((color, coverage)),
+            BorderStyle::Dashed | BorderStyle::Dotted => {
+                let is_dotted = border.styles[side] == BorderStyle::Dotted;
+                let (dash, gap) = dash_lengths(widths[side], is_dotted);
+                let place = if side % 2 == 0 {
+                    x - rect.x
+                } else {
+                    y - rect.y
+                };
+                let is_dash = place.rem_euclid(dash + gap) < dash;
+                is_dash.then_some((color, coverage))
+            }
+            BorderStyle::Double => {
+                let gap = thirds[0].coverage(x, y) - thirds[1].coverage(x, y);
+                Some((color, coverage - gap.max(0.0)))
+            }
+            style => {
+                let (near, far) = relief_colors(style, color);
+                let is_near = from_outside - half.coverage(x, y) >= coverage / 2.0;
+                Some((if is_near { near } else { far }, coverage))
+            }
+        }
+    });
+}
+
 fn paint_border(image: &mut RasterImage, state: &PaintState, border: &PaintBorder) {
-    let clip = state.clips.last().copied();
+    let clip = state.clips.last();
     let rect = border.rect;
     let widths = border.widths;
     // Draw each side as an axis-aligned rectangle in local coordinates, then
@@ -630,23 +950,7 @@ fn paint_border(image: &mut RasterImage, state: &PaintState, border: &PaintBorde
                 fill_rect(image, clip, state.transform.apply_rect(second), color);
             }
             BorderStyle::Groove | BorderStyle::Ridge | BorderStyle::Inset | BorderStyle::Outset => {
-                let dark = Rgba::new(
-                    color.r.saturating_sub(40),
-                    color.g.saturating_sub(40),
-                    color.b.saturating_sub(40),
-                    color.a,
-                );
-                let light = Rgba::new(
-                    color.r.saturating_add(40),
-                    color.g.saturating_add(40),
-                    color.b.saturating_add(40),
-                    color.a,
-                );
-                let (near, far) = if matches!(style, BorderStyle::Groove | BorderStyle::Inset) {
-                    (dark, light)
-                } else {
-                    (light, dark)
-                };
+                let (near, far) = relief_colors(style, color);
                 let half = widths[index] / 2.0;
                 let mut a = sides[index];
                 let mut b = sides[index];
@@ -672,7 +976,7 @@ fn paint_border(image: &mut RasterImage, state: &PaintState, border: &PaintBorde
 
 fn paint_dashed_side(
     image: &mut RasterImage,
-    clip: Option<Rect>,
+    clip: Option<&Clip>,
     side: Rect,
     color: Rgba,
     dotted: bool,
@@ -684,16 +988,7 @@ fn paint_dashed_side(
     if length <= 0.0 || thickness <= 0.0 {
         return;
     }
-    let dash = if dotted {
-        (thickness * 1.5).max(1.0)
-    } else {
-        (thickness * 3.0).max(2.0)
-    };
-    let gap = if dotted {
-        (thickness * 1.5).max(1.0)
-    } else {
-        (thickness * 2.0).max(2.0)
-    };
+    let (dash, gap) = dash_lengths(thickness, dotted);
     let step = dash + gap;
     let mut offset = 0.0;
     while offset < length {
@@ -714,7 +1009,7 @@ fn paint_text(
     glyphs: &mut GlyphCache,
     text: &TextPaint,
 ) {
-    let Some(&clip) = state.clips.last() else {
+    let Some(clip) = state.clips.last() else {
         return;
     };
     let size_x = text.font_size * state.transform.scale_x.abs();
@@ -729,15 +1024,16 @@ fn paint_text(
     let baseline = origin.y.round();
     // No glyph reaches further than two ems from its origin, apart from Arabic
     // ligatures of whole phrases, which are up to ten ems wide.
-    if baseline + 2.0 * size_y < clip.y || baseline - 2.0 * size_y > clip.bottom() {
+    let bounds = clip.rect;
+    if baseline + 2.0 * size_y < bounds.y || baseline - 2.0 * size_y > bounds.bottom() {
         return;
     }
     let mut pen_x = origin.x;
     for shaped in typeface.shape(&text.text, size_x, text.rtl) {
         let x = pen_x + shaped.offset_x;
         if let Some(glyph) = shaped.glyph
-            && x + 10.0 * size_x >= clip.x
-            && x - 2.0 * size_x <= clip.right()
+            && x + 10.0 * size_x >= bounds.x
+            && x - 2.0 * size_x <= bounds.right()
         {
             let column = x.floor();
             let key = GlyphKey {
@@ -763,22 +1059,23 @@ fn paint_text(
 
 fn draw_mask(
     image: &mut RasterImage,
-    clip: Rect,
+    clip: &Clip,
     mask: &GlyphMask,
     pen_x: i32,
     baseline: i32,
     color: Rgba,
 ) {
     // A clip edge inside a pixel keeps the pixel if it covers its center.
-    let columns = clip.x.round() as i32..clip.right().round() as i32;
-    let rows = clip.y.round() as i32..clip.bottom().round() as i32;
+    let columns = clip.rect.x.round() as i32..clip.rect.right().round() as i32;
+    let rows = clip.rect.y.round() as i32..clip.rect.bottom().round() as i32;
     for (y, row) in (baseline + mask.top..).zip(mask.coverage.chunks_exact(mask.width)) {
         if !rows.contains(&y) {
             continue;
         }
         for (x, &coverage) in (pen_x + mask.left..).zip(row) {
             if coverage > 0 && columns.contains(&x) {
-                blend_pixel(image, x, y, color, f32::from(coverage) / 255.0);
+                let coverage = f32::from(coverage) / 255.0 * clip.corner_coverage(x, y);
+                blend_pixel(image, x, y, color, coverage);
             }
         }
     }
@@ -826,14 +1123,14 @@ impl GlyphCache {
     }
 }
 
-fn fill_rect(image: &mut RasterImage, clip: Option<Rect>, rect: Rect, color: Rgba) {
+fn fill_rect(image: &mut RasterImage, clip: Option<&Clip>, rect: Rect, color: Rgba) {
     let Some(clip) = clip else {
         return;
     };
     if color.a == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    let rect = intersect(rect, clip);
+    let rect = intersect(rect, clip.rect);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
@@ -850,7 +1147,7 @@ fn fill_rect(image: &mut RasterImage, clip: Option<Rect>, rect: Rect, color: Rgb
             let overlap = intersect(pixel, rect);
             let coverage = overlap.width * overlap.height;
             if coverage > 0.0 {
-                blend_pixel(image, px, py, color, coverage);
+                blend_pixel(image, px, py, color, coverage * clip.corner_coverage(px, py));
             }
         }
     }
