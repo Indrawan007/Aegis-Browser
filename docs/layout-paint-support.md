@@ -58,8 +58,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 - `DisplayList` berisi `FillRect`, `Border(PaintBorder)`, `Text(TextPaint)`,
   `Image`, `PushClip`/`PopClip`, `PushTransform`/`PopTransform` (translasi
-  dan skala axis-aligned), `PushOpacity`/`PopOpacity`, `Pattern` (gambar yang diulang
-  dalam satu area), dan `PushMask`/`PopMask`. `validate()` memeriksa
+  dan skala axis-aligned), `PushOpacity`/`PopOpacity`, `Pattern` (gambar atau gradien yang
+  diulang dalam satu area), `FillRound` dan `PushRoundClip` (kotak bersudut bulat),
+  `Shadow`, dan `PushMask`/`PopMask`. `validate()` memeriksa
   keseimbangan stack (clip dan transform harus ditutup di dalam grup opacity atau mask
   yang sama), angka finite, batas item (1.000.000), nesting (2048 untuk clip dan
   transform, 64 untuk opacity dan mask bersama-sama), dan ukuran teks.
@@ -340,8 +341,15 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Paint menggambar warna dan gambar latar, border per sisi, teks beserta garis bawah
   dan coretnya, dan gambar `img`; background root (atau `<body>`) mengisi seluruh
   viewport. Clipping overflow dan translasi scroll diterapkan lewat
-  display list. Belum ada gradient CSS, `border-radius`, `box-shadow`, atau
-  layerisasi kompleks; renderer saat ini menghasilkan satu layer frame.
+  display list. Belum ada layerisasi kompleks; renderer saat ini menghasilkan satu layer frame.
+- `border-radius` membulatkan latar, border, bayangan, gambar `<img>`, bingkai fokus, dan
+  potongan `overflow`; penunjuk mouse tidak menemukan bagian di luar sudut. Elemen inline yang
+  terbagi atas beberapa baris hanya bulat di kedua ujungnya. Mask tidak ikut dibulatkan, dan
+  tabel dengan `border-collapse: collapse` selalu bersudut siku. Setelah 32 potongan bulat
+  bersarang, potongan berikutnya bersudut siku.
+- `box-shadow` digambar di luar kotak (tidak di belakangnya) atau di dalam border dengan
+  `inset`. Baris tabel tidak memiliki bayangan. Garis putus-putus dan titik pada border bulat
+  dihitung menurut sisi, sehingga jaraknya berbeda di sudut.
 - Gambar latar mendukung beberapa lapis, posisi, ukuran, pengulangan (termasuk
   `space` dan `round`), serta `origin` dan `clip`. SVG digambar pada ukuran tampilnya.
   Gambar yang gagal dimuat tidak meninggalkan placeholder.

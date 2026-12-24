@@ -16,7 +16,10 @@ pub(super) fn border_shape(
 ) -> RoundRect {
     let rect = layout_box.rect;
     let is_square = |[x, y]: &[PaddingValue; 2]| {
-        matches!((x, y), (PaddingValue::Px(0.0), _) | (_, PaddingValue::Px(0.0)))
+        matches!(
+            (x, y),
+            (PaddingValue::Px(0.0), _) | (_, PaddingValue::Px(0.0))
+        )
     };
     // Cells with collapsed borders share them with their neighbors.
     if style.border_radii.iter().all(is_square) || layout_box.border_sources.is_some() {
@@ -82,7 +85,11 @@ pub(super) fn below_border(shape: RoundRect, border: &PaintBorder) -> RoundRect 
                 && border.colors[side].a == u8::MAX
                 && border.widths[side] >= 1.0
         });
-    if is_hidden { shape.inset([0.5; 4]) } else { shape }
+    if is_hidden {
+        shape.inset([0.5; 4])
+    } else {
+        shape
+    }
 }
 
 /// Paint the shadows outside of a box or those inside of its border.
@@ -103,7 +110,12 @@ pub(super) fn paint_shadows(
         }
         let growth = if inset { shadow.spread } else { -shadow.spread };
         let shape = outline.inset([growth; 4]).moved(shadow.x, shadow.y);
-        let numbers = [shape.rect.x, shape.rect.y, shape.rect.width, shape.rect.height];
+        let numbers = [
+            shape.rect.x,
+            shape.rect.y,
+            shape.rect.width,
+            shape.rect.height,
+        ];
         if numbers.iter().all(|number| number.is_finite()) {
             list.shadow(PaintShadow {
                 outline,

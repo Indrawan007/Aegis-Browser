@@ -29,20 +29,14 @@ pub enum GradientShape<L, P> {
     /// Along a line in this direction, in degrees from the top.
     Linear(f32),
     /// Along a line towards a corner.
-    ToCorner {
-        right: bool,
-        bottom: bool,
-    },
+    ToCorner { right: bool, bottom: bool },
     Radial {
         is_circle: bool,
         size: GradientSize<L>,
         center: [P; 2],
     },
     /// Around a point, from this angle in degrees.
-    Conic {
-        from: f32,
-        center: [P; 2],
-    },
+    Conic { from: f32, center: [P; 2] },
 }
 
 /// How far a radial gradient reaches.
@@ -133,15 +127,11 @@ impl SpecifiedGradient {
     pub(crate) fn compute(&self, context: &LengthContext, current: Color) -> Gradient {
         let length = |length: &LengthPercentage| resolve_distance(length, context);
         let place = |center: &[SpecifiedPosition; 2]| {
-            center
-                .each_ref()
-                .map(|position| position.compute(context))
+            center.each_ref().map(|position| position.compute(context))
         };
         let shape = match &self.shape {
             GradientShape::Linear(angle) => GradientShape::Linear(*angle),
-            &GradientShape::ToCorner { right, bottom } => {
-                GradientShape::ToCorner { right, bottom }
-            }
+            &GradientShape::ToCorner { right, bottom } => GradientShape::ToCorner { right, bottom },
             GradientShape::Radial {
                 is_circle,
                 size,
@@ -193,8 +183,7 @@ fn without_color_space<'a>(items: &[&'a [ComponentValue]]) -> (Vec<&'a [Componen
     let rest = space.get(2..).unwrap_or_default();
     let rest = match rest {
         [way, hue, rest @ ..]
-            if is(way, &["shorter", "longer", "increasing", "decreasing"])
-                && is(hue, &["hue"]) =>
+            if is(way, &["shorter", "longer", "increasing", "decreasing"]) && is(hue, &["hue"]) =>
         {
             rest
         }
@@ -296,10 +285,9 @@ fn parse_radial(items: Items<'_>) -> Option<SpecifiedShape> {
             shape.unwrap_or(false),
             size.unwrap_or(GradientSize::FarthestCorner),
         ),
-        ([radius], None) if shape != Some(false) && !radius.has_percentage() => (
-            true,
-            GradientSize::Radii([radius.clone(), radius.clone()]),
-        ),
+        ([radius], None) if shape != Some(false) && !radius.has_percentage() => {
+            (true, GradientSize::Radii([radius.clone(), radius.clone()]))
+        }
         ([x, y], None) if shape != Some(true) => {
             (false, GradientSize::Radii([x.clone(), y.clone()]))
         }

@@ -231,7 +231,9 @@ mod tests {
 
     fn places(list: &[GradientStop<MarginValue, aegis_css::Color>]) -> Vec<i32> {
         let stops = stops(list, 200.0);
-        let percents = stops.iter().map(|(place, _)| (place * 100.0).round() as i32);
+        let percents = stops
+            .iter()
+            .map(|(place, _)| (place * 100.0).round() as i32);
         percents.collect()
     }
 

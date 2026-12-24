@@ -10,7 +10,8 @@ use aegis_css::Color;
 use aegis_dom::{Document, NodeId};
 use aegis_layout::{BorderSource, BoxKind, ImageSizes, LayoutBox, LayoutBoxId, LayoutTree, Side};
 use aegis_style::{
-    BorderStyle as StyleBorderStyle, BoxArea, ComputedStyle, Display, Overflow, Position, StyledDocument,
+    BorderStyle as StyleBorderStyle, BoxArea, ComputedStyle, Display, Overflow, Position,
+    StyledDocument,
 };
 
 use crate::text::{is_italic, typeface};

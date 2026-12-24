@@ -650,9 +650,7 @@ fn gradient(value: &Gradient) -> String {
                 GradientSize::ClosestCorner => (circle, Some("closest-corner".into())),
                 GradientSize::FarthestCorner => (circle, None),
                 GradientSize::Radii([radius, _]) if *is_circle => (circle, Some(margin(radius))),
-                GradientSize::Radii(radii) => {
-                    (None, Some(radii.each_ref().map(margin).join(" ")))
-                }
+                GradientSize::Radii(radii) => (None, Some(radii.each_ref().map(margin).join(" "))),
             };
             ("radial", vec![circle, size, center(middle)])
         }

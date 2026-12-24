@@ -29,6 +29,6 @@ pub use selectors::{
 };
 pub use tokenizer::{Token, tokenize};
 pub use values::{
-    Color, Length, LengthContext, LengthPercentage, LengthUnit, is_color_ident, parse_angle, parse_ident,
-    parse_integer, parse_number, parse_percentage,
+    Color, Length, LengthContext, LengthPercentage, LengthUnit, is_color_ident, parse_angle,
+    parse_ident, parse_integer, parse_number, parse_percentage,
 };

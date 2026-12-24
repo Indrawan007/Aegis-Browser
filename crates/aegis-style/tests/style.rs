@@ -1195,7 +1195,9 @@ fn layers(css: &str) -> Vec<String> {
             ImageRepeat::Round => 'o',
             ImageRepeat::Space => 's',
         });
-        let url = layer.image.map_or("-", |image| image.url().map_or("gradient", |it| &*it.url));
+        let url = layer
+            .image
+            .map_or("-", |image| image.url().map_or("gradient", |it| &*it.url));
         format!("{url} {x} {y} {size} {}{}", repeat[0], repeat[1])
     };
     style.background.iter().map(describe).collect()
@@ -1300,7 +1302,11 @@ fn image_addresses_refer_to_their_stylesheet() {
         "https://example.com/css/site.css",
     );
     let style = computed_for_with_engine(&engine, &document, "a");
-    let background = style.background.iter().next().and_then(|it| it.image?.url());
+    let background = style
+        .background
+        .iter()
+        .next()
+        .and_then(|it| it.image?.url());
     let background = background.expect("background");
     assert_eq!(
         (&*background.url, background.base.as_deref()),
@@ -1511,7 +1517,10 @@ fn gradients_are_parsed_and_serialized() {
     };
     let (red, blue) = ("rgb(255, 0, 0)", "rgb(0, 0, 255)");
     for (value, expected) in [
-        ("linear-gradient(red, blue)", format!("linear-gradient({red}, {blue})")),
+        (
+            "linear-gradient(red, blue)",
+            format!("linear-gradient({red}, {blue})"),
+        ),
         (
             "linear-gradient(to right in oklab, red, blue 2em)",
             format!("linear-gradient(to right, {red}, {blue} 20px)"),
@@ -1551,12 +1560,18 @@ fn gradients_are_parsed_and_serialized() {
         ),
         ("linear-gradient(red)", "none".to_owned()),
         ("linear-gradient(to, red, blue)", "none".to_owned()),
-        ("linear-gradient(to left right, red, blue)", "none".to_owned()),
+        (
+            "linear-gradient(to left right, red, blue)",
+            "none".to_owned(),
+        ),
         ("linear-gradient(45, red, blue)", "none".to_owned()),
         ("linear-gradient(10%, red, blue)", "none".to_owned()),
         ("linear-gradient(red, 10%, 20%, blue)", "none".to_owned()),
         ("linear-gradient(red, blue 1px 2px 3px)", "none".to_owned()),
-        ("radial-gradient(circle 1px 2px, red, blue)", "none".to_owned()),
+        (
+            "radial-gradient(circle 1px 2px, red, blue)",
+            "none".to_owned(),
+        ),
         ("radial-gradient(circle 10%, red, blue)", "none".to_owned()),
         ("radial-gradient(-1px, red, blue)", "none".to_owned()),
         ("conic-gradient(red 1px, blue)", "none".to_owned()),
@@ -1580,11 +1595,23 @@ fn corners_and_shadows_are_parsed_and_serialized() {
         ("border-radius: 1px 2px 3px 4px", "1px 2px 3px 4px"),
         ("border-radius: 1px 2px/3px", "1px 2px / 3px"),
         ("-webkit-border-radius: 2px", "2px"),
-        ("border-radius: 1px; border-top-left-radius: 5px 6px", "5px 1px 1px / 6px 1px 1px"),
-        ("border-radius: 1px; border-end-end-radius: 5px", "1px 1px 5px"),
-        ("direction: rtl; border-start-start-radius: 5px", "0px 5px 0px 0px"),
+        (
+            "border-radius: 1px; border-top-left-radius: 5px 6px",
+            "5px 1px 1px / 6px 1px 1px",
+        ),
+        (
+            "border-radius: 1px; border-end-end-radius: 5px",
+            "1px 1px 5px",
+        ),
+        (
+            "direction: rtl; border-start-start-radius: 5px",
+            "0px 5px 0px 0px",
+        ),
         ("border-radius: 1px; border-radius: -1px", "1px"),
-        ("border-radius: 1px; border-radius: 1px 2px 3px 4px 5px", "1px"),
+        (
+            "border-radius: 1px; border-radius: 1px 2px 3px 4px 5px",
+            "1px",
+        ),
         ("border-radius: 1px; border-radius: 1px /", "1px"),
     ] {
         assert_eq!(value(css, "border-radius"), expected, "{css}");
@@ -1599,7 +1626,10 @@ fn corners_and_shadows_are_parsed_and_serialized() {
             "box-shadow: 0 1px 1em -2px rgba(0,0,0,.2), inset red 0 0 3px",
             "rgba(0, 0, 0, 0.2) 0px 1px 10px -2px, rgb(255, 0, 0) 0px 0px 3px 0px inset",
         ),
-        ("-webkit-box-shadow: 1px 1px red", "rgb(255, 0, 0) 1px 1px 0px 0px"),
+        (
+            "-webkit-box-shadow: 1px 1px red",
+            "rgb(255, 0, 0) 1px 1px 0px 0px",
+        ),
         ("box-shadow: 1px 1px; box-shadow: none", "none"),
         ("box-shadow: 1px", "none"),
         ("box-shadow: 1px 1px -1px", "none"),

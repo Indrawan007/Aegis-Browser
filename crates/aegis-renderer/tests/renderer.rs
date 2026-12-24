@@ -1579,7 +1579,10 @@ fn round_corners_cut_the_box_and_its_content() {
                        overflow: hidden } #b { background: red }";
     let renderer = render(html, border);
     assert_eq!(colors(&renderer, places), ".b.r..");
-    assert_eq!(colors(&renderer, [(2, 20), (37, 20), (20, 7), (8, 8)]), "bbrb");
+    assert_eq!(
+        colors(&renderer, [(2, 20), (37, 20), (20, 7), (8, 8)]),
+        "bbrb"
+    );
 
     // The mouse pointer does not find what is cut off.
     let renderer = render(html, &cut);
@@ -1599,7 +1602,10 @@ fn round_corners_cut_the_box_and_its_content() {
     let renderer = render(lines, css);
     let boxes: Vec<_> = {
         let layout = renderer.layout().expect("layout");
-        let node = renderer.document().expect("document").get_element_by_id("a");
+        let node = renderer
+            .document()
+            .expect("document")
+            .get_element_by_id("a");
         let boxes = layout.boxes_for_node(node.expect("span"));
         boxes.map(|part| part.rect).collect()
     };
@@ -1630,7 +1636,10 @@ fn shadows_and_gradients_are_painted() {
     assert_eq!(shadow("box-shadow: 4px 0 red"), "....r.");
     assert_eq!(shadow("box-shadow: 0 0 0 4px red"), "r...r.");
     // The first shadow is on top.
-    assert_eq!(shadow("box-shadow: 0 0 0 4px red, 0 0 0 10px blue"), "r...rb");
+    assert_eq!(
+        shadow("box-shadow: 0 0 0 4px red, 0 0 0 10px blue"),
+        "r...rb"
+    );
     assert_eq!(shadow("box-shadow: inset 5px 0 red"), ".r....");
     let both = "background: green; box-shadow: inset 0 0 0 4px red, 4px 0 blue";
     assert_eq!(shadow(both), ".rgrb.");
@@ -1638,9 +1647,14 @@ fn shadows_and_gradients_are_painted() {
 
     let halves = "linear-gradient(to right, red 50%, blue 50%)";
     assert_eq!(shadow(&format!("background: {halves}")), ".rbb..");
-    assert_eq!(shadow(&format!("background: {halves} 0 / 10px 100%")), ".rrb..");
     assert_eq!(
-        shadow(&format!("background: {halves} 0 / 10px 100% no-repeat green")),
+        shadow(&format!("background: {halves} 0 / 10px 100%")),
+        ".rrb.."
+    );
+    assert_eq!(
+        shadow(&format!(
+            "background: {halves} 0 / 10px 100% no-repeat green"
+        )),
         ".rgg.."
     );
     let radial = "background: radial-gradient(circle 5px, red 99%, blue)";

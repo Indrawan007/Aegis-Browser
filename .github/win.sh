@@ -13,7 +13,7 @@ T=$SECONDS; $S --width 1100 --height 800 --full-page $u /tmp/$(echo $u | cut -d.
 grep -v "^console" s.log | cut -c1-250 | head -20; grep "^console" s.log | cut -c1-200 | sort | uniq -c | sort -rn | head -12; done
 $B --profile /tmp/p1 localhost:8000/round.html > win.log 2>&1 &
 P=$!
-max; t 1; kill $P; sleep 1
+max; t 1; python3 -c "from PIL import Image; i=Image.open('wshot1.png').convert('RGB'); i.crop((0,320,560,540)).resize((1120,440),Image.NEAREST).save('wshot3.png')"; kill $P; sleep 1
 if false; then
 $B --profile /tmp/p2 https://www.kompas.com > win.log 2>&1 &
 T=$SECONDS; for i in $(seq 1 90); do sleep 1; case "$(xdotool getactivewindow getwindowname)" in *Kompas*|*KOMPAS*) break;; esac; done; echo "window after $((SECONDS-T)) s"; max; sleep 5; t 2; xdotool mousemove 550 723; sleep 0.3; xdotool click 1; sleep 1; k Next; sleep 3; t 3; k Next; sleep 3; t 6; cut -c1-300 win.log | tail -5
