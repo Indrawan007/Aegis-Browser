@@ -11,9 +11,10 @@ max() { sleep 4; wmctrl -r :ACTIVE: -b add,maximized_vert,maximized_horz; sleep 
 cpu() { ps -eo pid,args | grep '[a]egis-desktop' | awk '{print $1}' > p; a=$(cat $(sed 's|.*|/proc/&/stat|' p) | awk '{s+=$14+$15} END{print s}'); sleep 5; b=$(cat $(sed 's|.*|/proc/&/stat|' p) | awk '{s+=$14+$15} END{print s}'); echo "$1: $(( (b-a)/5 ))% of a core; $(top -b -H -d 3 -n 2 -w 200 | awk '/^top/{n++} n==2 && /aegis|llvmpipe/ && $9>0.5{print $NF, $9}' | sort | head -8 | tr '\n' ' '), $(cat $(sed 's|.*|/proc/&/status|' p) | awk '/VmRSS/{printf "%d MB ",$2/1024}')"; }
 $B --profile /tmp/p1 localhost:8000/moving.html > win.log 2>&1 &
 P=$!
-max; t 1; sleep 0.4; t 2; cpu "moving page"; k End; sleep 1; cpu "scrolled away"; k Home; sleep 1; cpu "back"; k ctrl+t; sleep 1; cpu "in a hidden tab"
-kill $P; sleep 1
-for s in www.detik.com www.kompas.com www.tempo.co; do
+max; t 1; kill $P
+curl -sL --compressed -A 'Aegis/0.1' https://www.kompas.com -o k.html; wc -c k.html
+python3 .github/k.py
+for s in www.kompas.com; do
   ./target/release/aegis-snapshot --width 1100 --height 800 --full-page https://$s /tmp/s.png > s.log 2>&1
   echo "$s: $(grep -c 'failed to load image' s.log) images failed"; grep 'failed to load image' s.log | sed -E 's/.*: ([^:]*(: [^:]*)?)$/\1/' | sort | uniq -c | sort -rn | head -5
   sort s.log | cut -c1-230 | uniq -c | sort -rn | head -14
