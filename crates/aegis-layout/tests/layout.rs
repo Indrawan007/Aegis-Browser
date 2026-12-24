@@ -1582,13 +1582,14 @@ fn transformed_elements_contain_positioned_descendants() {
 #[test]
 fn widths_can_depend_on_the_content() {
     // Each character is as wide as in any other box with the same text.
-    let html = "<!doctype html><body><div id=icon><div id=menu><p>one three</p><p>two</p></div></div>
-        <span id=long>one three</span><br><span id=word>three</span>
+    let html =
+        "<!doctype html><body><div id=icon><div id=menu><p>one three</p><p>two</p></div></div>
+        <p><span id=long>one three</span><br><span id=word>three</span></p>
         <div id=max>one three</div><div id=min>one three</div><div id=fit>one three</div>
         <div id=narrow><div id=full>one three</div></div>
         <div id=limit>one three</div><div id=outer><div id=inner>one three</div></div>
         <table id=table><tr><td>x</table>";
-    let css = "body, p { margin: 0 } #icon { position: relative; width: 20px }
+    let css = "body, p { margin: 0 } span { display: inline-block } #icon { position: relative; width: 20px }
         #menu { position: absolute; width: max-content; max-width: 500px; padding: 4px;
                 box-sizing: border-box }
         #max, #inner { width: max-content } #min { width: min-content }

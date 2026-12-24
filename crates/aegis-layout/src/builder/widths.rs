@@ -2,15 +2,16 @@
 
 use aegis_dom::{NodeId, NodeKind};
 use aegis_style::{
-    Clear, ComputedStyle, ContentSize, Display, FlexDirection, FlexWrap, Float, GridTemplate, Position, Size,
-    TrackSize,
+    Clear, ComputedStyle, ContentSize, Display, FlexDirection, FlexWrap, Float, GridTemplate,
+    Position, Size, TrackSize,
 };
 
 use super::breaks::{BreakState, OBJECT};
 use super::inline::ends;
 use super::white_space::{Piece, expand_tabs, lines, pieces};
 use super::{
-    Builder, box_sizing_extra, content_width, finite_nonneg, is_inline_display, resolve_edges, resolve_padding_value,
+    Builder, box_sizing_extra, content_width, finite_nonneg, is_inline_display, resolve_edges,
+    resolve_padding_value,
 };
 use crate::error::LayoutError;
 

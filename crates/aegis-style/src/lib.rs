@@ -16,10 +16,10 @@ pub mod computed;
 pub mod engine;
 
 pub use computed::{
-    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, BoxSizing, Clear, ContentSize,
-    ComputedStyle, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
-    GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
-    PaddingValue, Position, Size, TextAlign, TextDecorationLine, TrackSize, UnicodeBidi,
+    AlignItems, AlignSelf, BorderCollapse, BorderSpacing, BorderStyle, BoxSizing, Clear,
+    ComputedStyle, ContentSize, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
+    Overflow, PaddingValue, Position, Size, TextAlign, TextDecorationLine, TrackSize, UnicodeBidi,
     VerticalAlign, WhiteSpace,
 };
 pub use engine::{StyleEngine, StyledDocument};
