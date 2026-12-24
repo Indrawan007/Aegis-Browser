@@ -72,7 +72,7 @@ jobs:
           from PIL import Image
           for f in glob.glob('wshot*.png'):
               Image.open(f).convert('RGB').resize((770,560)).quantize(64).save(f, optimize=True)"
-          for i in 1 2 3 4 5 6; do base64 -w0 wshot$i.png > w$i.b; done
+          for i in 1 2 3 4 5 6; do base64 -w0 wshot$i.png > w$i.b || true; done
       - run: python3 .github/emit.py shot1png w1.b 0
       - run: python3 .github/emit.py shot1bpng w1.b 1
       - run: python3 .github/emit.py shot1cpng w1.b 2
