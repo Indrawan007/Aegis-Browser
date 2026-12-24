@@ -1008,7 +1008,8 @@ fn forms_can_be_filled_in_and_sent() {
         shift: true,
         ..KeyPress::new(Key::Tab)
     };
-    page.press(&[back, KeyPress::new(Key::Enter)]).expect("keys");
+    page.press(&[back, KeyPress::new(Key::Enter)])
+        .expect("keys");
     // There is no button, and more than one field.
     assert!(page.take_navigations().is_empty());
     page.click(50, 10).expect("click");

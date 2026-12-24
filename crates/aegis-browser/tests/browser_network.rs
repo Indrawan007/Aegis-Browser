@@ -11,7 +11,7 @@ use aegis_network::{NetworkConfig, TlsTrust};
 use aegis_privacy::PrivacyConfig;
 use aegis_storage::{StorageConfig, StorageService};
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -844,7 +844,9 @@ async fn send_form(path: &'static str, source: Option<&str>) -> Vec<String> {
     let (addr, shutdown) = spawn_http_server(move |request| {
         let header = |name: &str| {
             let value = request.headers().get(name);
-            value.map_or("-", |value| value.to_str().unwrap()).to_owned()
+            value
+                .map_or("-", |value| value.to_str().unwrap())
+                .to_owned()
         };
         let path = request.uri().path().to_owned();
         let line = format!(

@@ -1088,7 +1088,13 @@ fn controls_have_a_state_besides_their_markup() {
     document.set_attribute(text, "value", "later").unwrap();
     assert_eq!(document.control_text(text), "héllo");
     // In the middle of a character.
-    document.set_text_selection(text, TextSelection { anchor: 2, cursor: 99 });
+    document.set_text_selection(
+        text,
+        TextSelection {
+            anchor: 2,
+            cursor: 99,
+        },
+    );
     let selection = document.text_selection(text);
     assert_eq!((selection.start(), selection.end()), (1, 6));
     document.reset_control(text);

@@ -8,8 +8,8 @@ use aegis_ipc::ConsoleLevel;
 use aegis_ipc::page::Navigation;
 use aegis_js::{HostValue, JsError, JsLimits};
 use aegis_webapi::{
-    KeyPress, MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig, WebContext,
-    WebError,
+    KeyPress, MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig,
+    WebContext, WebError,
 };
 use url::Url;
 
@@ -1389,12 +1389,11 @@ fn the_focus_and_changes_reach_scripts() {
     assert_eq!(log(&mut ctx), "change a blur a");
     let a = node(&ctx, "a");
     ctx.move_focus(Some(a));
-    ctx.eval("log.push(active(), $('a').matches(':focus-visible')); $('a').blur(); log.push(active())")
-        .expect("script");
-    assert_eq!(
-        log(&mut ctx),
-        "focus a focusin a a true blur a body"
-    );
+    ctx.eval(
+        "log.push(active(), $('a').matches(':focus-visible')); $('a').blur(); log.push(active())",
+    )
+    .expect("script");
+    assert_eq!(log(&mut ctx), "focus a focusin a a true blur a body");
 
     ctx.eval("$('a').focus(); log.length = 0").expect("script");
     let letter = KeyPress {
@@ -1489,15 +1488,26 @@ fn forms_are_sent_like_the_markup_says() {
         [sent("application/x-www-form-urlencoded", entries)]
     );
     let all = submit("$('f').enctype = 'multipart/form-data'");
-    let [Navigation::Submit { content_type, body, .. }] = &all[..] else {
+    let [
+        Navigation::Submit {
+            content_type, body, ..
+        },
+    ] = &all[..]
+    else {
         panic!("{all:?}");
     };
     let boundary = content_type
         .strip_prefix("multipart/form-data; boundary=")
         .expect("boundary");
     let first = "\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\na b&ü\r\n--";
-    assert!(body.starts_with(&format!("--{boundary}{first}{boundary}\r\n")), "{body}");
-    assert!(body.ends_with(&format!("\r\n5\r\n--{boundary}--\r\n")), "{body}");
+    assert!(
+        body.starts_with(&format!("--{boundary}{first}{boundary}\r\n")),
+        "{body}"
+    );
+    assert!(
+        body.ends_with(&format!("\r\n5\r\n--{boundary}--\r\n")),
+        "{body}"
+    );
 
     // A rule is broken, and then a script takes care of it.
     assert_eq!(submit("$('q').value = ''"), []);

@@ -6,8 +6,8 @@ use aegis_dom::{Document, Focus, TextSelection};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, Viewport};
 use aegis_renderer::{
-    CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image, load_image,
-    render_html,
+    CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image,
+    load_image, render_html,
 };
 use aegis_text::{FontFamily, Typeface};
 use image::{ImageFormat, RgbImage};
@@ -1297,7 +1297,8 @@ fn form_controls_show_their_state() {
 fn places_in_texts_are_found() {
     let html = "<!doctype html><body><input id=line value='iiii mmmm'><textarea id=area>iiii
 mmmm nnnn</textarea>";
-    let css = "body { margin: 0 } input, textarea { display: block; margin: 0; border: 0; padding: 0;
+    let css =
+        "body { margin: 0 } input, textarea { display: block; margin: 0; border: 0; padding: 0;
          font: 10px/12px sans-serif; width: 40px; height: 12px } textarea { height: 40px }";
     let mut page = renderer(html, css, 80.0, 80.0);
     let document = page.document().expect("document");
