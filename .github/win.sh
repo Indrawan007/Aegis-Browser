@@ -19,13 +19,13 @@ wmctrl -c :ACTIVE:; sleep 2; kill -0 $P 2>/dev/null && echo "had to kill" && kil
 ls -la ~/.local/share/aegis
 $B localhost:8000/saved.html >> win.log 2>&1 &
 P=$!
-max; c 1075 56; t 1
+max; c 1076 76; t 1
 k Escape; k ctrl+h; sleep 1; t 2
 w "makas"; t 3
-c 200 215; sleep 9; echo "opened: $(xdotool getactivewindow getwindowname)"
-k ctrl+shift+Delete; sleep 1; c 960 215; t 4
+c 200 243; sleep 9; echo "opened: $(xdotool getactivewindow getwindowname)"
+k ctrl+shift+Delete; sleep 1; c 945 319; t 4
 k Escape; k Escape; go "localhost:8000/saved.html" 2; k ctrl+shift+n; max; go "localhost:8000/saved.html" 2; k ctrl+r; sleep 1; t 5
 k ctrl+h; sleep 1; echo "private: $(xdotool getactivewindow getwindowname)"; wmctrl -c :ACTIVE:; sleep 2
-xdotool search --name Aegis windowactivate; sleep 1; k ctrl+shift+Delete; sleep 1; t 6
+xdotool search --name Aegis windowactivate; sleep 1; k ctrl+shift+Delete; sleep 1; c 945 319; c 857 127; t 6; c 760 218; sleep 1; import -window root wshot5.png; k Escape; go localhost:8000/saved.html 2; k ctrl+h; sleep 1; import -window root wshot2.png
 wmctrl -c :ACTIVE:; sleep 2; kill -0 $P 2>/dev/null && echo "had to kill" && kill $P; sleep 1
 echo "left $(ps aux | grep -c '[p]age-process')"; ls -la ~/.local/share/aegis; head -20 win.log

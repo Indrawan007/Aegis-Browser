@@ -831,14 +831,15 @@ fn data_of_sites_stays_in_the_profile() {
     let tab = TabStorage::default();
     let mut page = open(&first, &tab);
     assert_eq!(last(&page), format!("0>1 | 0>1 |  | {cookies}"));
-    let other = open(&first, &tab);
-    assert_eq!(last(&other), format!("1>2 | 1>2 | {cookies} | {cookies}"));
-    let other = open(&first, &TabStorage::default());
-    assert_eq!(last(&other), format!("2>3 | 0>1 | {cookies} | {cookies}"));
+    let others = [tab, TabStorage::default()].map(|tab| open(&first, &tab));
+    let counts = [&others[0], &others[1]].map(last);
+    assert_eq!(counts[0], format!("1>2 | 1>2 | {cookies} | {cookies}"));
+    assert_eq!(counts[1], format!("2>3 | 0>1 | {cookies} | {cookies}"));
     // The first page sees what the others did.
     page.click(5, 5).expect("page");
     assert_eq!(last(&page), "3 1");
-    drop((page, other, first));
+    // Pages keep the profile open too.
+    drop((page, others, first));
 
     let second = session();
     let page = open(&second, &TabStorage::default());

@@ -4,7 +4,7 @@
 use aegis_core::{Site, UnixMillis, Url};
 use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
 use eframe::egui::{
-    Align, Button, Color32, Key, Label, Layout, Modifiers, PointerButton, RichText, ScrollArea,
+    Align, Color32, Key, Label, Layout, Modifiers, PointerButton, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
 
@@ -13,6 +13,7 @@ use crate::address::short_text;
 /// Entries that the list has at first, and how many more the user gets each time.
 const ENTRIES: usize = 200;
 const MAX_CHARS: usize = 160;
+const MAX_HOST_CHARS: usize = 40;
 const ROW_HEIGHT: f32 = 30.0;
 const MAX_WIDTH: f32 = 860.0;
 
@@ -144,7 +145,7 @@ impl Library {
                 (Section::History, "History"),
                 (Section::Sites, "Data of sites"),
             ] {
-                let name = RichText::new(name).size(18.0);
+                let name = RichText::new(name).size(18.0).color(Color32::BLACK);
                 if ui.selectable_label(self.section == section, name).clicked() {
                     self.section = section;
                     self.asks = None;
@@ -159,6 +160,7 @@ impl Library {
         });
         let search = TextEdit::singleline(&mut self.search)
             .hint_text("Search")
+            .background_color(Color32::from_gray(243))
             .desired_width(f32::INFINITY);
         let response = ui.add(search);
         if !std::mem::replace(&mut self.has_focus, true) {
@@ -230,6 +232,9 @@ impl Library {
                         deleted = Some(entry.id);
                     }
                     ui.label(RichText::new(age(entry.visited_at, now)).color(GRAY));
+                    let host = entry.url.host_str().unwrap_or_default();
+                    ui.label(RichText::new(short_text(host, MAX_HOST_CHARS)).color(GRAY));
+                    ui.add_space(8.0);
                     let address = short_text(entry.url.as_str(), MAX_CHARS);
                     let title = short_text(entry.title.trim(), MAX_CHARS);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -330,7 +335,12 @@ fn amounts(usage: &SiteUsage) -> String {
         parts.push(count(usage.cookies, "cookie", "cookies"));
     }
     if usage.bytes > 0 {
-        parts.push(format!("{} KB stored", usage.bytes.div_ceil(1_000)));
+        let kilobytes = usage.bytes.div_ceil(1_000);
+        parts.push(if kilobytes < 1_000 {
+            format!("{kilobytes} KB stored")
+        } else {
+            format!("{:.1} MB stored", kilobytes as f64 / 1_000.0)
+        });
     }
     parts.join(", ")
 }
@@ -359,6 +369,8 @@ mod tests {
         };
         assert_eq!(amounts(&usage), "2 pages, 1 cookie, 2 KB stored");
         assert_eq!(name_of(&usage.site), "a.example");
+        (usage.visits, usage.cookies, usage.bytes) = (1, 0, 1_260_000);
+        assert_eq!(amounts(&usage), "1 page, 1.3 MB stored");
         usage.site = Site::parse("http://a.example").unwrap();
         assert_eq!(name_of(&usage.site), "a.example (not secure)");
     }
