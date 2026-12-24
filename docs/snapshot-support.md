@@ -76,7 +76,6 @@ bawah ini berlaku untuk keduanya.
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
 - `@import`, atribut `media` pada `<style>`, dan `<base href>`.
-- Ukuran elemen untuk skrip. Lihat `docs/js-webapi-support.md`.
 - Encoding selain UTF-8.
 - `--full-page` menata ulang halaman dengan viewport setinggi dokumen, sehingga
   media query tinggi mengikuti ukuran baru.

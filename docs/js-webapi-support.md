@@ -97,14 +97,31 @@ This document records the JavaScript runtime and Web API subset implemented by
   wishes from `take_navigations` and decides. `pushState` and `replaceState` only
   accept addresses of the same origin, with the same user name.
 - `navigator`, `screen`, the size of the window, `matchMedia`
-- `scrollTo`, `scrollBy`, `scrollIntoView` (always at once, never animated), and
-  `scrollTop` of the page
+- `scrollTo`, `scrollBy`, and `scrollIntoView` (always at once, never animated)
 - `localStorage` and `sessionStorage` (5 Mi characters each), `document.cookie`
 - `setTimeout`, `setInterval`, `requestAnimationFrame`, `requestIdleCallback`,
   `queueMicrotask`, and `performance` on a virtual clock (`advance_time` while
   the page loads, `skip_time` with the real time afterwards)
 - `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `CSS`, `console`
-- `IntersectionObserver`, which reports everything as visible
+
+### Layout
+
+- `getBoundingClientRect`, `getClientRects`, `offsetWidth`, `offsetTop`,
+  `offsetParent`, `clientWidth`, `scrollHeight`, and the like; `width` and `height`
+  of images that are shown; `elementFromPoint`, `elementsFromPoint`, and
+  `checkVisibility`
+- `scrollTop`, `scrollTo`, `scrollBy`, and the `scroll` event for elements too
+- `getComputedStyle` with the final values, in pixels where the standard says so.
+  Shorthands such as `margin` work as well. It cannot be changed.
+- `IntersectionObserver` with `root`, `rootMargin`, and `threshold`, and
+  `ResizeObserver`
+- The host answers through the trait `PageLayout`. It runs the style and the
+  layout again if something changed since the last question, and loads the
+  stylesheets first. A page of 9,800 nodes (a long Wikipedia article) takes about
+  0.2 s each time. Together, these layouts may have 1,000,000 nodes until the page
+  answers the browser; after that, scripts get old sizes, and the user a warning.
+- Until the whole document has run its scripts, images without a given size count as
+  not loaded.
 
 ### `fetch`
 
@@ -162,10 +179,11 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `XMLHttpRequest` has no XML documents, and reads all text as UTF-8.
 - Pages on the internet can send requests to the local network, as with images and
   scripts. They cannot read the responses without CORS.
-- Scripts run before the style and the layout. `getBoundingClientRect` and
-  offsets are zero, `clientWidth` and `clientHeight` are only known for the page
-  itself, and `getComputedStyle` only knows the `style` attribute.
-  `ResizeObserver` never calls back.
+- `getComputedStyle` ignores pseudo-elements, and properties that the engine does
+  not know are empty. Inline elements without any content have no place or size.
+- `rootMargin` only takes pixels and percent. Observers are called when the page is
+  about to be shown, not on every frame.
+- `innerText` is the same as `textContent`.
 - `NodeList`, `HTMLCollection`, and `attributes` keep the state at the time of the
   call.
 - File inputs are always empty. Forms ignore `target` and always open in the same

@@ -1,4 +1,4 @@
-// Where elements are and how large, and layoutObservers that tell when that changes.
+// Where elements are and how large, and observers that tell when that changes.
 
 class DOMRectReadOnly {
   constructor(x = 0, y = 0, width = 0, height = 0) {
@@ -224,7 +224,7 @@ let checkedVersion;
 
 let observeTarget;
 let callObserver;
-/** What layoutObservers have in common: targets, with what was last told about them. */
+/** What these observers have in common: targets, with what was last told about them. */
 class LayoutObserver {
   #callback;
   #targets = new Map();
@@ -237,6 +237,8 @@ class LayoutObserver {
   static {
     observeTarget = (observer, target, state) => {
       handleOf(target);
+      const known = observer.#targets.get(target);
+      if (known && known.box === state.box) return;
       observer.#targets.set(target, state);
       layoutObservers.add(observer);
       hasNewTargets = true;
@@ -379,7 +381,7 @@ const checkSizes = (observer) => {
   });
 };
 
-/** Changes of a page by its layoutObservers that they see at once. */
+/** Observers that change the page are called again right away, but not endlessly. */
 const MAX_OBSERVER_ROUNDS = 4;
 
 /** The browser calls this when the page is about to be shown. */

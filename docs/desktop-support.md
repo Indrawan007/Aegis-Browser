@@ -82,10 +82,8 @@ Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-suppor
 - Memilih file untuk dikirim, pemilih tanggal dan warna, `<datalist>`, memilih teks dengan mouse,
   membatalkan ketikan (`Ctrl+Z`), dan mengingat isi formulir. Teks dari program input (misalnya
   untuk huruf Jepang) baru terlihat setelah selesai dipilih.
-- Kotak pencarian di atas artikel Wikipedia; yang di wikipedia.org berfungsi.
 - Menu yang terbuka saat penunjuk mouse di atasnya (`:hover`, `mouseover`), menyeret, dan klik
   kanan. Dari mouse, skrip hanya menerima klik dan gulir.
-- Skrip yang membutuhkan letak atau ukuran elemen (`getBoundingClientRect`).
 - Animasi dan transisi CSS.
 - Tab, bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat

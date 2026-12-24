@@ -1026,6 +1026,55 @@ fn math_functions_and_box_model_properties() {
 }
 
 #[test]
+fn rules_apply_in_order_whatever_they_are_found_by() {
+    let style = |css: &str| {
+        let html = "<div id=a class='b c b' title=x>x</div>";
+        let document = aegis_html::parse_document(html).expect("document");
+        let mut engine = StyleEngine::new();
+        engine.add_author_css(css);
+        let element = document.element_by_id("a").expect("element");
+        let style = engine.compute_style(&document, element).expect("style");
+        (style.color, style.order)
+    };
+    let red = style("p { color: red }").0;
+    let green = Color::rgb(0, 128, 0);
+    assert_ne!(red, green);
+    // The later one of two that are equally specific.
+    assert_eq!(style(".c { color: red } .b { color: green }").0, green);
+    assert_eq!(style(".b { color: red } [title] { color: green }").0, green);
+    assert_eq!(style("[title] { color: red } .c { color: green }").0, green);
+    // The more specific one.
+    assert_eq!(style("DIV { color: green } * { color: red }").0, green);
+    assert_eq!(style("#a { color: green } .b.c[title] { color: red }").0, green);
+    assert_eq!(style("i, div.c, #z { color: green } .b, i { color: red }").0, green);
+    // Rules for other media do not count, and those after them do.
+    let css = "@media print { .b { order: 1 } } @media screen { .b { order: 2 } } .b::after { order: 3 }";
+    assert_eq!(style(css).1, 2);
+}
+
+#[test]
+fn elements_share_and_change_custom_properties() {
+    let html = "<div id=a><p id=b><i id=c></i></p></div>";
+    let document = aegis_html::parse_document(html).expect("document");
+    let mut engine = StyleEngine::new();
+    engine.add_author_css(
+        "#a { --x: 1px; --y: var(--x) 2px; --z: 3 } \
+         #b { --x: 5px; --new: var(--y) var(--x); --z: initial; --bad: var(--bad) }",
+    );
+    let properties = |id: &str| {
+        let element = document.element_by_id(id).expect("element");
+        let style = engine.compute_style(&document, element).expect("style");
+        let properties = style.custom_properties.iter();
+        let properties = properties.map(|(name, value)| format!("{name}:{}", value.trim()));
+        properties.collect::<Vec<_>>().join("; ")
+    };
+    assert_eq!(properties("a"), "--x:1px; --y:1px 2px; --z:3");
+    // Variables are replaced where they are declared.
+    assert_eq!(properties("b"), "--new:1px 2px 5px; --x:5px; --y:1px 2px");
+    assert_eq!(properties("c"), properties("b"));
+}
+
+#[test]
 fn math_functions_work_with_custom_properties() {
     let css = ":root { --gap: 10px; --side: calc(var(--gap) * 2 + 5%) }
         #x { width: calc(100% - var(--side)); height: calc(-1 * (var(--gap) - 30px));
