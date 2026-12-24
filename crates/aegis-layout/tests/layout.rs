@@ -1643,12 +1643,9 @@ fn positioned_elements_without_offsets_stay_where_they_were() {
     assert_place(menu, "", (2.0, 43.0));
 
     // On a line, and below it for a block.
-    let (x, y) = place("<span id=t>one</span><i id=a></i> two", "");
-    let (document, _, tree) = layout(
-        "<!doctype html><body><div id=box><span id=a>one</span> two</div>",
-        css,
-    );
-    let text = rect_for(&document, &tree, "a");
+    let (x, y) = place("<span>one</span><i id=a></i> two", "");
+    let html = "<!doctype html><body><div id=box><span>one</span> two</div>";
+    let text = text_rect(&layout(html, css).2, "one");
     assert_close(x, text.right());
     assert!(x > 8.0 && (y - 7.0).abs() <= 0.05);
     let (x, y) = place("one<i id=a class=block></i> two", "");

@@ -1123,7 +1123,7 @@ fn stacked_boxes_are_clipped_and_scrolled_by_their_ancestors() {
     assert_eq!(colors(&page, points), "rr..");
 
     // The clip does not apply to a box that it does not contain.
-    let css = css.replace("relative", "absolute");
+    let css = css.replace("relative", "absolute; top: 0");
     let page = renderer(html, &css, 60.0, 60.0);
     assert_eq!(colors(&page, [(25, 5), (25, 25)]), "rr");
 }
