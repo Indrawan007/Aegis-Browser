@@ -136,7 +136,7 @@ defineEvent('FocusEvent', UIEvent, { relatedTarget: null });
 defineEvent('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false });
 defineEvent('MessageEvent', Event, { data: null, origin: '', source: null });
 defineEvent('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
-defineEvent('HashChangeEvent', Event, { oldURL: '', newURL: '' });
+const HashChangeEvent = defineEvent('HashChangeEvent', Event, { oldURL: '', newURL: '' });
 const PopStateEvent = defineEvent('PopStateEvent', Event, { state: null });
 defineEvent('StorageEvent', Event, {
   key: null, oldValue: null, newValue: null, url: '', storageArea: null,

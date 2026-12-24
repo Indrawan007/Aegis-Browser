@@ -1,8 +1,21 @@
-<!DOCTYPE html><html><head><title>Berita Hari Ini</title><style>
-body { margin: 0; font-family: sans-serif; } header { background: #1b4f8f; color: white; padding: 12px 24px; position: sticky; top: 0 }
-main { width: 640px; margin: 0 auto; padding: 16px } a { color: #0b57d0 } .box { height: 120px; overflow: auto; border: 1px solid #aaa; padding: 8px }
-</style></head><body><header><b>Berita Hari Ini</b></header><main><h1>Jendela pertama</h1>
-<p><a href="two.html">Halaman kedua</a> dan <a href="#bawah">ke bagian bawah</a> dan <a href="mailto:x@y.example">surat</a>.</p>
-<div class=box><p>Kotak dengan guliran sendiri.</p><p>Baris 2</p><p>Baris 3</p><p>Baris 4</p><p>Baris 5</p></div>
-<script>for (let i = 1; i <= 40; i++) document.write; for (let i = 1; i <= 40; i++) { const p = document.createElement('p'); p.textContent = 'Paragraf ' + i + ': lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt.'; document.currentScript.parentNode.appendChild(p); }</script>
-</main><main><h2 id=bawah>Bagian bawah</h2><p>Akhir halaman.</p></main></body></html>
+<!DOCTYPE html><html><head><title>Halaman hidup</title><style>
+body { margin: 0; font-family: sans-serif; } header { background: #1b4f8f; color: white; padding: 12px 24px }
+main { width: 720px; margin: 0 auto; padding: 16px } a { color: #0b57d0 }
+button { padding: 6px 12px; background: #e8eef7; border: 1px solid #1b4f8f; color: #1b4f8f }
+#menu { display: none; border: 1px solid #aaa; background: #f5f5f5; padding: 8px 16px; width: 200px } #menu.open { display: block }
+summary { background: #eee; padding: 6px } .kartu { display: none; padding: 12px; background: #eaf6ea } .kartu.on { display: block }
+#catatan li { color: #1b6f3f }
+</style></head><body><header><b>Halaman hidup</b> &mdash; terbuka <b id=jam>0</b> detik</header><main>
+<p><button id=tombol>Menu</button></p><div id=menu><a href=two.html>Halaman kedua</a><br><a href="#bawah">Ke bawah</a></div>
+<p><button data-k=a>Kartu A</button> <button data-k=b>Kartu B</button></p>
+<div class="kartu on" id=a>Isi kartu A</div><div class=kartu id=b>Isi kartu B</div>
+<details><summary>Rincian</summary><p>Isi yang tadinya tersembunyi.</p></details>
+<p><button id=ambil>Ambil data</button></p><ul id=catatan></ul>
+<p id=bawah>Akhir halaman.</p></main>
+<script>
+const $ = (id) => document.getElementById(id); const mulai = Date.now();
+setInterval(() => { $('jam').textContent = Math.round((Date.now() - mulai) / 1000); }, 1000);
+$('tombol').addEventListener('click', () => $('menu').classList.toggle('open'));
+document.addEventListener('click', (e) => { const k = e.target.dataset.k; if (k) for (const it of document.querySelectorAll('.kartu')) it.classList.toggle('on', it.id === k); });
+$('ambil').addEventListener('click', async () => { const data = await (await fetch('data.json')).json(); for (const x of data) { const li = document.createElement('li'); li.textContent = x; $('catatan').append(li); } });
+</script></body></html>

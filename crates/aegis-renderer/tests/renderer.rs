@@ -5,8 +5,9 @@ use aegis_compositor::{DisplayItem, ImageBitmap, Rgba, decode_frame, encode_fram
 use aegis_dom::Document;
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, Viewport};
-use aegis_renderer::{ LinkedStylesheet,
-    ImageError, LoadedImage, RenderError, Renderer, decode_image, load_image, render_html,
+use aegis_renderer::{
+    ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image, load_image,
+    render_html,
 };
 use aegis_text::{FontFamily, Typeface};
 use image::{ImageFormat, RgbImage};
