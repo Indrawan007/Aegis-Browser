@@ -63,8 +63,9 @@ jobs:
       - name: window
         if: always()
         run: |
-          cargo build --release -p aegis-desktop 2>&1 | tail -30 > k.txt
-          sudo apt-get install -y xvfb xdotool imagemagick libgl1-mesa-dri libegl1 libglx-mesa0 libxkbcommon-x11-0 > /dev/null 2>&1
+          cargo build --release -p aegis-desktop 2>&1 | grep -A8 -E '^(warning|error)' > k.txt || true
+          cargo run --release -p aegis-page --example diagtime -- https://news.ycombinator.com https://en.wikipedia.org/wiki/Makassar https://www.detik.com https://www.rust-lang.org https://doc.rust-lang.org/book/ch03-02-data-types.html 2>&1 | grep -v Compiling >> k.txt
+          sudo apt-get install -y openbox wmctrl xvfb xdotool imagemagick libgl1-mesa-dri libegl1 libglx-mesa0 libxkbcommon-x11-0 > /dev/null 2>&1
           pip install --break-system-packages pillow
           bash .github/win.sh target/release/aegis-desktop >> k.txt 2>&1 || true
           ls -l target/release/aegis-desktop wshot*.png >> k.txt
@@ -74,13 +75,73 @@ jobs:
           from PIL import Image
           for f in glob.glob('wshot*.png'):
               Image.open(f).convert('RGB').quantize(16).save(f, optimize=True)"
-          for i in 1 2 3 4 5 6 7 8 9; do base64 -w0 wshot$i.png > w$i.b; done
-      - run: python3 .github/emit.py shot1png w1.b
-      - run: python3 .github/emit.py shot2png w2.b
-      - run: python3 .github/emit.py shot3png w3.b
-      - run: python3 .github/emit.py shot4png w4.b
-      - run: python3 .github/emit.py shot5png w5.b
-      - run: python3 .github/emit.py shot6png w6.b
-      - run: python3 .github/emit.py shot7png w7.b
-      - run: python3 .github/emit.py shot8png w8.b
-      - run: python3 .github/emit.py shot9png w9.b
+          for i in 1 2 3 4 5 6 7; do base64 -w0 wshot$i.png > w$i.b; done
+      - run: python3 .github/emit.py shot1png w1.b 0
+      - run: python3 .github/emit.py shot1bpng w1.b 1
+      - run: python3 .github/emit.py shot1cpng w1.b 2
+      - run: python3 .github/emit.py shot1dpng w1.b 3
+      - run: python3 .github/emit.py shot2png w2.b 0
+      - run: python3 .github/emit.py shot2bpng w2.b 1
+      - run: python3 .github/emit.py shot2cpng w2.b 2
+      - run: python3 .github/emit.py shot2dpng w2.b 3
+      - run: python3 .github/emit.py shot3png w3.b 0
+      - run: python3 .github/emit.py shot3bpng w3.b 1
+      - run: python3 .github/emit.py shot3cpng w3.b 2
+      - run: python3 .github/emit.py shot3dpng w3.b 3
+      - run: python3 .github/emit.py shot4png w4.b 0
+      - run: python3 .github/emit.py shot4bpng w4.b 1
+      - run: python3 .github/emit.py shot4cpng w4.b 2
+      - run: python3 .github/emit.py shot4dpng w4.b 3
+      - run: python3 .github/emit.py shot5png w5.b 0
+      - run: python3 .github/emit.py shot5bpng w5.b 1
+      - run: python3 .github/emit.py shot5cpng w5.b 2
+      - run: python3 .github/emit.py shot5dpng w5.b 3
+      - run: python3 .github/emit.py shot6png w6.b 0
+      - run: python3 .github/emit.py shot6bpng w6.b 1
+      - run: python3 .github/emit.py shot6cpng w6.b 2
+      - run: python3 .github/emit.py shot6dpng w6.b 3
+      - run: python3 .github/emit.py shot7png w7.b 0
+      - run: python3 .github/emit.py shot7bpng w7.b 1
+      - run: python3 .github/emit.py shot7cpng w7.b 2
+      - run: python3 .github/emit.py shot7dpng w7.b 3
+  sites:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {n: 2, u: "760 500 https://example.com"}
+          - {n: 3, u: "900 900 https://news.ycombinator.com"}
+          - {n: 4, u: "1000 900 https://en.wikipedia.org/wiki/Jakarta"}
+          - {n: 5, u: "1000 800 https://www.rust-lang.org"}
+          - {n: 7, u: "1100 800 https://vuejs.org"}
+          - {n: 8, u: "1100 800 https://www.detik.com"}
+          - {n: 9, u: "1100 800 https://www.kompas.com"}
+          - {n: 6, u: "1200 800 https://doc.rust-lang.org/book/ch03-02-data-types.html"}
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {shared-key: sites}
+      - name: site
+        run: |
+          pip install --break-system-packages pillow
+          mkdir -p /tmp/keep; cp .github/*.py /tmp/keep
+          cargo build -q -p aegis-snapshot; cp target/debug/aegis-snapshot /tmp/keep/new
+          git checkout -q origin/main; cargo build -q -p aegis-snapshot; cp target/debug/aegis-snapshot /tmp/keep/old
+          set -- ${{ matrix.u }}; n=${{ matrix.n }}
+          for v in old new; do
+            flag=;
+            (time timeout 100 /tmp/keep/$v $flag --width $1 --height $2 $3 shot$n.png) > o.txt 2>&1 || true
+            echo "== $v"; cut -c1-300 o.txt | tail -25
+            for w in Error budget image tracker sandbox panicked; do echo "N $w $(grep -c $w o.txt)"; done
+            cp shot$n.png /tmp/keep/$v.png || true
+          done > sites.txt
+          python3 -c "
+          from PIL import Image, ImageChops
+          a,b=[Image.open('/tmp/keep/%s.png'%v).convert('RGB') for v in ('old','new')]
+          print('DIFF',a.size,b.size,ImageChops.difference(a,b).getbbox() if a.size==b.size else 'size')" >> sites.txt 2>&1 || true
+          python3 /tmp/keep/emit.py site$n sites.txt; python3 /tmp/keep/q.py; true || base64 -w0 shot$n.png > shot.b

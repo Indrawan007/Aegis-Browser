@@ -721,12 +721,13 @@ fn links_are_found_and_can_be_followed() {
 fn stopped_pages_do_not_answer() {
     let server = Server::page("<p>text</p>");
     let stopper = Stopper::default();
-    let mut page = session()
-        .open(&server.url(), SIZE, &stopper)
-        .expect("page");
+    let mut page = session().open(&server.url(), SIZE, &stopper).expect("page");
     stopper.stop();
     assert!(page.link_at(5, 5).is_err());
-    assert!(page.change_view(ViewChange::ScrollTo { x: 0, y: 0 }).is_err());
+    assert!(
+        page.change_view(ViewChange::ScrollTo { x: 0, y: 0 })
+            .is_err()
+    );
 }
 
 #[test]
