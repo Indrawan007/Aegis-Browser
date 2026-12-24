@@ -23,6 +23,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # Release builds have no way around the sandbox.
+      - name: Test the sandbox in a release build
+        run: cargo test --release -p aegis-security -p aegis-snapshot
 
   deny:
     name: dependency policy

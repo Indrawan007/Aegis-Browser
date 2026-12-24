@@ -6,9 +6,12 @@
 //! decoding is bounded by [`codec::MAX_FRAME_BYTES`] before any allocation of
 //! the payload.
 
+pub mod channel;
 pub mod codec;
 pub mod message;
+pub mod page;
 
+pub use channel::Channel;
 pub use codec::{MAX_FRAME_BYTES, decode_frame, encode_frame, validate_frame_envelope};
 pub use message::{
     BeginFrame, BrowserToRenderer, CommitNavigation, CompositorFrameMeta, ConsoleLevel,

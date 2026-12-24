@@ -75,6 +75,7 @@ fn options() -> SnapshotOptions {
     SnapshotOptions {
         width: 200,
         height: 150,
+        page_program: env!("CARGO_BIN_EXE_aegis-snapshot").into(),
         ..SnapshotOptions::default()
     }
 }
@@ -267,27 +268,41 @@ fn rejects_unsupported_input() {
 }
 
 #[test]
-fn command_refuses_to_run_unsandboxed_unless_a_debug_build_opts_in() {
+fn command_writes_an_image_and_only_debug_builds_can_leave_out_the_sandbox() {
     let server = Server::page("<html><body>hello</body></html>");
     let dir = tempfile::tempdir().expect("tempdir");
-    let output = dir.path().join("page.png");
-    let run = |flags: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_aegis-snapshot"))
+    let run = |name: &str, flags: &[&str]| {
+        let output = dir.path().join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_aegis-snapshot"))
             .args(flags)
             .arg(server.url().as_str())
             .arg(&output)
             .status()
-            .expect("run")
-            .success()
+            .expect("run");
+        assert_eq!(output.exists(), status.success());
+        std::fs::read(output).ok()
     };
 
-    assert!(!run(&[]));
-    assert!(server.requests().is_empty());
-    assert!(!output.exists());
+    let image = run("sandbox.png", &[]).expect("an image");
+    assert_eq!(server.requests().len(), 1);
+    let opted_out = run("no-sandbox.png", &["--no-sandbox"]);
+    assert_eq!(opted_out, cfg!(debug_assertions).then_some(image));
+    assert_eq!(
+        server.requests().len(),
+        1 + usize::from(cfg!(debug_assertions))
+    );
+}
 
-    let opted_in = run(&["--no-sandbox"]);
-    assert_eq!(opted_in, cfg!(debug_assertions));
-    assert_eq!(output.exists(), cfg!(debug_assertions));
+#[test]
+fn nothing_is_loaded_without_a_page_process() {
+    let server = Server::page("<html><body>hello</body></html>");
+    let options = SnapshotOptions {
+        page_program: "/bin/false".into(),
+        ..options()
+    };
+    let result = snapshot(&server.url(), &options);
+    assert!(matches!(result, Err(SnapshotError::Ipc(_))), "{result:?}");
+    assert!(server.requests().is_empty());
 }
 
 #[test]

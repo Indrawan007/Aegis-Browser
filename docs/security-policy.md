@@ -28,7 +28,9 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 
 ## 4. IPC
 
-- Semua pesan memakai tipe dari `aegis-ipc`; tidak ada byte bebas antar-proses.
+- Semua pesan memakai tipe dari `aegis-ipc`. Byte mentah (body, pixel) hanya boleh mengikuti pesan bertipe
+  lewat `Channel`, dengan batas ukuran per jenis pesan.
+- Browser memeriksa ulang setiap permintaan renderer: policy, CORS, cookie, header, dan batas jumlah.
 - Frame memiliki batas ukuran (`MAX_FRAME_BYTES`) dan panjang divalidasi sebelum decode.
 - Identitas pengirim diambil dari channel, bukan dari field pesan; handshake memeriksa versi dan `renderer_id`/`site_instance`.
 - Payload tidak boleh berisi path, pointer, atau file descriptor mentah.
@@ -37,8 +39,12 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 ## 5. Sandbox
 
 - Profil minimum: renderer tanpa network/profile FS; network tanpa profile FS; GPU tanpa network/profile FS.
-- Implementasi sandbox berada di balik `aegis_security::sandbox::SandboxEnforcer`.
-- `UnsupportedSandbox` selalu mengembalikan error. Caller tidak boleh mengabaikan error tersebut.
+- Implementasi sandbox berada di balik `aegis_security::SandboxEnforcer`. `LinuxSandbox` baru punya
+  profil renderer; profil lain mengembalikan error. Caller tidak boleh mengabaikan error tersebut.
+- Proses renderer menutup sandbox **sebelum** menerima konten web, lalu memeriksa bahwa membuka file dan
+  memakai jaringan benar-benar ditolak. Jika tidak, browser tidak memuat apa pun.
+- Filter seccomp adalah allowlist: syscall yang tidak terdaftar ditolak. Menambah syscall memerlukan alasan
+  di kode dan test di `crates/aegis-security/tests/sandbox.rs`.
 - Build release tidak boleh menyediakan opsi untuk menonaktifkan sandbox.
 - Mode `--no-sandbox` hanya untuk debug dan harus menampilkan peringatan.
 
