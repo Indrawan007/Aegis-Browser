@@ -15,9 +15,9 @@ $B --profile /tmp/p1 localhost:8000/fit.html > win.log 2>&1 &
 P=$!
 max; t 1; kill $P; sleep 1
 $B --profile /tmp/p2 https://www.kompas.com > win.log 2>&1 &
-T=$SECONDS; for i in $(seq 1 90); do sleep 1; case "$(xdotool getactivewindow getwindowname)" in *Kompas*|*KOMPAS*) break;; esac; done; echo "window after $((SECONDS-T)) s"; max; sleep 5; t 2; k Next; sleep 2; t 3; cut -c1-300 win.log | tail -5
+T=$SECONDS; for i in $(seq 1 90); do sleep 1; case "$(xdotool getactivewindow getwindowname)" in *Kompas*|*KOMPAS*) break;; esac; done; echo "window after $((SECONDS-T)) s"; max; sleep 5; t 2; xdotool mousemove 550 723; sleep 0.3; xdotool click 1; sleep 1; k Next; sleep 3; t 3; k Next; sleep 3; t 6; cut -c1-300 win.log | tail -5
 python3 -c "
 from PIL import Image
-i=Image.open('/tmp/kompas.png'); print(i.size); i.crop((0,0,1100,1600)).resize((550,800)).save('wshot4.png')
-0 and i.crop((0,1600,1100,3200)).resize((550,800)).save('wshot5.png')
-i=Image.open('/tmp/detik.png'); print(i.size); i.crop((0,0,1100,1600)).resize((550,800)).save('wshot5.png')"
+i=Image.open('/tmp/kompas.png'); print(i.size); i.crop((0,0,1100,1600)).resize((660,960),Image.LANCZOS).save('wshot4.png')
+0 and i.crop((0,1600,1100,3200)).resize((660,960),Image.LANCZOS).save('wshot5.png')
+i=Image.open('/tmp/detik.png'); print(i.size); i.crop((0,0,1100,1600)).resize((660,960),Image.LANCZOS).save('wshot5.png')"

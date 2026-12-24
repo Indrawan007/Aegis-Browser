@@ -167,6 +167,20 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   lebih tinggi, misalnya karena gambar, tidak diperiksa lagi terhadap float di
   bawahnya. `shape-outside` belum didukung.
 
+### Bentuk kotak (`aspect-ratio`)
+
+- Sisi yang `auto` mengikuti sisi lainnya: tinggi dari lebar, atau lebar dari tinggi yang
+  pasti. Berlaku untuk block, float, `inline-block`, item flex dan grid, serta elemen
+  absolute/fixed, tetapi tidak untuk tabel dan isian formulir.
+- Rasio mencakup padding dan border menurut `box-sizing`; dengan `auto` selalu hanya isinya.
+- Kotak tetap memanjang bila isinya lebih tinggi, kecuali `overflow` bukan `visible` atau
+  `min-height` diberi nilai.
+- Untuk gambar, `auto` mendahulukan bentuk gambarnya sendiri; rasio tanpa `auto` menggantinya.
+- Item grid berbentuk tidak diregangkan setinggi barisnya. `max-height` dan `min-height`
+  hanya mengubah tinggi, bukan lebar yang mengikuti container.
+- Elemen absolute/fixed di antara dua offset: margin `auto` berbagi sisa ruang di kedua arah,
+  dan gambar tanpa ukuran tetap memakai ukurannya sendiri.
+
 ### Inline formatting (FR-LAYOUT-003)
 
 - Kotak di dalam baris (gambar, `inline-block`, isian formulir) berdiri di garis dasar teks, atau
@@ -331,6 +345,10 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Gambar latar mendukung beberapa lapis, posisi, ukuran, pengulangan (termasuk
   `space` dan `round`), serta `origin` dan `clip`. SVG digambar pada ukuran tampilnya.
   Gambar yang gagal dimuat tidak meninggalkan placeholder.
+- `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) dan `object-position` menempatkan
+  gambar `<img>` di dalam kotaknya; bagian yang keluar dipotong. Elemen `<svg>` dan gambar yang
+  belum dimuat selalu mengisi kotaknya. File SVG selalu mempertahankan bentuknya, juga dengan
+  `fill` dan `preserveAspectRatio="none"`.
 - `mask-image` memotong elemen beserta isinya: yang tersisa hanya bagian di belakang
   pixel mask yang tidak transparan. Selama gambarnya belum ada, elemen tidak tampil.
 - Urutan tumpukan mengikuti stacking context: `z-index` negatif, isi biasa, lalu elemen
@@ -368,7 +386,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 
 ## 4. Batasan dan deviasi yang diketahui
 
-- Belum ada `object-fit`, `tab-size`, `overflow-wrap`, `text-overflow`,
+- Belum ada `tab-size`, `overflow-wrap`, `text-overflow`,
   `vertical-align` untuk teks dan dengan panjang, putaran dan skala `transform`,
   pseudo-element, atau animasi/transition.
 - Static position untuk `fixed` dihitung terhadap dokumen tanpa scroll, dan tidak

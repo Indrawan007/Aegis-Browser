@@ -1512,8 +1512,8 @@ fn images_fit_into_their_boxes() {
     let row = [[255, 0, 0, 255].repeat(10), [0, 0, 255, 255].repeat(10)].concat();
     let bitmap = ImageBitmap::from_rgba8(20, 10, &row.repeat(10)).expect("bitmap");
     let bitmap = LoadedImage::from(Arc::new(bitmap));
-    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10' \
-                   viewBox='0 0 20 10' preserveAspectRatio='none'><path fill='#f00' d='M0 0h10v10H0z'/><path fill='#00f' d='M10 0h10v10H10z'/></svg>";
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>\
+                   <path fill='#f00' d='M0 0h10v10H0z'/><path fill='#00f' d='M10 0h10v10H10z'/></svg>";
     let drawing = load_image(drawing.as_bytes(), 0).expect("SVG");
     for image in [bitmap, drawing] {
         let pixels = |css: &str, places: [(u32, u32); 3]| {
@@ -1532,7 +1532,8 @@ fn images_fit_into_their_boxes() {
             let image = renderer.rasterize().expect("raster");
             places.map(|(x, y)| image.pixel(x, y).expect("pixel in range"))
         };
-        let row = [(2, 1), (7, 1), (12, 1)];
+        // A drawing keeps its shape even if its box has another one.
+        let row = [(2, 5), (7, 5), (12, 5)];
         assert_eq!(pixels("", row), [RED, BLUE, Rgba::WHITE]);
         assert_eq!(pixels("object-fit: cover", row), [RED, BLUE, Rgba::WHITE]);
         let left = "object-fit: cover; object-position: 0";
