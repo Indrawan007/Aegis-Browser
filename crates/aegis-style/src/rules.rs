@@ -168,8 +168,8 @@ impl IndexedDeclaration<'_> {
     pub(crate) fn common_values(&self) -> Option<&LonghandValues> {
         let values = self.values.get_or_init(|| {
             let Declaration { name, value, .. } = self.declaration;
-            let depends = contains_var_function(value)
-                || physical_declarations(name, value, false).is_some();
+            let depends =
+                contains_var_function(value) || physical_declarations(name, value, false).is_some();
             (!depends).then(|| longhand_values(name, value, self.base).unwrap_or_default())
         });
         values.as_ref()

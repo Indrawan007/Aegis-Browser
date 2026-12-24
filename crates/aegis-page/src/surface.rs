@@ -17,8 +17,6 @@ use crate::measure;
 use crate::process::{Browser, RenderFailure};
 use crate::view::{scroll_to_fragment, scroll_to_node};
 
-pub(crate) static START: std::sync::LazyLock<std::time::Instant> =
-    std::sync::LazyLock::new(std::time::Instant::now);
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
 const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
@@ -332,20 +330,9 @@ impl PageLayout for Surface {
                 }
                 // After an error, everything remains to be done, and the page fails
                 // when it is drawn.
-                let t = std::time::Instant::now();
-                let mut u = None;
                 if self.load_files().is_ok() {
-                    u = self.renderer.update_layout().ok();
-                    self.warnings.push(format!("DIAG {}", self.renderer.diag));
+                    let _ = self.renderer.update_layout();
                 }
-                let x = u.unwrap_or_default();
-                self.warnings.push(format!(
-                    "DIAG nodes {nodes} {:?} at {:?} styles {} layout {}",
-                    t.elapsed(),
-                    START.elapsed(),
-                    x.restyled,
-                    x.relaid_out
-                ));
             }
         }
         self.swap_document(document);

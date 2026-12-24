@@ -1149,7 +1149,13 @@ fn substitute_vars_raw(
                 }
                 if stack.iter().any(|entry| entry == &var_name) {
                     let fallback = fallback?;
-                    out.extend(substitute_vars_raw(fallback, known, cache, stack, depth + 1)?);
+                    out.extend(substitute_vars_raw(
+                        fallback,
+                        known,
+                        cache,
+                        stack,
+                        depth + 1,
+                    )?);
                 } else if known.own.contains_key(var_name.as_str())
                     || known.inherited.contains_key(&var_name)
                 {
@@ -1157,7 +1163,13 @@ fn substitute_vars_raw(
                     out.extend(parse_component_values(&resolved));
                 } else {
                     let fallback = fallback?;
-                    out.extend(substitute_vars_raw(fallback, known, cache, stack, depth + 1)?);
+                    out.extend(substitute_vars_raw(
+                        fallback,
+                        known,
+                        cache,
+                        stack,
+                        depth + 1,
+                    )?);
                 }
             }
             ComponentValue::Function { name, arguments } => {

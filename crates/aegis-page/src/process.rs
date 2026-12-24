@@ -362,12 +362,7 @@ impl OpenPage {
         let new_surface = || Surface::new(&page.url, viewport, browser);
         let script_surface = Rc::new(RefCell::new(new_surface()));
         context.set_layout(Rc::clone(&script_surface) as Rc<RefCell<dyn PageLayout>>);
-        std::sync::LazyLock::force(&crate::surface::START);
         run_scripts(&mut context, browser, &script_surface)?;
-        script_surface.borrow_mut().warnings.push(format!(
-            "DIAG scripts done {:?}",
-            crate::surface::START.elapsed()
-        ));
 
         let mut open = Self {
             address: page.url.clone(),
@@ -508,9 +503,6 @@ impl OpenPage {
             self.run_new_scripts()?;
             self.surface.load_files()?;
             has_changed |= self.surface.draw(self.context.take_scroll_request())?;
-            self.surface
-                .warnings
-                .push(format!("DIAG drawn {:?}", crate::surface::START.elapsed()));
             for file in self.surface.take_loaded() {
                 self.with_scripts(|context| match file {
                     LoadedFile::Image(node, size) => context.finish_image(node, size),
