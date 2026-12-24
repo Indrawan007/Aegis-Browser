@@ -401,26 +401,44 @@ impl<'a> Builder<'a> {
         let edges = resolve_edges(&style, containing.rect.width);
         let mut margin = edges.margin;
 
+        let own_height = forced_content_height.or_else(|| {
+            content_height(
+                &style,
+                &style.height,
+                containing.definite_height,
+                containing.rect.width,
+            )
+        });
         let replaced_size = replaced.then(|| {
             self.replaced_size(
                 element,
                 &style,
                 containing.rect.width,
                 forced_content_width,
-                forced_content_height.or_else(|| {
-                    content_height(
-                        &style,
-                        &style.height,
-                        containing.definite_height,
-                        containing.rect.width,
-                    )
-                }),
+                own_height,
             )
         });
         let table = if !replaced && matches!(style.display, Display::Table | Display::InlineTable) {
             Some(self.build_table(element, &style)?)
         } else {
             None
+        };
+        let shape = Shape::of(&style, containing.rect.width).filter(|_| !replaced);
+        let width_from_height = match (shape, own_height) {
+            (Some(shape), Some(height))
+                if forced_content_width.is_none() && style.width == Size::Auto =>
+            {
+                Some(self.shaped_width(
+                    element,
+                    &style,
+                    shape,
+                    height,
+                    containing.definite_height,
+                    containing.rect.width,
+                    depth + 1,
+                )?)
+            }
+            _ => None,
         };
         let unlimited_width = if let Some((width, _)) = replaced_size {
             finite_extent(width)
@@ -430,6 +448,8 @@ impl<'a> Builder<'a> {
         } else if let Some(width) = forced_content_width {
             finite_extent(width)
         } else if let Some(width) = content_width(&style, &style.width, containing.rect.width) {
+            finite_extent(width)
+        } else if let Some(width) = width_from_height {
             finite_extent(width)
         } else if self.is_button(element)?
             && !matches!(style.position, Position::Absolute | Position::Fixed)
@@ -464,12 +484,15 @@ impl<'a> Builder<'a> {
         });
 
         // A block narrower than its container is placed by `auto` margins.
-        let fills_container =
-            !replaced && style.width == Size::Auto && content_width >= unlimited_width;
+        let fills_container = !replaced
+            && style.width == Size::Auto
+            && width_from_height.is_none()
+            && content_width >= unlimited_width;
         let mut shift = 0.0;
         if forced_content_width.is_none()
             && !fills_container
             && is_block_level_display(style.display)
+            && !matches!(style.position, Position::Absolute | Position::Fixed)
         {
             let auto_left = matches!(style.margin_left, MarginValue::Auto);
             let auto_right = matches!(style.margin_right, MarginValue::Auto);
@@ -539,15 +562,11 @@ impl<'a> Builder<'a> {
                 .map_or(height, |max_height| height.min(max_height))
                 .max(min_height)
         };
-        let mut specified_height = forced_content_height
-            .or_else(|| {
-                content_height(
-                    &style,
-                    &style.height,
-                    containing.definite_height,
-                    containing.rect.width,
-                )
-            })
+        let height_from_width = shape
+            .filter(|_| own_height.is_none())
+            .map(|shape| shape.height(content_width));
+        let mut specified_height = own_height
+            .or(height_from_width)
             .map(|height| finite_extent(limit(height)));
         let child_content = ContainingBlock {
             rect: Rect::new(content_x, content_y, content_width, 0.0),
@@ -590,6 +609,14 @@ impl<'a> Builder<'a> {
         if let Some(outer) = outer_floats {
             let own = std::mem::replace(&mut self.floats, outer);
             layout_height = layout_height.max(own.height_below(content_y));
+        }
+        if height_from_width.is_some()
+            && style.overflow_y == Overflow::Visible
+            && style.min_height == Size::Auto
+        {
+            // Unless it is told otherwise, a shape is no smaller than its content.
+            specified_height =
+                specified_height.map(|height| height.max(finite_extent(limit(layout_height))));
         }
         let content_height = specified_height.unwrap_or_else(|| match kind {
             // Its height is limited together with its width.
@@ -1402,9 +1429,43 @@ impl<'a> Builder<'a> {
                 } else {
                     style.overflow_y == Overflow::Visible
                 };
+            // An item that is as high as the line has a width that fits its shape.
+            let is_stretched = row
+                && basis.is_none()
+                && container_style.flex_wrap == FlexWrap::NoWrap
+                && style.height == Size::Auto
+                && resolve_align(style.align_self, container_style.align_items)
+                    == AlignItems::Stretch;
+            let stretched_height = content
+                .definite_height
+                .filter(|_| is_stretched)
+                .map(|height| finite_nonneg(height - cross_edges));
+            let stretched_width = match stretched_height {
+                Some(height) if self.is_replaced(&style, child)? => {
+                    let is_drawn = self.control_kind(child).is_none();
+                    is_drawn.then(|| {
+                        self.replaced_size(child, &style, available_width, None, Some(height))
+                            .0
+                    })
+                }
+                Some(height) => match Shape::of(&style, available_width) {
+                    Some(shape) => Some(self.shaped_width(
+                        child,
+                        &style,
+                        shape,
+                        height,
+                        content.definite_height,
+                        available_width,
+                        depth + 1,
+                    )?),
+                    None => None,
+                },
+                None => None,
+            };
             let content_main = if row {
                 match basis {
                     Some(_) => None,
+                    None if stretched_width.is_some() => stretched_width,
                     None => Some(self.intrinsic_width(child, available_width, depth + 1)?),
                 }
             } else if basis.is_none() || needs_minimum && specified_main.is_none() {
@@ -1432,6 +1493,7 @@ impl<'a> Builder<'a> {
             } else if row {
                 self.smallest_width(child, depth + 1)?
                     .min(specified_main.unwrap_or(f32::INFINITY))
+                    .min(stretched_width.unwrap_or(f32::INFINITY))
             } else {
                 content_main
                     .filter(|_| specified_main.is_none())
@@ -1751,8 +1813,10 @@ impl<'a> Builder<'a> {
                     } else {
                         None
                     };
+                    let has_shape = Shape::of(&item.style, column_width).is_some();
                     let stretch_vertical = align == AlignItems::Stretch
-                        && (anonymous_text || (item.style.height == Size::Auto && !replaced));
+                        && (anonymous_text
+                            || (item.style.height == Size::Auto && !replaced && !has_shape));
                     let forced_height = if stretch_vertical {
                         Some((row_height - edges.vertical_outer()).max(0.0))
                     } else {
@@ -2006,8 +2070,36 @@ impl<'a> Builder<'a> {
         if self.is_replaced(&style, element)? {
             return Ok(self.replaced_size(element, &style, available, None, None).0);
         }
+        if let Some(shape) = Shape::of(&style, available)
+            && let Some(height) = content_height(&style, &style.height, None, available)
+        {
+            let width =
+                self.shaped_width(element, &style, shape, height, None, available, depth)?;
+            return Ok(limit_width(width, &style, available));
+        }
         let widths = self.content_widths(element, depth)?;
         Ok(limit_width(widths.max, &style, available))
+    }
+
+    /// The content width that follows from the content height of a box with an
+    /// `aspect-ratio`.
+    #[allow(clippy::too_many_arguments)]
+    fn shaped_width(
+        &mut self,
+        element: NodeId,
+        style: &ComputedStyle,
+        shape: Shape,
+        height: f32,
+        height_basis: Option<f32>,
+        width_basis: f32,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
+        let width = shape.width(limit_height(height, style, height_basis, width_basis));
+        if style.overflow_x != Overflow::Visible || style.min_width != Size::Auto {
+            return Ok(width);
+        }
+        // Unless it is told otherwise, a shape is no smaller than its content.
+        Ok(width.max(self.content_widths(element, depth)?.min))
     }
 
     /// The content height of an element, found by laying it out and discarding
@@ -2138,24 +2230,32 @@ impl<'a> Builder<'a> {
             .images
             .get(&element)
             .map(|size| (size.width, size.height));
-        // Without the image, its attributes still tell the shape.
-        let ratio = natural
-            .or_else(|| self.view_box_size(element))
-            .or_else(|| {
-                Some((
-                    self.number_attribute(element, "width")?,
-                    self.number_attribute(element, "height")?,
-                ))
+        let of_content = |(width, height): (f32, f32)| {
+            let ratio = width / height;
+            (ratio.is_finite() && ratio > 0.0).then_some(Shape {
+                ratio,
+                extra: (0.0, 0.0),
             })
-            .filter(|(width, height)| *width > 0.0 && *height > 0.0)
-            .map(|(width, height)| width / height);
+        };
+        let own_shape = natural
+            .or_else(|| self.view_box_size(element))
+            .and_then(of_content);
+        let styled_shape = Shape::of(style, container_width);
+        let is_styled = styled_shape.is_some() && (own_shape.is_none() || !style.aspect_ratio.auto);
+        let shape = if is_styled { styled_shape } else { own_shape }.or_else(|| {
+            // Without the image, its attributes still tell the shape.
+            of_content((
+                self.number_attribute(element, "width")?,
+                self.number_attribute(element, "height")?,
+            ))
+        });
         let (natural_width, natural_height) = natural.unwrap_or(DEFAULT);
 
         let width = width.or_else(|| content_width(style, &style.width, container_width));
         let height = height.or_else(|| content_height(style, &style.height, None, container_width));
         let limit_height = |height| limit_height(height, style, None, container_width);
-        let used_width = width.unwrap_or(match (height, ratio) {
-            (Some(height), Some(ratio)) => limit_height(height) * ratio,
+        let used_width = width.unwrap_or(match (height, shape) {
+            (Some(height), Some(shape)) => shape.width(limit_height(height)),
             // A drawing with a shape but no size fills its container.
             (None, Some(_)) if container_width > 0.0 && self.view_box_size(element).is_some() => {
                 container_width
@@ -2163,20 +2263,18 @@ impl<'a> Builder<'a> {
             _ => natural_width,
         });
         let mut used_width = limit_width(used_width, style, container_width);
-        let ratio = ratio.filter(|_| {
-            natural.is_some() || width.is_some() || self.view_box_size(element).is_some()
-        });
+        let shape = shape.filter(|_| own_shape.is_some() || is_styled || width.is_some());
         let used_height = if let Some(height) = height {
             limit_height(height)
         } else {
-            let natural_height = ratio.map_or(natural_height, |ratio| used_width / ratio);
+            let natural_height = shape.map_or(natural_height, |shape| shape.height(used_width));
             let limited = limit_height(natural_height);
-            if let Some(ratio) = ratio
+            if let Some(shape) = shape
                 && width.is_none()
                 && limited != natural_height
             {
                 // Keep the shape of an image that is too high.
-                used_width = limit_width(limited * ratio, style, container_width);
+                used_width = limit_width(shape.width(limited), style, container_width);
             }
             limited
         };
@@ -2248,6 +2346,7 @@ impl<'a> Builder<'a> {
             edges.border.top + edges.padding.top == 0.0,
             edges.border.bottom + edges.padding.bottom == 0.0
                 && style.height == Size::Auto
+                && style.aspect_ratio.value().is_none()
                 && matches!(style.min_height, Size::Auto | Size::Px(0.0))
                 && style.clear_after == Clear::None,
         ))
@@ -2439,6 +2538,43 @@ fn box_sizing_extra(style: &ComputedStyle, width_basis: f32) -> Edges<f32> {
         border.bottom + padding.bottom,
         border.left + padding.left,
     )
+}
+
+/// How the sides of a box depend on each other: `aspect-ratio`, or the shape of an
+/// image.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    /// Width divided by height.
+    ratio: f32,
+    /// Horizontal and vertical padding and border that the ratio includes.
+    extra: (f32, f32),
+}
+
+impl Shape {
+    /// The shape that a stylesheet gives to a box.
+    fn of(style: &ComputedStyle, width_basis: f32) -> Option<Self> {
+        let ratio = style.aspect_ratio.value()?;
+        if matches!(style.display, Display::Table | Display::InlineTable) {
+            return None;
+        }
+        let extra = if style.aspect_ratio.auto {
+            (0.0, 0.0)
+        } else {
+            let extra = box_sizing_extra(style, width_basis);
+            (extra.horizontal(), extra.vertical())
+        };
+        Some(Self { ratio, extra })
+    }
+
+    /// The content width of a box with this content height.
+    fn width(self, height: f32) -> f32 {
+        finite_extent((height + self.extra.1) * self.ratio - self.extra.0)
+    }
+
+    /// The content height of a box with this content width.
+    fn height(self, width: f32) -> f32 {
+        finite_extent((width + self.extra.0) / self.ratio - self.extra.1)
+    }
 }
 
 /// The content width that `size`, one of the widths in `style`, stands for.

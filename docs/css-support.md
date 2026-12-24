@@ -80,7 +80,8 @@ Didukung:
   (`[a]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, flag `i`).
 - Combinator descendant, child (`>`), next-sibling (`+`), subsequent-sibling
   (`~`).
-- Pseudo-class: `:root`, `:empty`, `:first-child`, `:last-child`,
+- Pseudo-class: `:root`, `:scope` (elemen tempat `querySelector`, `matches`, atau `closest`
+  dimulai; di stylesheet sama dengan `:root`), `:empty`, `:first-child`, `:last-child`,
   `:only-child`, `:first-of-type`, `:last-of-type`, `:only-of-type`,
   `:nth-child`, `:nth-last-child`, `:nth-of-type`, `:nth-last-of-type`
   (`odd`/`even`/`An+B`), `:not`, `:is`, `:where`, `:link`, `:checked`,
@@ -146,11 +147,13 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 - Tumpukan: `z-index`, `visibility` (`collapse` sama dengan `hidden`), `opacity`,
   `translate`, dan dari `transform` hanya fungsi geser (`translate*()` dan `matrix()`).
   Fungsi lain sah tetapi tidak berpengaruh, dan geseran sesudahnya diabaikan.
-- Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `width`,
+- Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `inset`, `width`,
   `height`, `min-width`, `max-width`, `min-height`, `max-height`, `box-sizing`,
   `margin` (+ longhand), `padding` (+ longhand), `border`,
   `border-top/right/bottom/left`,
   `border-width`, `border-style`, `border-color` (+ longhand per sisi).
+- Bentuk: `aspect-ratio` (`auto`, rasio, atau keduanya), `object-fit`, dan
+  `object-position`.
 - Font/text: `font-family`, `font-size`, `font-weight`, `font-style`,
   `line-height`, `font` shorthand, `white-space`, `text-align`, `direction`, `unicode-bidi`,
   `text-decoration`/
@@ -252,7 +255,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
 - **Selector:** belum ada `:has()`, `:nth-child(An+B of S)`, namespace selector
   (`ns|tag`), `:hover`, `:active`, atau `:target`. Pseudo-element tidak pernah
   match, kecuali untuk clearfix. Specificity `:is()`/`:not()` dihitung dari AST saat parse.
-- **Media query:** hanya fitur yang tercantum; `aspect-ratio`, `resolution`,
+- **Media query:** hanya fitur yang tercantum; fitur `aspect-ratio`, `resolution`,
   `hover`, `prefers-reduced-motion`, dan range syntax pada fitur selain
   width/height belum didukung. Panjang di media feature di-resolve dengan
   konteks tetap 16px (bukan font/viewport aktual), sehingga unit relatif di

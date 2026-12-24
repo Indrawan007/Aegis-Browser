@@ -1680,3 +1680,128 @@ fn positioned_elements_keep_their_longest_word() {
     assert!(width("word") > 10.0);
     assert_close(width("a"), width("word"));
 }
+
+#[test]
+fn boxes_can_have_a_shape() {
+    let size = |css: &str, content: &str| {
+        let html = format!("<!doctype html><body style='margin:0'><div id=a>{content}</div>");
+        let (document, _, tree) = layout(&html, &format!("#a {{ {css} }} p {{ margin: 0 }}"));
+        let rect = rect_for(&document, &tree, "a");
+        (rect.width, rect.height)
+    };
+    assert_eq!(size("aspect-ratio: 2", ""), (800.0, 400.0));
+    assert_eq!(size("aspect-ratio: 16/9; width: 160px", ""), (160.0, 90.0));
+    assert_eq!(size("aspect-ratio: 2; height: 50px", ""), (100.0, 50.0));
+    let both = "aspect-ratio: 2; width: 30px; height: 50px";
+    assert_eq!(size(both, ""), (30.0, 50.0));
+    let limited = "aspect-ratio: 1; width: 90px; max-height: 40px";
+    assert_eq!(size(limited, ""), (90.0, 40.0));
+    let inline = "aspect-ratio: 2; height: 50px; display: inline-block";
+    assert_eq!(size(inline, ""), (100.0, 50.0));
+    let float = "aspect-ratio: 2; height: 50px; float: right";
+    assert_eq!(size(float, ""), (100.0, 50.0));
+
+    // What the ratio includes depends on `box-sizing`, but not with `auto`.
+    let padded = "padding: 10px; width: 100px; aspect-ratio:";
+    assert_eq!(size(&format!("{padded} 2"), ""), (120.0, 70.0));
+    let padded = format!("box-sizing: border-box; {padded}");
+    assert_eq!(size(&format!("{padded} 2"), ""), (100.0, 50.0));
+    assert_eq!(size(&format!("{padded} auto 2"), ""), (100.0, 60.0));
+
+    // It grows with its content unless it is told otherwise.
+    let high = "<p style='height:50px'></p>";
+    let square = "aspect-ratio: 1; width: 20px;";
+    assert_eq!(size(square, high), (20.0, 50.0));
+    assert_eq!(
+        size(&format!("{square} overflow: hidden"), high),
+        (20.0, 20.0)
+    );
+    assert_eq!(size(&format!("{square} min-height: 0"), high), (20.0, 20.0));
+
+    // Percentages inside refer to it.
+    let html = "<!doctype html><div style='width:160px;aspect-ratio:16/9'>\
+                <p id=a style='height:50%;margin:0'></p></div>";
+    let (document, _, tree) = layout(html, "");
+    assert_close(rect_for(&document, &tree, "a").height, 45.0);
+}
+
+#[test]
+fn items_and_positioned_boxes_can_have_a_shape() {
+    let (document, styles) = styled(
+        "<!doctype html><body><div class=row style='width:300px'>\
+         <i id=third></i><i></i><i></i></div>\
+         <div class=row style='height:60px'><b id=thumb></b><img id=photo></div>\
+         <div id=grid><i id=cell></i><i id=flat style='aspect-ratio:2'></i></div>\
+         <div id=box><img id=cover style='width:100%;height:100%'><img id=middle>\
+         <s id=wide style='inset:0'></s><s id=high style='top:0;bottom:0;aspect-ratio:1/2'></s>\
+         <u id=center></u></div></body>",
+        "body { margin: 0 } .row { display: flex } i { flex: 1; aspect-ratio: 1 } \
+         b { aspect-ratio: 2 } #grid { display: grid; width: 300px; \
+         grid-template-columns: 1fr 1fr } #box { position: relative; width: 200px; height: 300px } \
+         #box * { position: absolute } #box img { inset: 0; margin: auto } s { aspect-ratio: 1 } \
+         u { inset: 10px 20px 30px 40px; margin: auto; width: 40px; height: 60px }",
+    );
+    let mut images = ImageSizes::new();
+    for (id, width, height) in [
+        ("photo", 400.0, 100.0),
+        ("cover", 400.0, 100.0),
+        ("middle", 40.0, 20.0),
+    ] {
+        images.insert(by_id(&document, id), Size { width, height });
+    }
+    let tree = LayoutEngine::new(Viewport::new(800.0, 600.0))
+        .layout_with_images(&document, &styles, &SimpleTextShaper, &images)
+        .expect("layout should succeed");
+    let top = |id| rect_for(&document, &tree, id).y;
+    let (grid, frame) = (top("grid"), top("box"));
+    assert_close(grid, 160.0);
+    assert_close(frame, 310.0);
+    for (id, x, y, width, height) in [
+        ("third", 0.0, 0.0, 100.0, 100.0),
+        ("thumb", 0.0, 100.0, 120.0, 60.0),
+        ("photo", 120.0, 100.0, 240.0, 60.0),
+        ("cell", 0.0, grid, 150.0, 150.0),
+        ("flat", 150.0, grid, 150.0, 75.0),
+        ("cover", 0.0, frame, 200.0, 300.0),
+        ("middle", 80.0, frame + 140.0, 40.0, 20.0),
+        ("wide", 0.0, frame, 200.0, 200.0),
+        ("high", 0.0, frame, 150.0, 300.0),
+        ("center", 90.0, frame + 110.0, 40.0, 60.0),
+    ] {
+        assert_eq!(
+            rect_for(&document, &tree, id),
+            Rect::new(x, y, width, height),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn images_can_get_another_shape() {
+    let (document, styles) = styled(
+        "<!doctype html><body><img id=own style='aspect-ratio:auto 1'>\
+         <img id=styled style='aspect-ratio:1'><img id=missing style='aspect-ratio:auto 1'>\
+         <img id=high style='aspect-ratio:1/2;width:auto;height:50px'></body>",
+        "img { display: block; width: 40px }",
+    );
+    let mut images = ImageSizes::new();
+    for id in ["own", "styled", "high"] {
+        let size = Size {
+            width: 400.0,
+            height: 100.0,
+        };
+        images.insert(by_id(&document, id), size);
+    }
+    let tree = LayoutEngine::new(Viewport::new(800.0, 600.0))
+        .layout_with_images(&document, &styles, &SimpleTextShaper, &images)
+        .expect("layout should succeed");
+    for (id, width, height) in [
+        ("own", 40.0, 10.0),
+        ("styled", 40.0, 40.0),
+        ("missing", 40.0, 40.0),
+        ("high", 25.0, 50.0),
+    ] {
+        let rect = rect_for(&document, &tree, id);
+        assert_eq!((rect.width, rect.height), (width, height), "{id}");
+    }
+}

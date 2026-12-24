@@ -1503,3 +1503,51 @@ mmmm nnnn</textarea>";
     assert!(page.text_place_at(line, 0.0, 5.0) > Some(1));
     assert_eq!(page.text_place_at(line, 39.0, 5.0), Some(9));
 }
+
+#[test]
+fn images_fit_into_their_boxes() {
+    const RED: Rgba = Rgba::new(255, 0, 0, 255);
+    const BLUE: Rgba = Rgba::new(0, 0, 255, 255);
+    // The left half is red, and the right one is blue.
+    let row = [[255, 0, 0, 255].repeat(10), [0, 0, 255, 255].repeat(10)].concat();
+    let bitmap = ImageBitmap::from_rgba8(20, 10, &row.repeat(10)).expect("bitmap");
+    let bitmap = LoadedImage::from(Arc::new(bitmap));
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>\
+                   <path fill='#f00' d='M0 0h10v10H0z'/><path fill='#00f' d='M10 0h10v10H10z'/></svg>";
+    let drawing = load_image(drawing.as_bytes(), 0).expect("SVG");
+    for image in [bitmap, drawing] {
+        let pixels = |css: &str, places: [(u32, u32); 3]| {
+            let mut renderer = renderer(
+                "<!doctype html><img id=x>",
+                &format!(
+                    "* {{ margin: 0 }} img {{ display: block; width: 10px; height: 10px; {css} }}"
+                ),
+                40.0,
+                40.0,
+            );
+            let document = renderer.document().expect("document");
+            let node = document.get_element_by_id("x").expect("image");
+            renderer.set_image(node, image.clone());
+            renderer.render().expect("render");
+            let image = renderer.rasterize().expect("raster");
+            places.map(|(x, y)| image.pixel(x, y).expect("pixel in range"))
+        };
+        // A drawing keeps its shape even if its box has another one.
+        let row = [(2, 5), (7, 5), (12, 5)];
+        assert_eq!(pixels("", row), [RED, BLUE, Rgba::WHITE]);
+        assert_eq!(pixels("object-fit: cover", row), [RED, BLUE, Rgba::WHITE]);
+        let left = "object-fit: cover; object-position: 0";
+        assert_eq!(pixels(left, row), [RED, RED, Rgba::WHITE]);
+        let right = "object-fit: none; object-position: right top";
+        assert_eq!(pixels(right, row), [BLUE, BLUE, Rgba::WHITE]);
+
+        let column = [(2, 1), (2, 5), (2, 9)];
+        let contain = [Rgba::WHITE, RED, Rgba::WHITE];
+        assert_eq!(pixels("object-fit: contain", column), contain);
+        assert_eq!(pixels("object-fit: scale-down", column), contain);
+        // It is never larger than it is.
+        let large = "object-fit: scale-down; width: 40px; height: 40px";
+        let places = [(5, 20), (15, 20), (25, 20)];
+        assert_eq!(pixels(large, places), [Rgba::WHITE, RED, BLUE]);
+    }
+}

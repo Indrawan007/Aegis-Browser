@@ -5,8 +5,8 @@ use aegis_dom::NodeId;
 use aegis_style::{Clear, ComputedStyle, Display, Overflow, Size};
 
 use super::{
-    Builder, ContainingBlock, EPSILON, FlowItem, content_width, finite_nonneg, limit_width,
-    resolve_edges,
+    Builder, ContainingBlock, EPSILON, FlowItem, Shape, content_height, content_width,
+    finite_nonneg, limit_width, resolve_edges,
 };
 use crate::error::LayoutError;
 use crate::tree::LayoutBoxId;
@@ -200,8 +200,19 @@ impl Builder<'_> {
         {
             let edges = resolve_edges(&style, content.rect.width);
             let space = content.rect.width - edges.horizontal_outer();
-            let widths = self.content_widths(element, depth + 1)?;
-            Some(finite_nonneg(widths.max.min(space.max(widths.min))))
+            let basis = content.rect.width;
+            let height = content_height(&style, &style.height, content.definite_height, basis);
+            Some(match (Shape::of(&style, basis), height) {
+                (Some(shape), Some(height)) => {
+                    let height_basis = content.definite_height;
+                    let depth = depth + 1;
+                    self.shaped_width(element, &style, shape, height, height_basis, basis, depth)?
+                }
+                _ => {
+                    let widths = self.content_widths(element, depth + 1)?;
+                    finite_nonneg(widths.max.min(space.max(widths.min)))
+                }
+            })
         } else {
             None
         };

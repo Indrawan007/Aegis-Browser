@@ -8,7 +8,7 @@ use aegis_compositor::{
 use aegis_core::{Point, Rect, Size};
 use aegis_css::Color;
 use aegis_dom::{Document, NodeId};
-use aegis_layout::{BorderSource, BoxKind, LayoutBox, LayoutBoxId, LayoutTree, Side};
+use aegis_layout::{BorderSource, BoxKind, ImageSizes, LayoutBox, LayoutBoxId, LayoutTree, Side};
 use aegis_style::{
     BorderStyle as StyleBorderStyle, ComputedStyle, Display, Overflow, Position, StyledDocument,
 };
@@ -21,7 +21,7 @@ mod images;
 mod stacking;
 
 pub(crate) use hits::Hits;
-pub(crate) use images::{StyleImages, Tile, Tiles};
+pub(crate) use images::{StyleImages, Tile, Tiles, object_rect};
 
 use images::{ImagePlacer, box_area};
 use stacking::{LayeredBox, Stacking};
@@ -91,17 +91,20 @@ pub fn build_frame(
     background: Rgba,
 ) -> Result<CompositorFrame, CompositorError> {
     let images = StyleImages::new();
-    build_frame_with_images(document, styles, layout, background, &images).map(|(frame, ..)| frame)
+    let sizes = ImageSizes::new();
+    build_frame_with_images(document, styles, layout, background, &images, &sizes)
+        .map(|(frame, ..)| frame)
 }
 
-/// Build a frame that shows `images` where stylesheets refer to them. Also
-/// returns which images it needs at which size, and where elements are.
+/// Build a frame that shows `images` where stylesheets refer to them. `sizes` are
+/// the natural sizes of the images of elements. Also returns which images it needs at which size, and where elements are.
 pub(crate) fn build_frame_with_images(
     document: &Document,
     styles: &StyledDocument,
     layout: &LayoutTree,
     background: Rgba,
     images: &StyleImages,
+    sizes: &ImageSizes,
 ) -> Result<(CompositorFrame, Tiles, Hits), CompositorError> {
     let viewport = layout.viewport;
     if !viewport.width.is_finite()
@@ -121,6 +124,7 @@ pub(crate) fn build_frame_with_images(
     frame.background = background;
     let placer = ImagePlacer {
         images: Some(images),
+        sizes: Some(sizes),
         ..ImagePlacer::default()
     };
     let (display_list, tiles, hits) = paint_page(document, styles, layout, placer);
@@ -539,7 +543,20 @@ impl Painter<'_> {
             } else {
                 Rgba::TRANSPARENT
             };
-            list.image(layout_box.content_rect, image_id(node), placeholder);
+            let area = layout_box.content_rect;
+            let size = self.placer.sizes.and_then(|sizes| sizes.get(&node));
+            let rect = object_rect(area, size.copied(), style);
+            let sticks_out = rect.x < area.x - 0.01
+                || rect.y < area.y - 0.01
+                || rect.right() > area.right() + 0.01
+                || rect.bottom() > area.bottom() + 0.01;
+            if sticks_out {
+                list.push_clip(area);
+            }
+            list.image(rect, image_id(node), placeholder);
+            if sticks_out {
+                list.pop_clip();
+            }
         }
         if layout_box.kind == BoxKind::Control {
             self.paint_control_text(list, layout_box, node, style);

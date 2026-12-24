@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aegis_css::{Calc, Color};
 use aegis_dom::NodeId;
 
-use crate::layers::{ImageLayers, LayerKind};
+use crate::layers::{ImageLayers, ImagePosition, LayerKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -656,6 +656,58 @@ pub enum GridAutoFlow {
     ColumnDense,
 }
 
+/// `aspect-ratio`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AspectRatio {
+    /// Whether the natural ratio of an image counts more than `ratio`. Then the
+    /// ratio always applies to the content, whatever `box-sizing` says.
+    pub auto: bool,
+    /// Width and height as they are written. Not negative.
+    pub ratio: Option<[f32; 2]>,
+}
+
+impl AspectRatio {
+    /// The initial value.
+    pub const AUTO: Self = Self {
+        auto: true,
+        ratio: None,
+    };
+
+    /// Width divided by height. `None` if there is no usable ratio.
+    #[must_use]
+    pub fn value(self) -> Option<f32> {
+        let [width, height] = self.ratio?;
+        let value = width / height;
+        (value.is_finite() && value > 0.0).then_some(value)
+    }
+}
+
+/// How an image fits into the box of its element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectFit {
+    /// Stretch it to the size of the box.
+    Fill,
+    Contain,
+    Cover,
+    /// Keep the natural size.
+    None,
+    /// Whatever is smaller of `Contain` and `None`.
+    ScaleDown,
+}
+
+impl ObjectFit {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "fill" => Self::Fill,
+            "contain" => Self::Contain,
+            "cover" => Self::Cover,
+            "none" => Self::None,
+            "scale-down" => Self::ScaleDown,
+            _ => return None,
+        })
+    }
+}
+
 /// Computed style of a single element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -710,6 +762,10 @@ pub struct ComputedStyle {
     pub min_height: Size,
     /// `Size::Auto` stands for `none`.
     pub max_height: Size,
+    pub aspect_ratio: AspectRatio,
+    pub object_fit: ObjectFit,
+    /// Where an image is in the box of its element, horizontally and vertically.
+    pub object_position: [ImagePosition; 2],
     pub box_sizing: BoxSizing,
     pub margin_top: MarginValue,
     pub margin_right: MarginValue,
@@ -823,6 +879,9 @@ impl ComputedStyle {
             max_width: Size::Auto,
             min_height: Size::Auto,
             max_height: Size::Auto,
+            aspect_ratio: AspectRatio::AUTO,
+            object_fit: ObjectFit::Fill,
+            object_position: [ImagePosition::CENTER, ImagePosition::CENTER],
             box_sizing: BoxSizing::ContentBox,
             margin_top: MarginValue::Px(0.0),
             margin_right: MarginValue::Px(0.0),
