@@ -1058,6 +1058,72 @@ fn open_pages_stay_alive() {
     assert_eq!(page.next_run(), None);
 }
 
+/// A GIF file of one pixel. Each frame has a color of the palette and a duration in
+/// hundredths of a second.
+fn gif(frames: &[(u8, u8)], is_endless: bool) -> Vec<u8> {
+    let mut file = b"GIF89a\x01\0\x01\0\x81\0\0".to_vec();
+    file.extend([[255, 0, 0], [0, 255, 0], [0, 0, 255], [0; 3]].concat());
+    if is_endless {
+        file.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0");
+    }
+    for &(color, duration) in frames {
+        file.extend([0x21, 0xf9, 4, 4, duration, 0, 0, 0]);
+        file.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        // The codes "clear", the color, and "end", with three bits each.
+        file.extend([2, 2, 0x44 | color << 3, 1, 0]);
+    }
+    file.push(0x3b);
+    file
+}
+
+#[test]
+fn images_move_while_they_are_visible() {
+    let html = "<style>body { margin: 0 } img { display: block; width: 50px; height: 50px }
+                p { margin: 0; height: 2000px } div { height: 50px; background: url(/b.gif) }
+                </style><img src=/a.gif><p></p><div></div><p></p>";
+    let server = Server::start_binary(vec![
+        ("/", "text/html", html.as_bytes().to_vec()),
+        ("/a.gif", "image/gif", gif(&[(0, 5), (1, 5), (2, 5)], false)),
+        ("/b.gif", "image/gif", gif(&[(1, 6), (2, 6)], true)),
+    ]);
+    let mut page = open(&server);
+    let color = |page: &Page| page.image.pixel(5, 5).expect("pixel");
+    // The next color. Returns `None` if everything stays as it is.
+    let next_color = |page: &mut Page| {
+        let before = color(page);
+        while let Some(wait) = page.next_frame() {
+            // Scripts have nothing to do.
+            assert_eq!(page.next_run(), None);
+            std::thread::sleep(wait);
+            if page.run().expect("page") {
+                assert_ne!(color(page), before);
+                return Some(color(page));
+            }
+        }
+        None
+    };
+    assert_eq!(color(&page), RED);
+    // A slow computer can skip the green one.
+    let start = Instant::now();
+    let mut last = RED;
+    while let Some(color) = next_color(&mut page) {
+        last = color;
+    }
+    assert_eq!(last, BLUE);
+    assert!(start.elapsed() >= Duration::from_millis(100));
+
+    page.change_view(ViewChange::ScrollTo { x: 0, y: 2050 })
+        .expect("page");
+    for _ in 0..4 {
+        let color = next_color(&mut page).expect("it never ends");
+        assert!([GREEN, BLUE].contains(&color));
+    }
+    page.change_view(ViewChange::ScrollTo { x: 0, y: 200 })
+        .expect("page");
+    assert_eq!(page.next_frame(), None);
+    assert!(page.warnings().is_empty(), "{:?}", page.warnings());
+}
+
 #[test]
 fn clicks_change_open_pages() {
     let server = Server::page(

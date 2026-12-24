@@ -213,6 +213,9 @@ pub enum Navigation {
 pub struct PageWishes {
     /// When to continue, if nothing happens before. `None` means never.
     pub continue_ms: Option<u32>,
+    /// When an image that moves shows its next frame. That does not matter while
+    /// nobody sees the page.
+    pub next_frame_ms: Option<u32>,
     pub navigations: Vec<Navigation>,
     pub text_field: Option<TextField>,
     /// The list that the user opened just now.

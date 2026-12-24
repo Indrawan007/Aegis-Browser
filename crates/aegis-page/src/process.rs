@@ -517,6 +517,7 @@ impl OpenPage {
         elapsed_ms: u64,
     ) -> Result<Option<RasterImage>, RenderFailure> {
         self.surface.allow_layouts();
+        self.surface.pass_time(elapsed_ms);
         // The time passed before the action, so that scripts measure right.
         self.context.skip_time(elapsed_ms);
         match action {
@@ -680,6 +681,10 @@ impl OpenPage {
         }
         let wishes = PageWishes {
             continue_ms: continue_ms.map(|wait| u32::try_from(wait).unwrap_or(u32::MAX)),
+            next_frame_ms: self
+                .surface
+                .next_frame_ms()
+                .map(|wait| u32::try_from(wait).unwrap_or(u32::MAX)),
             navigations: std::mem::take(&mut self.navigations),
             text_field: text_field_of(&self.surface.renderer),
             choices: self.context.take_open_select().and_then(|select| {

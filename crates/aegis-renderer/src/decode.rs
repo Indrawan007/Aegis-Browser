@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use aegis_compositor::ImageBitmap;
 use aegis_core::Size;
+use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::svg::{SvgImage, looks_like_svg};
@@ -10,12 +11,12 @@ use crate::svg::{SvgImage, looks_like_svg};
 /// Largest number of bytes a decoded pixel can take: 16-bit RGBA.
 const MAX_BYTES_PER_PIXEL: u64 = 8;
 /// Memory granted to a decoder besides the pixels, e.g. for color profiles.
-const DECODER_OVERHEAD: u64 = 1024 * 1024;
+pub(crate) const DECODER_OVERHEAD: u64 = 1024 * 1024;
 
 /// Why an image could not be decoded.
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
-    #[error("only PNG, JPEG, and SVG images are supported")]
+    #[error("only PNG, JPEG, WebP, GIF, and SVG images are supported")]
     UnsupportedFormat,
     #[error("the image has {width}x{height} pixels, more than the {limit} allowed")]
     TooLarge { width: u32, height: u32, limit: u64 },
@@ -66,8 +67,8 @@ impl From<Arc<SvgImage>> for LoadedImage {
     }
 }
 
-/// Decode a PNG or JPEG file with at most `max_pixels` pixels, or parse an SVG
-/// file, whose size does not matter.
+/// Decode a bitmap file with at most `max_pixels` pixels like [`decode_image`], or
+/// parse an SVG file, whose size does not matter.
 pub fn load_image(bytes: &[u8], max_pixels: u64) -> Result<LoadedImage, ImageError> {
     match decode_image(bytes, max_pixels) {
         Ok(image) => Ok(LoadedImage::Bitmap(Arc::new(image))),
@@ -78,13 +79,19 @@ pub fn load_image(bytes: &[u8], max_pixels: u64) -> Result<LoadedImage, ImageErr
     }
 }
 
-/// Decode a PNG or JPEG file with at most `max_pixels` pixels.
+/// Decode a PNG, JPEG, WebP, or GIF file with at most `max_pixels` pixels. Of one
+/// that moves, this is the first frame; [`crate::Animation`] has the others.
 ///
 /// The format is detected from the data, as servers often declare a wrong one.
 /// The size is checked before memory for the pixels is allocated.
 pub fn decode_image(bytes: &[u8], max_pixels: u64) -> Result<ImageBitmap, ImageError> {
     let format = match image::guess_format(bytes) {
-        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg)) => format,
+        Ok(
+            format @ (ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::WebP
+            | ImageFormat::Gif),
+        ) => format,
         _ => return Err(ImageError::UnsupportedFormat),
     };
     let mut limits = Limits::default();
@@ -105,7 +112,8 @@ pub fn decode_image(bytes: &[u8], max_pixels: u64) -> Result<ImageBitmap, ImageE
     if u64::from(width) * u64::from(height) > max_pixels {
         return Err(too_large);
     }
-    let orientation = decoder.orientation()?;
+    // The picture is there without it, too.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     let image = image.into_rgba8();

@@ -6,7 +6,7 @@ use aegis_dom::{Document, Focus, TextSelection};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, Viewport};
 use aegis_renderer::{
-    CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image,
+    Animation, CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image,
     load_image, render_html,
 };
 use aegis_text::{FontFamily, Typeface};
@@ -562,8 +562,13 @@ fn encoded(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
 }
 
 #[test]
-fn decodes_png_and_jpeg_within_the_pixel_limit() {
-    for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+fn decodes_bitmaps_within_the_pixel_limit() {
+    for format in [
+        ImageFormat::Png,
+        ImageFormat::Jpeg,
+        ImageFormat::WebP,
+        ImageFormat::Gif,
+    ] {
         let file = encoded(16, 8, format);
         let image = decode_image(&file, 128).expect("decode");
         assert_eq!((image.width(), image.height()), (16, 8));
@@ -578,12 +583,106 @@ fn decodes_png_and_jpeg_within_the_pixel_limit() {
         decode_image(&png[..png.len() / 2], 128),
         Err(ImageError::Invalid(_))
     ));
-    for data in [&b"GIF89a\x01\x00\x01\x00"[..], b"<svg/>", b""] {
+    for data in [&b"BM"[..], b"RIFF\0\0\0\0WAVE", b"<svg/>", b""] {
         assert!(matches!(
             decode_image(data, 128),
             Err(ImageError::UnsupportedFormat)
         ));
     }
+}
+
+const LOSSY: &[u8] = include_bytes!("images/lossy.webp");
+const GLASS: &[u8] = include_bytes!("images/glass.webp");
+const MOVING_GIF: &[u8] = include_bytes!("images/moving.gif");
+const MOVING_WEBP: &[u8] = include_bytes!("images/moving.webp");
+
+/// The colors of the left and the right half.
+fn halves(image: ImageBitmap) -> [Rgba; 2] {
+    let mut renderer = renderer("<!doctype html><img id=x>", "* { margin: 0 }", 8.0, 4.0);
+    let document = renderer.document().expect("document");
+    let node = document.get_element_by_id("x").expect("image");
+    assert_eq!((image.width(), image.height()), (8, 4));
+    renderer.set_image(node, Arc::new(image));
+    renderer.render().expect("render");
+    let image = renderer.rasterize().expect("raster");
+    [1, 6].map(|x| image.pixel(x, 1).expect("pixel in range"))
+}
+
+#[test]
+fn webp_images_can_be_lossy_and_transparent() {
+    let [left, right] = halves(decode_image(LOSSY, 32).expect("decode"));
+    // Lossy files only come close to the color.
+    assert!(left.r > 240 && left.g < 15 && left.b < 15, "{left:?}");
+    assert!(right.b > 240 && right.r < 15 && right.g < 15, "{right:?}");
+    // Half red, half as it is.
+    let [left, right] = halves(decode_image(GLASS, 32).expect("decode"));
+    assert!(left.r > 240 && left.g.abs_diff(127) < 8, "{left:?}");
+    assert_eq!(right, Rgba::WHITE);
+    assert!(Animation::new(LOSSY.to_vec()).is_none());
+    assert!(Animation::new(encoded(8, 4, ImageFormat::Png)).is_none());
+}
+
+#[test]
+fn moving_images_show_their_frames_in_turn() {
+    let (red, green) = (Rgba::new(255, 0, 0, 255), Rgba::new(0, 255, 0, 255));
+    // The second frame is only the right half. The third one shows nothing there.
+    let expected = [
+        ([red, red], 120),
+        ([red, green], 100),
+        ([red, Rgba::WHITE], 200),
+    ];
+    for file in [MOVING_GIF, MOVING_WEBP] {
+        assert_eq!(
+            halves(decode_image(file, 32).expect("decode")),
+            expected[0].0
+        );
+        // It is shown twice.
+        let frames: Vec<_> = Animation::new(file.to_vec()).expect("it moves").collect();
+        assert_eq!(frames.len(), 6);
+        for (index, frame) in frames.into_iter().enumerate() {
+            let (colors, duration) = expected[index % 3];
+            assert_eq!(frame.duration.as_millis(), duration, "{index}");
+            assert_eq!(halves(frame.into_bitmap().expect("bitmap")), colors);
+        }
+        // What there is of a broken file is shown.
+        let mut broken = file.to_vec();
+        broken.truncate(file.len() - 8);
+        let count = Animation::new(broken).into_iter().flatten().count();
+        assert!(count <= 4, "{count}");
+    }
+    // One frame does not move.
+    let still = Animation::new(encoded(8, 4, ImageFormat::Gif)).expect("a GIF file");
+    assert!(still.count() <= 1);
+}
+
+#[test]
+fn only_visible_bitmaps_move() {
+    let mut renderer = renderer(
+        "<!doctype html><img id=a><div></div><img id=b><p>",
+        "* { margin: 0 } img { display: block; width: 10px; height: 10px } \
+         div { height: 100px } p { height: 500px }",
+        20.0,
+        50.0,
+    );
+    let color = |value| Arc::new(ImageBitmap::from_rgba8(1, 1, &value).expect("bitmap"));
+    let (old, new) = (color([255, 0, 0, 255]), color([0, 255, 0, 255]));
+    let document = renderer.document().expect("document");
+    let [first, second] = ["a", "b"].map(|id| document.get_element_by_id(id).expect("image"));
+    renderer.set_image(first, Arc::clone(&old));
+    renderer.set_image(second, Arc::clone(&new));
+    renderer.render().expect("render");
+    let visible: Vec<_> = renderer.visible_bitmaps().cloned().collect();
+    assert!(visible.len() == 1 && Arc::ptr_eq(&visible[0], &old));
+
+    renderer.replace_bitmap(&old, &color([0, 0, 255, 255]));
+    assert!(!renderer.needs_render());
+    let image = renderer.rasterize().expect("raster");
+    assert_eq!(image.pixel(5, 5), Some(Rgba::new(0, 0, 255, 255)));
+
+    renderer.scroll_viewport_to(0.0, 100.0);
+    renderer.render().expect("render");
+    let visible: Vec<_> = renderer.visible_bitmaps().collect();
+    assert!(visible.len() == 1 && Arc::ptr_eq(visible[0], &new));
 }
 
 #[test]

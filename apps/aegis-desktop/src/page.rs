@@ -219,12 +219,12 @@ fn run(
             refused = page.refused().len();
             send(Event::Refused(page.refused().to_vec()));
         }
-        let rest = if is_visible {
-            Duration::ZERO
+        let wait = if is_visible {
+            page.next_run().into_iter().chain(page.next_frame()).min()
         } else {
-            HIDDEN_REST
+            page.next_run().map(|wait| wait.max(HIDDEN_REST))
         };
-        let command = match page.next_run().map(|wait| wait.max(rest)) {
+        let command = match wait {
             Some(wait) => commands.recv_timeout(wait),
             // Only the user can change something.
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),

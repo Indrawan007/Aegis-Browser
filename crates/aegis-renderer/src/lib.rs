@@ -13,6 +13,7 @@
 //! that are invalidated. Scroll offsets are preserved across relayout and
 //! scrolling only invalidates paint.
 
+mod animation;
 mod decode;
 mod error;
 mod field;
@@ -21,6 +22,7 @@ mod svg;
 mod text;
 
 pub use aegis_style::ImageUrl;
+pub use animation::{Animation, AnimationFrame};
 pub use decode::{ImageError, LoadedImage, decode_image, load_image};
 pub use error::RenderError;
 pub use field::CursorMove;
@@ -33,6 +35,7 @@ use std::sync::Arc;
 
 use aegis_compositor::{
     CompositorFrame, ImageBitmap, ImageStore, RasterImage, Rgba, SoftwareRasterizer,
+    visible_images,
 };
 use aegis_core::{Point, Rect};
 use aegis_css::MediaContext;
@@ -237,6 +240,27 @@ impl Renderer {
             self.drawings.remove(&node);
             self.rasterized.remove(&node);
             self.pending_dirty = self.pending_dirty.union(DirtyFlags::LAYOUT);
+        }
+    }
+
+    /// The bitmaps that can be seen in the last frame.
+    pub fn visible_bitmaps(&self) -> impl Iterator<Item = &Arc<ImageBitmap>> {
+        let visible = self.frame.as_ref().map(visible_images).unwrap_or_default();
+        visible.into_iter().filter_map(|id| self.images.get(&id))
+    }
+
+    /// Show `new` in all places where `old` is. It must have the same size, so that
+    /// nothing moves. The next [`Self::rasterize`] shows it.
+    pub fn replace_bitmap(&mut self, old: &Arc<ImageBitmap>, new: &Arc<ImageBitmap>) {
+        debug_assert_eq!((old.width(), old.height()), (new.width(), new.height()));
+        let style_images = self.style_images.values_mut().filter_map(|it| match it {
+            LoadedImage::Bitmap(bitmap) => Some(bitmap),
+            LoadedImage::Svg(_) => None,
+        });
+        for bitmap in self.images.values_mut().chain(style_images) {
+            if Arc::ptr_eq(bitmap, old) {
+                *bitmap = Arc::clone(new);
+            }
         }
     }
 

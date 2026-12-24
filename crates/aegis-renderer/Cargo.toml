@@ -15,7 +15,7 @@ aegis-html.workspace = true
 aegis-layout.workspace = true
 aegis-style.workspace = true
 aegis-text.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 resvg = { version = "0.51.0", default-features = false }
 thiserror.workspace = true
 

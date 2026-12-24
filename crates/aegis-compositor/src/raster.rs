@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aegis_core::Rect;
 use aegis_text::{FontFamily, Glyph, GlyphMask, Typeface};
@@ -305,45 +305,77 @@ fn paint_group(
 /// The part of the image that items can change.
 fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Option<Rect> {
     let mut area = None;
-    let mut transform = transform;
+    visit_items(items, transform, clip, |item, transform, clip| {
+        let rect = match item {
+            DisplayItem::FillRect { rect, .. }
+            | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
+            // The edges are snapped to whole pixels.
+            DisplayItem::Image { rect, .. } | DisplayItem::Pattern(ImagePattern { rect, .. }) => {
+                outset(*rect, 1.0)
+            }
+            DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
+            _ => return,
+        };
+        union_rect(&mut area, intersect(transform.apply_rect(rect), clip));
+    });
+    area
+}
+
+/// Identifiers of the images that are inside of a frame, at least with a part of them.
+/// Other items can cover them.
+#[must_use]
+pub fn visible_images(frame: &CompositorFrame) -> HashSet<u64> {
+    let mut images = HashSet::new();
+    let viewport = Rect::new(0.0, 0.0, frame.size.width, frame.size.height);
+    for layer in &frame.layers {
+        let transform = Transform::translation(layer.offset.x, layer.offset.y);
+        let clip = intersect(viewport, layer.bounds);
+        let items = layer.display_list.items();
+        visit_items(items, transform, clip, |item, transform, clip| {
+            let mut add = |rect: Rect, image| {
+                if !intersect(transform.apply_rect(rect), clip).is_empty() {
+                    images.insert(image);
+                }
+            };
+            match item {
+                DisplayItem::Image { rect, image_id, .. } => add(*rect, *image_id),
+                DisplayItem::Pattern(pattern) => add(pattern.rect, pattern.image_id),
+                DisplayItem::PushMask { layers } => {
+                    for layer in layers {
+                        add(layer.rect, layer.image_id);
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+    images
+}
+
+/// Call `visit` for all items with the transform and the clip that apply to them.
+fn visit_items(
+    items: &[DisplayItem],
+    mut transform: Transform,
+    mut clip: Rect,
+    mut visit: impl FnMut(&DisplayItem, Transform, Rect),
+) {
     let mut transforms = Vec::new();
-    let mut clip = clip;
     let mut clips = Vec::new();
     for item in items {
-        let rect =
-            match item {
-                DisplayItem::FillRect { rect, .. }
-                | DisplayItem::Border(PaintBorder { rect, .. }) => *rect,
-                // The edges are snapped to whole pixels.
-                DisplayItem::Image { rect, .. }
-                | DisplayItem::Pattern(ImagePattern { rect, .. }) => outset(*rect, 1.0),
-                DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
-                DisplayItem::PushClip { rect } => {
-                    clips.push(clip);
-                    clip = intersect(clip, transform.apply_rect(*rect));
-                    continue;
-                }
-                DisplayItem::PopClip => {
-                    clip = clips.pop().unwrap_or(clip);
-                    continue;
-                }
-                DisplayItem::PushTransform { transform: inner } => {
-                    transforms.push(transform);
-                    transform = transform.then(*inner);
-                    continue;
-                }
-                DisplayItem::PopTransform => {
-                    transform = transforms.pop().unwrap_or(transform);
-                    continue;
-                }
-                DisplayItem::PushOpacity { .. }
-                | DisplayItem::PopOpacity
-                | DisplayItem::PushMask { .. }
-                | DisplayItem::PopMask => continue,
-            };
-        union_rect(&mut area, intersect(transform.apply_rect(rect), clip));
+        match item {
+            DisplayItem::PushClip { rect } => {
+                clips.push(clip);
+                clip = intersect(clip, transform.apply_rect(*rect));
+            }
+            DisplayItem::PopClip => clip = clips.pop().unwrap_or(clip),
+            DisplayItem::PushTransform { transform: inner } => {
+                transforms.push(transform);
+                transform = transform.then(*inner);
+            }
+            DisplayItem::PopTransform => transform = transforms.pop().unwrap_or(transform),
+            _ => visit(item, transform, clip),
+        }
     }
-    area
 }
 
 fn outset(rect: Rect, by: f32) -> Rect {
