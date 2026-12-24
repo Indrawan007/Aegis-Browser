@@ -22,7 +22,7 @@ const MAX_TABS: usize = 50;
 /// Closed tabs that the user can open again.
 const MAX_CLOSED_TABS: usize = 20;
 const TAB_HEIGHT: f32 = 32.0;
-const MIN_TAB_WIDTH: f32 = 56.0;
+const MIN_TAB_WIDTH: f32 = 76.0;
 const MAX_TAB_WIDTH: f32 = 220.0;
 
 const STRIP_COLOR: Color32 = Color32::from_gray(222);

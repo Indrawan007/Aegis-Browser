@@ -16,9 +16,9 @@ t 1
 xdotool keydown ctrl; c 60 193; xdotool keyup ctrl; xdotool mousemove 60 243; sleep 0.3; xdotool click 2; sleep 1.5; t 2
 c 60 293; sleep 1; t 3
 k ctrl+w; c 60 343; sleep 1; k ctrl+w; k ctrl+shift+t; sleep 1.5; t 4
-for i in $(seq 14); do k ctrl+t; done; k ctrl+shift+Tab; k ctrl+9; t 5
-k ctrl+3; go "https://id.wikipedia.org/wiki/Makassar" 10; k ctrl+1; echo "processes $(ps aux | grep -c '[p]age-process')"
-xdotool mousemove 40 44 mousedown 1; sleep 0.3; xdotool mousemove 90 44; sleep 0.3; xdotool mousemove 140 44; sleep 0.3; xdotool mouseup 1; sleep 0.5
-k ctrl+2; pkill -n -f '[p]age-process'; sleep 1; t 6
+k ctrl+3; go "https://id.wikipedia.org/wiki/Makassar" 12; t 5
+for i in $(seq 14); do k ctrl+t; done; k ctrl+3
+echo "before $(ps aux | grep -c '[p]age-process')"; pkill -n -f '[p]age-process'; sleep 1; echo "after $(ps aux | grep -c '[p]age-process')"
+c 300 500; sleep 1; t 6; k ctrl+4; c 80 207; echo "alive: $(xdotool getactivewindow getwindowname)"; for i in $(seq 18); do k ctrl+w; done; echo "last: $(xdotool getactivewindow getwindowname)"; k ctrl+w; sleep 1; kill -0 $P 2>/dev/null && echo "still open"
 wmctrl -c :ACTIVE:; sleep 2; kill -0 $P 2>/dev/null && echo "had to kill" && kill $P; sleep 1
 echo "left $(ps aux | grep -c '[p]age-process')"; head -20 win.log
