@@ -75,7 +75,10 @@ fn rendered(width: u32, height: u32) -> PageToBrowser {
 
 #[test]
 fn open_pages_cannot_choose_their_size() {
-    let mut page = open("size", &[(rendered(1, 1), &[5; 4]), (rendered(2, 1), &[0; 8])]);
+    let mut page = open(
+        "size",
+        &[(rendered(1, 1), &[5; 4]), (rendered(2, 1), &[0; 8])],
+    );
     page.change_view(TOP).unwrap();
     assert_eq!(page.image.to_rgba8(), [5; 4]);
     let result = page.change_view(TOP);
