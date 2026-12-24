@@ -546,17 +546,22 @@ fn elements_have_classes_and_mirror_attributes() {
         const input = document.querySelector('input');
         input.checked = true;
         a.hidden = true;
+        // jQuery 1 does not start without them.
+        const { attributes } = input;
+        const named = [attributes.type.value, attributes.onfocusin, attributes.length];
         a.dataset.someName = 5;
         [a instanceof HTMLAnchorElement, a instanceof HTMLElement, a instanceof Node, a.href,
          a.hash, a.pathname, input.matches(':checked'), a.outerHTML, input.value, a.title === '',
          Object.keys(a.dataset), Object.prototype.toString.call(document.body.children).length > 0,
+         named,
         ].join('|')
         "#,
     );
     assert_eq!(
         facts,
         "true|true|true|https://example.test/x?y#z|#z|/x|true|\
-         <a id=\"a\" href=\"../x?y#z\" hidden=\"\" data-some-name=\"5\">go</a>|on|true|someName|true"
+         <a id=\"a\" href=\"../x?y#z\" hidden=\"\" data-some-name=\"5\">go</a>|on|true|someName|true|\
+         checkbox,,2"
     );
 }
 

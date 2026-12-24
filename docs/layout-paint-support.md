@@ -21,7 +21,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   pendukung). Renderer hanya bekerja pada dokumen in-memory dan tidak mengakses
   jaringan; pemanggil mengambil gambar dan stylesheet eksternal, lalu menyerahkan
   gambar lewat `load_image`, `Renderer::set_image`, dan `Renderer::set_style_image`. Decoding memakai crate
-  `image` dengan hanya PNG dan JPEG aktif. SVG digambar dengan crate `resvg` tanpa
+  `image` dengan hanya PNG, JPEG, WebP, dan GIF aktif. SVG digambar dengan crate `resvg` tanpa
   fitur bawaannya, yaitu tanpa teks, font sistem, dan gambar di dalam SVG.
 - Semua crate memakai `#![forbid(unsafe_code)]`, edition 2024, dan tidak
   melakukan telemetry atau koneksi jaringan. Allowlist dependency diperiksa
@@ -375,8 +375,9 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   mengikuti pergeseran `position: relative` pada elemen inline di sekitarnya.
 - Margin persen yang di-collapse melalui parent dihitung terhadap lebar container
   luar, bukan parent itu sendiri.
-- Gambar hanya PNG, JPEG, dan SVG: belum ada GIF, WebP, `srcset`,
+- Gambar hanya PNG, JPEG, WebP, GIF, dan SVG: belum ada AVIF, `srcset`,
   `<picture>`, atau teks `alt`. Profil warna diabaikan.
+- PNG bergerak (APNG) dan animasi di dalam SVG hanya tampil sebagai gambar diam.
 - Absolute/fixed di dalam flex/grid tidak memengaruhi track; namun karena
   layout parent sudah selesai saat out-of-flow diproses, kontribusinya ke
   scroll overflow dihitung melalui refresh metrik akhir.
@@ -386,6 +387,18 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   `<style media>`/`disabled`, shadow DOM, atau JavaScript.
 - Node DOM yang di-mutasi setelah layout perlu memanggil `Renderer::render`
   lagi; API ini tidak menjalankan event loop atau scheduling frame sendiri.
+
+### Gambar bergerak
+
+- `Animation` membuka file GIF atau WebP dan men-decode satu frame setiap kali, sehingga
+  animasi panjang tidak memakan memori lebih banyak daripada yang pendek. Batasnya 4 juta
+  pixel per gambar; gambar yang lebih besar, dan WebP yang punya orientasi, tetap diam.
+- Durasi 10 ms atau kurang menjadi 100 ms, seperti di browser lain. File yang rusak di
+  tengah berhenti di frame terakhir yang utuh.
+- Gambar di dalam file WebP yang lebih besar dari ukuran yang dinyatakan file itu ditolak
+  sebelum di-decode, karena decoder baru membandingkannya sesudah memori dialokasikan.
+- `Renderer::visible_bitmaps` memberi tahu gambar mana yang tampak dan di mana.
+  `Renderer::rasterize_part` hanya menggambar bagian itu, tanpa style atau layout baru.
 
 ## 5. Verifikasi
 
@@ -408,7 +421,7 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   malformed HTML/CSS, garis dekorasi teks, latar dan border tabel, background kanvas, gambar latar, mask, urutan tumpukan, `visibility`, opacity, decoding gambar
   beserta batasnya, SVG termasuk yang dibuat untuk menghabiskan memori, dan golden layout/pixel hash dengan fixture
   `tests/corpus/golden.{html,css}`.
-- `fuzz/fuzz_targets/image_decode.rs`: byte sembarang → decoder PNG/JPEG atau SVG
+- `fuzz/fuzz_targets/image_decode.rs`: byte sembarang → decoder PNG/JPEG/WebP/GIF atau SVG
   dengan batas pixel.
 - `fuzz/fuzz_targets/layout_paint.rs`: HTML+CSS malformed → style → layout →
   frame → encode/decode → rasterisasi 64x64 dengan batas resource. Target
