@@ -17,3 +17,6 @@ grep -iE "jquery|modernizr" s.log | cut -c1-900
 cd .github/diag; curl -s https://asset.kompas.com/data/2017/wp/js/jquery-1.12.0.min.js -o jq.js
 echo '<!doctype html><body><script src=jq.js></script><script>console.log("jq", typeof jQuery); $(function(){ $("body").append("<p class=a>ok</p>"); console.log($(".a").text(), $(".a").css("display")) })</script>' > jq.html
 cd ../..; $S http://localhost:8000/jq.html /tmp/j.png 2>&1 | cut -c1-900
+python3 -c "
+from PIL import Image
+i=Image.open('/tmp/s.png'); i.crop((0,400,1100,1700)).save('wshot4.png')"
