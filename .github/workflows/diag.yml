@@ -63,28 +63,18 @@ jobs:
       - name: full
         if: always()
         run: |
-          pip install --break-system-packages pillow
-          cargo build --release -p aegis-snapshot 2>&1 | tail -1 > k.txt
-          target/release/aegis-snapshot --width 1088 --height 756 --full-page https://www.detik.com f.png 2>&1 | tail -12 | cut -c1-300 >> k.txt
-          python3 -c "
-          from PIL import Image
-          i=Image.open('f.png').convert('RGB'); print(i.size)
-          i.resize((272,i.height//4)).quantize(16).save('f2.png',optimize=True)
-          for y in range(0,i.height,400): print(y,len(i.crop((0,y,i.width,min(y+400,i.height))).getcolors(1<<24)))" >> k.txt 2>&1 || true
           python3 - >> k.txt <<'E'
           import urllib.request,re
           t=urllib.request.urlopen(urllib.request.Request('https://www.detik.com',headers={'User-Agent':'Aegis/0.1'})).read().decode('utf8','replace')
-          print(len(t)); 
-          for m in re.finditer(r'<(body|main|div|link|section)[^>]*>',t): 
-              if m.start()>t.find('<body') -200 and len(m[0])<200: print(m[0]); 
-              if m.start()>t.find('<body')+45000: break
-          for u in re.findall(r'href="([^"]+css[^"]*)"',t)[:8]:
-              print('CSS',u)
+          def rules(n,c):
+              c=re.sub(r'/\*.*?\*/','',c,flags=re.S)
+              for m in re.finditer(r'([^{}]*)\{([^{}]*)\}',c):
+                  if re.search(r'(^|[,\s>])(html|body)([.#:\[][^\s,>]*)?\s*(,|$)',m[1]): print(n,m[0].strip()[:300])
+          for u in re.findall(r'href="([^"]+css[^"]*)"',t):
               try: c=urllib.request.urlopen(urllib.request.Request(u if u.startswith('http') else 'https:'+u,headers={'User-Agent':'x'})).read().decode('utf8','replace')
               except Exception as e: print(e); continue
-              for m in re.finditer(r'[^{}]*(html|body|container|content)[^{}]*\{[^{}]*(overflow|height|position)[^{}]*\}',c): print('  ',m[0][:200])
+              rules(u[-40:],c)
+          for c in re.findall(r'<style[^>]*>(.*?)</style>',t,re.S): rules('inline',c)
+          print(re.search(r'<html[^>]*>',t)[0])
           E
-          python3 .github/emit.py window k.txt; base64 -w0 f2.png > f.b
-      - run: python3 .github/emit.py shot1png f.b
-      - run: python3 .github/emit.py shot1bpng f.b 1
-      - run: python3 .github/emit.py shot1cpng f.b 2
+          python3 .github/emit.py window k.txt
