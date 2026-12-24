@@ -53,7 +53,10 @@ impl History {
         if self.target(step).is_none() {
             // There is nothing after a new page.
             self.entries.truncate(self.current + 1);
-            self.entries.push(Entry { url, scroll: (0, 0) });
+            self.entries.push(Entry {
+                url,
+                scroll: (0, 0),
+            });
             if self.entries.len() > MAX_ENTRIES {
                 self.entries.remove(0);
             }

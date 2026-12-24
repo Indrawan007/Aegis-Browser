@@ -1191,7 +1191,9 @@ fn words_of_links_are_found_also_after_scrolling() {
     );
     renderer.render().expect("render");
     let link = renderer.document().unwrap().get_element_by_id("a").unwrap();
-    let place = renderer.layout().unwrap().box_for_node(link).unwrap().rect;
+    let words = renderer.layout().unwrap().boxes();
+    let word = words.iter().find(|word| word.node == Some(link));
+    let place = word.expect("word").rect;
     let (x, y) = (place.x + 3.0, place.y + place.height / 2.0);
     assert_eq!(id_at(&renderer, x, y), "a");
     assert_eq!(id_at(&renderer, 3.0, y), "p");

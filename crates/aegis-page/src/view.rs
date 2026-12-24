@@ -1,5 +1,7 @@
 //! What the browser can find out about a page that is rendered.
 
+use std::collections::HashMap;
+
 use aegis_core::Url;
 use aegis_dom::{Document, NodeId};
 use aegis_ipc::page::PageView;
@@ -84,14 +86,19 @@ fn find_target(document: &Document, name: &str) -> Option<NodeId> {
 /// The upper edge of an element. One without a box, such as an empty `<a>`, is
 /// where the next element with a box is.
 fn position_of(renderer: &Renderer, document: &Document, target: NodeId) -> Option<f32> {
-    let layout = renderer.layout()?;
+    let mut edges = HashMap::new();
+    for layout_box in renderer.layout()?.boxes() {
+        if let Some(node) = layout_box.node {
+            // An inline element has a box for each of its words.
+            edges.entry(node).or_insert(layout_box.rect.y);
+        }
+    }
     let root = document.document_element()?;
     document
         .descendants(root)
         .ok()?
         .skip_while(|&node| node != target)
-        .find_map(|node| layout.box_for_node(node))
-        .map(|layout_box| layout_box.rect.y)
+        .find_map(|node| edges.get(&node).copied())
 }
 
 fn elements(document: &Document) -> impl Iterator<Item = (NodeId, &str)> {

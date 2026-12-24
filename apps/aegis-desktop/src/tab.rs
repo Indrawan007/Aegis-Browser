@@ -198,7 +198,10 @@ fn merge(commands: Vec<Command>) -> Vec<Command> {
                 last @ Command::View(ViewChange::ScrollTo { .. }),
                 command @ Command::View(ViewChange::ScrollTo { .. }),
             )
-            | (last @ Command::FindLink { follow: false, .. }, command @ Command::FindLink { .. }) => {
+            | (
+                last @ Command::FindLink { follow: false, .. },
+                command @ Command::FindLink { .. },
+            ) => {
                 *last = command;
             }
             (_, command) => merged.push(command),
@@ -213,14 +216,7 @@ mod tests {
 
     #[test]
     fn waiting_commands_are_merged() {
-        let scroll = |x, dy| {
-            Command::View(ViewChange::ScrollAt {
-                x,
-                y: 0,
-                dx: 0,
-                dy,
-            })
-        };
+        let scroll = |x, dy| Command::View(ViewChange::ScrollAt { x, y: 0, dx: 0, dy });
         let resize = |width| Command::View(ViewChange::Resize { width, height: 9 });
         let find = |x, follow| Command::FindLink { x, y: 0, follow };
         assert_eq!(merge(vec![scroll(1, 5), scroll(2, 7)]), [scroll(2, 12)]);

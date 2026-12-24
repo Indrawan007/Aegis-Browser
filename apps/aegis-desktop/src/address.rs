@@ -23,11 +23,15 @@ pub fn parse_address(text: &str) -> Result<Url, String> {
         let scheme = if is_local { "http" } else { "https" };
         format!("{scheme}://{text}")
     };
-    let url = Url::parse(&address).map_err(|error| format!("`{text}` is not an address: {error}"))?;
+    let url =
+        Url::parse(&address).map_err(|error| format!("`{text}` is not an address: {error}"))?;
     if is_web(&url) {
         Ok(url)
     } else {
-        Err(format!("Addresses with `{}:` do not work here", url.scheme()))
+        Err(format!(
+            "Addresses with `{}:` do not work here",
+            url.scheme()
+        ))
     }
 }
 
@@ -81,7 +85,13 @@ mod tests {
         ] {
             assert_eq!(parse_address(text).unwrap().as_str(), address);
         }
-        for text in ["", "two words", "file:///etc/passwd", "https://", "ftp://a.example"] {
+        for text in [
+            "",
+            "two words",
+            "file:///etc/passwd",
+            "https://",
+            "ftp://a.example",
+        ] {
             assert!(parse_address(text).is_err(), "{text}");
         }
     }

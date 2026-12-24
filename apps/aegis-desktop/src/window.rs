@@ -167,9 +167,7 @@ impl BrowserWindow {
                 .is_some_and(|current| is_same_document(current, &entry.url));
         let (x, y) = entry.scroll;
         if let (true, Some(shown)) = (is_here, &self.shown) {
-            shown
-                .tab
-                .send(Command::View(ViewChange::ScrollTo { x, y }));
+            shown.tab.send(Command::View(ViewChange::ScrollTo { x, y }));
             self.loading = None;
             self.address = entry.url.to_string();
             self.history.take(step, entry.url);
@@ -429,7 +427,10 @@ impl BrowserWindow {
             ui.add_space(8.0);
             ui.label(error);
             ui.add_space(16.0);
-            if ui.add_enabled(self.loading.is_none(), Button::new("Try again")).clicked() {
+            if ui
+                .add_enabled(self.loading.is_none(), Button::new("Try again"))
+                .clicked()
+            {
                 let context = ui.ctx().clone();
                 self.go(&context, Step::Reload);
             }
@@ -442,12 +443,12 @@ impl BrowserWindow {
         };
         if let Some(texture) = &shown.texture {
             // It has another size while the window changes its own.
-            let place = Rect::from_min_size(area.min, texture.size_vec2());
+            let place = Rect::from_min_size(area.min, texture.resolution_vec2());
             let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             let painter = ui.painter_at(area);
             painter.image(texture.id(), place, whole, Color32::WHITE);
         }
-        let mut response = ui.interact(area, Id::new("page"), Sense::click());
+        let mut response = ui.interact(area, Id::unique("page"), Sense::click());
         let point = |position: Pos2| {
             let position = position - area.min;
             (position.x.max(0.0) as u32, position.y.max(0.0) as u32)
@@ -490,7 +491,7 @@ impl BrowserWindow {
         };
         let painter = ui.painter_at(bar);
         painter.rect_filled(bar, 0.0, Color32::from_gray(240));
-        let response = ui.interact(bar, Id::new("scroll bar"), Sense::click_and_drag());
+        let response = ui.interact(bar, Id::unique("scroll bar"), Sense::click_and_drag());
         let Some(thumb) = Thumb::new(&shown.view, shown.size.1, bar.height()) else {
             return;
         };
@@ -561,7 +562,9 @@ impl eframe::App for BrowserWindow {
         self.receive_events(&context);
         self.use_shortcuts(&context);
         let gray = Color32::from_gray(248);
-        let toolbar = Frame::new().fill(gray).inner_margin(Margin::symmetric(8, 0));
+        let toolbar = Frame::new()
+            .fill(gray)
+            .inner_margin(Margin::symmetric(8, 0));
         Panel::top("toolbar")
             .exact_size(44.0)
             .frame(toolbar)
@@ -585,7 +588,7 @@ impl eframe::App for BrowserWindow {
 }
 
 fn address_id() -> Id {
-    Id::new("address")
+    Id::unique("address")
 }
 
 fn scroll_at(x: u32, y: u32, by: Vec2) -> Command {

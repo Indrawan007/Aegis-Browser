@@ -17,7 +17,9 @@ use aegis_core::{
     BlockReason, CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode,
     RequestMethod, ResourceType, Site, Url,
 };
-use aegis_ipc::page::{BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView};
+use aegis_ipc::page::{
+    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView,
+};
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_network::NetworkResponse;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -98,7 +100,10 @@ impl Stopper {
     }
 
     fn process(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
-        self.0.process.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0
+            .process
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wait for something, but no longer than until the page has to stop.
@@ -228,9 +233,7 @@ pub(crate) fn serve_page<R: Read, W: Write>(
                 });
             }
             PageToBrowser::Failed(reason) => return Err(PageError::Page(reason)),
-            PageToBrowser::Ready { .. }
-            | PageToBrowser::NoSandbox(_)
-            | PageToBrowser::Link(_) => {
+            PageToBrowser::Ready { .. } | PageToBrowser::NoSandbox(_) | PageToBrowser::Link(_) => {
                 return Err(PageError::Protocol);
             }
         }
@@ -550,12 +553,10 @@ impl PageLoader {
         };
         let start = Instant::now();
         let time = self.fetch_time_left;
-        let result = self
-            .runtime
-            .block_on(
-                self.stopper
-                    .unless_stopped(async { timeout(time, &mut task).await }),
-            )?;
+        let result = self.runtime.block_on(
+            self.stopper
+                .unless_stopped(async { timeout(time, &mut task).await }),
+        )?;
         self.fetch_time_left = time.saturating_sub(start.elapsed());
         let Ok(result) = result else {
             task.abort();

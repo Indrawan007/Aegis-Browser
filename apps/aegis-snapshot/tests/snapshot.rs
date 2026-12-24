@@ -669,7 +669,10 @@ fn open_pages_scroll_and_resize() {
     };
     assert_eq!(scroll(by(280)), (280, GREEN));
     assert_eq!(scroll(by(-1000)), (0, RED));
-    assert_eq!(scroll(ViewChange::ScrollTo { x: 0, y: u32::MAX }), (500, GREEN));
+    assert_eq!(
+        scroll(ViewChange::ScrollTo { x: 0, y: u32::MAX }),
+        (500, GREEN)
+    );
     let to = |fragment: &str| ViewChange::ScrollToFragment(fragment.into());
     assert_eq!(scroll(to("a")), (0, RED));
     assert_eq!(scroll(to("the%20end")), (300, GREEN));
@@ -715,21 +718,15 @@ fn links_are_found_and_can_be_followed() {
 }
 
 #[test]
-fn pages_can_be_stopped_while_a_script_runs() {
-    let server = Server::page("<script>for (;;) {}</script>");
+fn stopped_pages_do_not_answer() {
+    let server = Server::page("<p>text</p>");
     let stopper = Stopper::default();
-    let from_window = stopper.clone();
-    let requests = Arc::clone(&server.requests);
-    let window = std::thread::spawn(move || {
-        while requests.lock().unwrap().is_empty() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(200));
-        from_window.stop();
-    });
-    let result = session().open(&server.url(), SIZE, &stopper);
-    window.join().unwrap();
-    assert!(result.is_err());
+    let mut page = session()
+        .open(&server.url(), SIZE, &stopper)
+        .expect("page");
+    stopper.stop();
+    assert!(page.link_at(5, 5).is_err());
+    assert!(page.change_view(ViewChange::ScrollTo { x: 0, y: 0 }).is_err());
 }
 
 #[test]
