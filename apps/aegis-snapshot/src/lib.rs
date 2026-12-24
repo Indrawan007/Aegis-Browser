@@ -3,7 +3,7 @@
 //!
 //! This is the first end-to-end path through the engine: the document and its
 //! subresources are fetched through the browser-side privacy policy
-//! (`aegis-browser`), classic scripts run against the DOM (`aegis-webapi`), and
+//! (`aegis-browser`), scripts run against the DOM (`aegis-webapi`), and
 //! the result is styled, laid out, and rasterized (`aegis-renderer`).
 //!
 //! Everything runs in one process **without an OS sandbox**. Callers must gate
@@ -11,14 +11,17 @@
 
 mod data_url;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{
-    CredentialMode, FetchRequest, FetchResponse, Origin, RequestMethod, ResourceType, Site, Url,
+    CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode, RequestMethod,
+    ResourceType, Site, Url,
 };
 use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
@@ -28,16 +31,19 @@ use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 use aegis_renderer::{LoadedImage, RenderError, Renderer, load_image};
 use aegis_storage::{StorageConfig, StorageError, StorageService};
-use aegis_webapi::{ReadyState, ScriptLoader, WebContext, WebError};
+use aegis_webapi::{ModuleSource, ReadyState, ScriptLoader, WebContext, WebError};
 
 /// Maximum number of scripts and stylesheets fetched for one page.
 const MAX_SUBRESOURCES: usize = 64;
+/// Maximum number of modules fetched for one page.
+const MAX_MODULES: usize = 256;
 /// Maximum number of different images fetched for one page.
 const MAX_IMAGES: usize = 128;
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
 const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
-/// Requests that scripts of one page can make with `fetch`.
+/// Requests that scripts of one page can make with `fetch` and
+/// `XMLHttpRequest`.
 const MAX_FETCHES: usize = 64;
 /// Bytes of all responses to them together.
 const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
@@ -149,7 +155,10 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
 
     let mut context = WebContext::new(document)?;
     context.set_page(&page_url, options.width as f32, options.height as f32);
-    run_scripts(&mut context, &page_url, &mut loader)?;
+    let loader = Rc::new(RefCell::new(loader));
+    let script_loader = Rc::clone(&loader);
+    context.set_script_loader(script_loader);
+    run_scripts(&mut context, &loader)?;
     warnings.extend(context.take_errors());
     let console = context
         .console_messages()
@@ -158,17 +167,13 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
         .collect();
     let mut document = std::mem::replace(&mut *context.document_mut(), Document::new());
     drop(context);
+    let loader = &mut *loader.borrow_mut();
 
     let viewport = Viewport::new(options.width as f32, options.height as f32);
-    let stylesheets = inline_stylesheets(
-        &mut document,
-        &page_url,
-        viewport,
-        &mut loader,
-        &mut warnings,
-    )?;
+    let stylesheets =
+        inline_stylesheets(&mut document, &page_url, viewport, loader, &mut warnings)?;
 
-    let mut images = ImageLoader::new(&mut loader);
+    let mut images = ImageLoader::new(loader);
     let content = load_images(&document, &page_url, &mut images, &mut warnings)?;
 
     let mut renderer = Renderer::new(viewport);
@@ -239,6 +244,7 @@ struct PageLoader {
     browser: BrowserNetwork,
     deadline: Instant,
     subresources_left: usize,
+    modules_left: usize,
     images_left: usize,
     fetches_left: usize,
     fetch_bytes_left: usize,
@@ -266,6 +272,7 @@ impl PageLoader {
             browser,
             deadline: Instant::now() + options.network_budget,
             subresources_left: MAX_SUBRESOURCES,
+            modules_left: MAX_MODULES,
             images_left: MAX_IMAGES,
             fetches_left: MAX_FETCHES,
             fetch_bytes_left: MAX_FETCH_BYTES,
@@ -327,21 +334,33 @@ impl PageLoader {
             .deadline
             .saturating_duration_since(start)
             .min(self.fetch_time_left);
-        let response = self.runtime.block_on(async {
-            let fetch = self
-                .browser
-                .fetch_for_script(&self.top_level_site, &self.origin, request);
-            tokio::time::timeout(time, fetch).await
-        });
+        let response = self.send_for_script(request, ResourceType::Fetch, time);
         self.fetch_time_left = self.fetch_time_left.saturating_sub(start.elapsed());
-        let response = response
-            .map_err(|_| "the time for requests of scripts is used up".to_owned())?
-            .map_err(|error| error.to_string())?;
+        let response = response?;
         self.fetch_bytes_left = self
             .fetch_bytes_left
             .checked_sub(response.body.len())
             .ok_or_else(|| format!("responses exceed {MAX_FETCH_BYTES} bytes"))?;
         Ok(response)
+    }
+
+    /// Send a request whose response scripts can read.
+    fn send_for_script(
+        &self,
+        request: FetchRequest,
+        resource_type: ResourceType,
+        time: Duration,
+    ) -> Result<FetchResponse, String> {
+        let fetch = self.browser.fetch_for_script(
+            &self.top_level_site,
+            &self.origin,
+            resource_type,
+            request,
+        );
+        self.runtime
+            .block_on(async { tokio::time::timeout(time, fetch).await })
+            .map_err(|_| "the time for requests of scripts is used up".to_owned())?
+            .map_err(|error| error.to_string())
     }
 
     fn fetch_subresource(
@@ -376,6 +395,61 @@ impl ScriptLoader for PageLoader {
         let response = self.subresource(url, ResourceType::Script)?;
         Ok(response.body_text())
     }
+
+    /// Scripts can read what a module exports, and with JSON the whole file. So
+    /// other origins must agree.
+    fn load_module(&mut self, url: &str, is_json: bool) -> Result<ModuleSource, String> {
+        if self.modules_left == 0 {
+            return Err(format!("page exceeds {MAX_MODULES} modules"));
+        }
+        self.modules_left -= 1;
+        let request = FetchRequest {
+            url: Url::parse(url).map_err(|error| error.to_string())?,
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            mode: FetchMode::Cors,
+            credentials: CredentialMode::SameOrigin,
+            redirect: RedirectMode::Follow,
+        };
+        let time = self.deadline.saturating_duration_since(Instant::now());
+        let response = self.send_for_script(request, ResourceType::Script, time)?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!("HTTP {}", response.status));
+        }
+        let content_type = response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map_or("", |(_, value)| value.as_str());
+        if !is_module_type(content_type, is_json) {
+            return Err(format!("wrong content type `{content_type}`"));
+        }
+        let text = String::from_utf8_lossy(&response.body);
+        Ok(ModuleSource {
+            url: response.url.map_or_else(|| url.to_owned(), Into::into),
+            text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
+        })
+    }
+}
+
+/// Whether a module may have this content type. Otherwise a page could run files
+/// that are not meant to be scripts.
+fn is_module_type(content_type: &str, is_json: bool) -> bool {
+    let mime = content_type.split(';').next().unwrap_or_default();
+    let mime = mime.trim().to_ascii_lowercase();
+    if is_json {
+        return matches!(mime.as_str(), "application/json" | "text/json")
+            || mime.ends_with("+json");
+    }
+    matches!(
+        mime.as_str(),
+        "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "application/ecmascript"
+    )
 }
 
 fn site_of(url: &Url) -> Result<Site, SnapshotError> {
@@ -410,27 +484,23 @@ fn check_content_type(
 
 /// Run the page's scripts, the events that follow them, and timers due within
 /// [`SETTLE_MS`] of virtual time.
-fn run_scripts(
-    context: &mut WebContext,
-    page_url: &Url,
-    loader: &mut PageLoader,
-) -> Result<(), WebError> {
-    run_pending_scripts(context, page_url, loader)?;
+fn run_scripts(context: &mut WebContext, loader: &RefCell<PageLoader>) -> Result<(), WebError> {
+    run_pending_scripts(context)?;
     context.set_ready_state(ReadyState::Interactive);
-    run_pending_scripts(context, page_url, loader)?;
+    run_pending_scripts(context)?;
     context.set_ready_state(ReadyState::Complete);
     for _ in 0..SETTLE_MS / SETTLE_STEP_MS {
         if context.has_new_scripts() {
-            run_pending_scripts(context, page_url, loader)?;
+            run_pending_scripts(context)?;
         }
         answer_fetches(context, loader);
         context.advance_time(SETTLE_STEP_MS, MAX_TIMER_CALLBACKS_PER_STEP)?;
     }
-    run_pending_scripts(context, page_url, loader)
+    run_pending_scripts(context)
 }
 
 /// Send the requests that scripts made so far.
-fn answer_fetches(context: &mut WebContext, loader: &mut PageLoader) {
+fn answer_fetches(context: &mut WebContext, loader: &RefCell<PageLoader>) {
     for (id, request) in context.take_fetches() {
         let url: String = request
             .url
@@ -438,23 +508,18 @@ fn answer_fetches(context: &mut WebContext, loader: &mut PageLoader) {
             .chars()
             .take(MAX_QUOTED_URL_CHARS)
             .collect();
+        // The answer can make the page import modules, which needs the loader.
         let result = loader
+            .borrow_mut()
             .script_fetch(request)
             .map_err(|error| format!("failed to fetch {url}: {error}"));
         context.finish_fetch(id, result);
     }
 }
 
-fn run_pending_scripts(
-    context: &mut WebContext,
-    page_url: &Url,
-    loader: &mut PageLoader,
-) -> Result<(), WebError> {
+fn run_pending_scripts(context: &mut WebContext) -> Result<(), WebError> {
     for _ in 0..MAX_SCRIPT_ROUNDS {
-        if context
-            .run_document_scripts(Some(page_url), loader)?
-            .is_empty()
-        {
+        if context.run_document_scripts()?.is_empty() {
             break;
         }
     }

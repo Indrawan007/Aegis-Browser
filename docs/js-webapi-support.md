@@ -8,13 +8,13 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `aegis-js` — Boa 0.22 with explicit host functions and resource limits. It has
   no DOM, no network, and no filesystem access.
 - `aegis-webapi` — the Web APIs, event dispatch, timers, console capture, and
-  classic `<script>` loading over `aegis-js` + `aegis-dom`.
+  `<script>` loading with modules over `aegis-js` + `aegis-dom`.
 
 ## Security / boundary model
 
 - Scripts only reach what the host registers. There is no `require`, `process`,
-  socket, or dynamic module loading, and Boa's default module loader,
-  which reads local files, is replaced.
+  or socket, and Boa's default module loader, which reads local files, is
+  replaced.
 - The classes that pages see are written in JavaScript
   (`crates/aegis-webapi/src/prelude/`). They run before any script and call a
   private set of host functions that take numbers, strings, and booleans. Pages
@@ -22,7 +22,10 @@ This document records the JavaScript runtime and Web API subset implemented by
   object.
 - External script bodies are fetched only through the host-provided
   `ScriptLoader` trait. The web API layer never opens files or network sockets.
-- `fetch` only puts a request into a queue (`WebContext::take_fetches`). The host
+- Modules go through `ScriptLoader::load_module`. Scripts can read what a module
+  exports, so the host uses `BrowserNetwork::fetch_for_script`: files of other
+  origins need CORS.
+- `fetch` and `XMLHttpRequest` only put a request into a queue (`WebContext::take_fetches`). The host
   sends it with `BrowserNetwork::fetch_for_script`, which applies the privacy
   policy to every request, and answers with what the page may see.
 - Every user gets the same answers from `navigator`, and the time zone is UTC.
@@ -35,6 +38,9 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `eval` and `run_script` execute classic script source and then all promise
   jobs. `run_prelude` runs trusted host code with functions that scripts cannot
   reach.
+- `load_module` and `load_inline_module` load a module with everything that it
+  imports, `run_module` runs it. A `ModuleHost` resolves specifiers and loads the
+  files. Each address is loaded once.
 - `register_function`, `call_function`, and `HostValue` (`undefined`, `null`,
   boolean, number, string, function, and lists that become arrays). The same
   JavaScript function always maps to the same `FunctionId`.
@@ -93,22 +99,43 @@ This document records the JavaScript runtime and Web API subset implemented by
 - When a request fails, the page only sees a `TypeError`. The reason, such as a
   blocked tracker, is reported to the user.
 
+### `XMLHttpRequest`
+
+- Uses the queue and the rules of `fetch`; `withCredentials` is
+  `credentials: 'include'`.
+- `responseType` with `text`, `json`, `arraybuffer`, `blob`, and `document` (HTML
+  only), `timeout`, `abort`, response headers, `overrideMimeType`, and all events.
+  Those of `upload` come together with the response.
+- Synchronous requests are refused with a `NotSupportedError`.
+
 ### Script loading
 
 - Classic scripts run in document order, those with `src` and `defer` or `async`
   after the others.
 - Inline scripts that a script inserts run at once. External ones run after the
   current scripts.
-- Scripts with `type="module"` or non-JavaScript types are skipped.
+- `<script type="module">` runs after the classic scripts, in document order, and
+  can use `import`, `import()`, `import.meta.url`, top-level `await`, and JSON
+  files (`with { type: 'json' }`). `import()` also works in classic scripts.
+- `<script type="importmap">` with `imports` and `scopes`. Several maps are
+  merged; entries that exist stay.
+- A module must be sent as JavaScript, or as JSON where it is imported as such.
+  When one cannot be loaded, the page only learns its address. The reason is
+  reported to the user.
+- Scripts with `nomodule` or non-JavaScript types are skipped.
 - Failures are reported per script; later scripts still run.
 
 ## Known limitations
 
-- No ES modules, dynamic `import()`, XHR, WebSocket, Workers, Service
+- No WebSocket, Workers, Service
   Workers, Streams, or shadow DOM.
 - `fetch` has no `FormData`, `data:` and `blob:` addresses, or `statusText`. The
   options `cache`, `keepalive`, `integrity`, and `referrer` have no effect. Answers
   to CORS questions are not remembered.
+- Modules ignore `crossorigin`, `integrity`, and `<link rel="modulepreload">`, and
+  cannot come from `data:` and `blob:` addresses. Modules with `async` wait for
+  the others. There is no `import.meta.resolve`.
+- `XMLHttpRequest` has no XML documents, and reads all text as UTF-8.
 - Pages on the internet can send requests to the local network, as with images and
   scripts. They cannot read the responses without CORS.
 - Scripts run before the style and the layout. `getBoundingClientRect` and

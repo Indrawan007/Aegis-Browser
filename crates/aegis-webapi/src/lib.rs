@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! DOM bindings, event handling, timers, and classic script loading for Aegis.
+//! DOM bindings, event handling, timers, and script loading for Aegis.
 //!
 //! `aegis-webapi` connects the DOM-agnostic [`aegis_js`] runtime to
 //! [`aegis_dom::Document`]. The classes and functions that pages see are written
@@ -9,9 +9,9 @@
 //! - reading and changing the tree, attributes, and HTML text
 //! - element lookups with CSS selectors
 //! - timers on a virtual clock, the console, URLs, and media queries
-//! - classic inline and external `<script>` loading through a host-provided
+//! - inline and external `<script>` loading, with modules, through a host-provided
 //!   [`ScriptLoader`] (scripts never receive filesystem or socket access)
-//! - `fetch`, whose requests the host takes, sends, and answers
+//! - `fetch` and `XMLHttpRequest`, whose requests the host takes, sends, and answers
 //!
 //! See `docs/js-webapi-support.md` for the supported subset and deviations.
 //! Malformed or throwing scripts are reported as [`WebError`] values or
@@ -20,9 +20,11 @@
 mod error;
 mod host;
 mod markup;
+mod modules;
 mod query;
 mod state;
 
+pub use aegis_js::ModuleSource;
 pub use error::WebError;
 pub use state::FetchId;
 
@@ -35,7 +37,8 @@ use aegis_ipc::ConsoleMessage;
 use aegis_js::{HostValue, JsEvaluation, JsLimits, JsRuntime};
 use url::Url;
 
-use crate::state::{Hook, WebState};
+use crate::modules::PageModules;
+use crate::state::{Hook, ScriptKind, WebState};
 
 /// The Web APIs. The files make up the body of one function.
 const PRELUDE: &str = concat!(
@@ -46,6 +49,7 @@ const PRELUDE: &str = concat!(
     include_str!("prelude/style.js"),
     include_str!("prelude/elements.js"),
     include_str!("prelude/fetch.js"),
+    include_str!("prelude/xhr.js"),
     include_str!("prelude/window.js"),
     "})",
 );
@@ -68,7 +72,7 @@ impl Default for WebConfig {
     }
 }
 
-/// Host hook used to fetch external classic scripts.
+/// Host hook used to fetch external scripts.
 ///
 /// In the target architecture the browser process authorizes and fetches the
 /// script over IPC before handing it to the renderer. `aegis-webapi` itself has
@@ -77,6 +81,15 @@ impl Default for WebConfig {
 pub trait ScriptLoader {
     /// Resolve and load the script at the given absolute URL.
     fn load(&mut self, url: &str) -> Result<String, String>;
+
+    /// Load a module, or a JSON file that a module imports. Other than for
+    /// classic scripts, servers of other origins must agree, and the type of
+    /// the file must be right. The host checks both.
+    fn load_module(&mut self, url: &str, _is_json: bool) -> Result<ModuleSource, String> {
+        let text = self.load(url)?;
+        let url = url.to_owned();
+        Ok(ModuleSource { url, text })
+    }
 }
 
 /// A simple map-backed loader for tests and embedders with a pre-fetched set
@@ -108,7 +121,7 @@ impl ScriptLoader for MemoryScriptLoader {
     }
 }
 
-/// Result of attempting to execute one classic `<script>` element.
+/// Result of attempting to execute one `<script>` element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptReport {
     pub node: NodeId,
@@ -141,6 +154,7 @@ pub enum ReadyState {
 pub struct WebContext {
     runtime: JsRuntime,
     state: Rc<RefCell<WebState>>,
+    loader: Option<Rc<RefCell<dyn ScriptLoader>>>,
     config: WebConfig,
 }
 
@@ -165,16 +179,28 @@ impl WebContext {
         Ok(Self {
             runtime,
             state,
+            loader: None,
             config,
         })
+    }
+
+    /// Let the page load scripts and modules. Without a loader, only inline
+    /// scripts run.
+    pub fn set_script_loader(&mut self, loader: Rc<RefCell<dyn ScriptLoader>>) {
+        self.runtime.set_module_host(Rc::new(PageModules {
+            state: Rc::clone(&self.state),
+            loader: Rc::clone(&loader),
+        }));
+        self.loader = Some(loader);
     }
 
     /// Tell scripts the address of the page and the size of its viewport.
     pub fn set_page(&mut self, url: &Url, width: f32, height: f32) {
         {
-            let media = &mut self.state.borrow_mut().media;
-            media.width = width;
-            media.height = height;
+            let mut state = self.state.borrow_mut();
+            state.media.width = width;
+            state.media.height = height;
+            state.page_url = Some(url.clone());
         }
         self.call_hook(Hook::SetUrl, &[url.as_str().into()], "page address");
     }
@@ -332,8 +358,8 @@ impl WebContext {
         self.state.borrow().console.clone()
     }
 
-    /// Whether a script inserted a script that [`Self::run_document_scripts`]
-    /// must fetch.
+    /// Whether a script inserted a script that waits for
+    /// [`Self::run_document_scripts`].
     #[must_use]
     pub fn has_new_scripts(&self) -> bool {
         self.state.borrow().has_new_scripts
@@ -385,19 +411,15 @@ impl WebContext {
         self.call_hook(Hook::FinishFetch, &args, "response");
     }
 
-    /// Execute unexecuted classic `<script>` elements: first those that a parser
-    /// waits for, then those with `defer` or `async`.
+    /// Execute unexecuted `<script>` elements: first those that a parser waits
+    /// for, then modules and those with `defer` or `async`.
     ///
-    /// Inline scripts use their text content. External `src` scripts are
-    /// resolved against `base_url` (when provided) and handed to `loader`.
-    /// Scripts with non-JavaScript `type` values (including `module`, which is
-    /// not supported yet) are skipped. Errors are recorded per script and in
-    /// the context error log; one failing script does not abort later scripts.
-    pub fn run_document_scripts(
-        &mut self,
-        base_url: Option<&Url>,
-        loader: &mut dyn ScriptLoader,
-    ) -> Result<Vec<ScriptReport>, WebError> {
+    /// Inline scripts use their text content. External scripts are resolved
+    /// against the address of the page and handed to the loader. Import maps
+    /// apply to the modules that load after them. Scripts with other `type`
+    /// values are skipped. Errors are recorded per script and in the context
+    /// error log; one failing script does not abort later scripts.
+    pub fn run_document_scripts(&mut self) -> Result<Vec<ScriptReport>, WebError> {
         let mut scripts: Vec<(NodeId, bool)> = {
             let mut state = self.state.borrow_mut();
             state.has_new_scripts = false;
@@ -405,10 +427,15 @@ impl WebContext {
             let has = |node, name| document.attribute(node, name).is_ok_and(|it| it.is_some());
             document
                 .descendants(document.root())?
-                .filter(|&node| state.is_runnable_script(node))
-                .map(|node| {
-                    let can_wait = has(node, "defer") || has(node, "async");
-                    (node, can_wait && has(node, "src"))
+                .filter_map(|node| {
+                    let can_wait = match state.script_kind(node)? {
+                        ScriptKind::Classic => {
+                            has(node, "src") && (has(node, "defer") || has(node, "async"))
+                        }
+                        ScriptKind::Module => true,
+                        ScriptKind::ImportMap => false,
+                    };
+                    Some((node, can_wait))
                 })
                 .collect()
         };
@@ -417,19 +444,28 @@ impl WebContext {
         let mut reports = Vec::new();
         for (node, _) in scripts {
             // An earlier script may have run or changed this one.
-            if !self.state.borrow().is_runnable_script(node) {
+            let kind = self.state.borrow().script_kind(node);
+            let Some(kind) = kind else {
                 continue;
-            }
+            };
             let (src, text) = {
                 let mut state = self.state.borrow_mut();
                 state.executed_scripts.insert(node);
                 let src = state.document.attribute(node, "src")?.map(str::to_owned);
                 (src, state.document.text_content(node)?)
             };
-            let report = match src.filter(|src| !src.is_empty()) {
-                Some(src) => self.run_external_script(node, &src, base_url, loader),
-                None => {
-                    let result = self.run_script(node, &text, "inline script");
+            let src = src.filter(|src| !src.is_empty());
+            let report = match (kind, src) {
+                (ScriptKind::ImportMap, _) => {
+                    self.add_import_map(&text);
+                    continue;
+                }
+                (_, Some(src)) => self.run_external_script(node, kind, &src),
+                (_, None) => {
+                    let result = match kind {
+                        ScriptKind::Module => self.run_inline_module(&text),
+                        _ => self.run_script(node, &text, "inline script"),
+                    };
                     if let Err(message) = &result {
                         self.record_error(format!("inline script failed: {message}"));
                     }
@@ -441,36 +477,72 @@ impl WebContext {
         Ok(reports)
     }
 
-    fn run_external_script(
-        &mut self,
-        node: NodeId,
-        src: &str,
-        base_url: Option<&Url>,
-        loader: &mut dyn ScriptLoader,
-    ) -> ScriptReport {
-        let url = match resolve_script_url(base_url, src) {
+    fn add_import_map(&self, text: &str) {
+        let state = &mut *self.state.borrow_mut();
+        let result = match &state.page_url {
+            Some(base) => state.import_map.add(text, base),
+            None => Err("the page has no address".into()),
+        };
+        if let Err(message) = result {
+            state.record_error(format!("import map failed: {message}"));
+        }
+    }
+
+    fn run_inline_module(&mut self, source: &str) -> Result<(), String> {
+        let url = self.state.borrow().page_url.clone();
+        let url = url.map_or_else(|| "about:blank".to_owned(), Into::into);
+        self.runtime
+            .load_inline_module(source, &url)
+            .and_then(|module| self.runtime.run_module(&module))
+            .map_err(|error| error.to_string())
+    }
+
+    fn run_external_script(&mut self, node: NodeId, kind: ScriptKind, src: &str) -> ScriptReport {
+        let url = resolve_script_url(self.state.borrow().page_url.as_ref(), src);
+        let url = match url {
             Ok(url) => url,
             Err(message) => {
                 self.record_error(message.clone());
                 return ScriptReport::new(node, Some(src.to_owned()), Err(message));
             }
         };
-        let (result, event) = match loader.load(&url) {
-            Ok(source) => {
-                let result = self.run_script(node, &source, &url);
-                if let Err(message) = &result {
-                    self.record_error(format!("script {url} failed: {message}"));
-                }
-                (result, "load")
+        let (result, event) = if kind == ScriptKind::Module {
+            let module = self.runtime.load_module(&url);
+            // The event only tells whether the module could be loaded.
+            let event = if module.is_ok() { "load" } else { "error" };
+            let result = module
+                .and_then(|module| self.runtime.run_module(&module))
+                .map_err(|error| error.to_string());
+            if let Err(message) = &result {
+                self.record_error(format!("module {url} failed: {message}"));
             }
-            Err(message) => {
-                self.record_error(format!("failed to load script {url}: {message}"));
-                (Err(message), "error")
+            (result, event)
+        } else {
+            match self.load_script(&url) {
+                Ok(source) => {
+                    let result = self.run_script(node, &source, &url);
+                    if let Err(message) = &result {
+                        self.record_error(format!("script {url} failed: {message}"));
+                    }
+                    (result, "load")
+                }
+                Err(message) => {
+                    self.record_error(format!("failed to load script {url}: {message}"));
+                    (Err(message), "error")
+                }
             }
         };
         let args = [self.handle(node), event.into(), false.into(), false.into()];
         self.call_hook(Hook::DispatchEvent, &args, "event listener");
         ScriptReport::new(node, Some(url), result)
+    }
+
+    fn load_script(&self, url: &str) -> Result<String, String> {
+        let loader = self
+            .loader
+            .as_ref()
+            .ok_or("scripts cannot be loaded here")?;
+        loader.borrow_mut().load(url)
     }
 
     fn run_script(&mut self, node: NodeId, source: &str, name: &str) -> Result<(), String> {

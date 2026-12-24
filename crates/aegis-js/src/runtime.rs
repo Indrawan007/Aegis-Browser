@@ -3,19 +3,20 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use boa_engine::builtins::promise::PromiseState;
 use boa_engine::context::ContextBuilder;
-use boa_engine::module::IdleModuleLoader;
 use boa_engine::object::FunctionObjectBuilder;
-use boa_engine::object::builtins::{JsArray, JsFunction};
+use boa_engine::object::builtins::{JsArray, JsFunction, JsPromise};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsNativeError, JsNativeErrorKind, JsObject, JsString, JsValue, JsVariant,
-    NativeFunction, Source,
+    Context, JsNativeError, JsNativeErrorKind, JsObject, JsResult, JsString, JsValue, JsVariant,
+    Module, NativeFunction, Source,
 };
 
 use crate::error::JsError;
 use crate::host::{FunctionId, HostFn, HostValue};
 use crate::jobs::{Hooks, JobQueue, UncaughtErrors};
+use crate::modules::{ModuleHost, Modules};
 
 /// Lines of an uncaught error that are kept: the message and the innermost
 /// calls.
@@ -75,6 +76,9 @@ pub struct JsEvaluation {
     pub value_type: String,
 }
 
+/// A module that is ready to run.
+pub struct JsModule(Module);
+
 /// What native functions need while a script runs. Kept inside the context.
 struct HostState {
     callbacks: RefCell<Vec<HostFn>>,
@@ -97,6 +101,7 @@ struct Functions {
 pub struct JsRuntime {
     context: Context,
     uncaught: Rc<UncaughtErrors>,
+    modules: Rc<Modules>,
     limits: JsLimits,
 }
 
@@ -114,13 +119,14 @@ impl JsRuntime {
             });
         }
         let uncaught = Rc::new(UncaughtErrors::default());
+        let modules = Rc::new(Modules::new(limits.max_script_bytes));
         let mut context = ContextBuilder::new()
             .host_hooks(Rc::new(Hooks {
                 uncaught: Rc::clone(&uncaught),
             }))
             .job_executor(Rc::new(JobQueue::new(Rc::clone(&uncaught))))
             // Boa's default loader reads files of the working directory.
-            .module_loader(Rc::new(IdleModuleLoader))
+            .module_loader(Rc::clone(&modules))
             .can_block(false)
             .build()
             .map_err(|error| map_engine_error(&error))?;
@@ -136,6 +142,7 @@ impl JsRuntime {
         Ok(Self {
             context,
             uncaught,
+            modules,
             limits,
         })
     }
@@ -234,6 +241,58 @@ impl JsRuntime {
         result.map_err(|error| map_engine_error(&error))
     }
 
+    /// Let scripts import the modules that `host` finds. Without a host, every
+    /// import fails.
+    pub fn set_module_host(&mut self, host: Rc<dyn ModuleHost>) {
+        self.modules.set_host(host);
+    }
+
+    /// Load all modules that the given one imports. `url` is its address, or the
+    /// one of the page that has it.
+    pub fn load_inline_module(&mut self, source: &str, url: &str) -> Result<JsModule, JsError> {
+        let module = self.modules.parse(source, url, &mut self.context);
+        self.load_imports(module)
+    }
+
+    /// Load a module and all modules that it imports.
+    pub fn load_module(&mut self, url: &str) -> Result<JsModule, JsError> {
+        let module = self.modules.get(url, false, &mut self.context);
+        self.load_imports(module)
+    }
+
+    /// Run a module and queued promise microtasks. A module that ran before does
+    /// not run again. An error after the module had to wait is an uncaught one.
+    pub fn run_module(&mut self, module: &JsModule) -> Result<(), JsError> {
+        let result = module.0.evaluate(&mut self.context);
+        let result = result.and_then(|promise| self.settle(&promise));
+        self.run_jobs();
+        result.map_err(|error| map_engine_error(&error))
+    }
+
+    fn load_imports(&mut self, module: JsResult<Module>) -> Result<JsModule, JsError> {
+        let result = module.and_then(|module| {
+            let promise = module.load(&mut self.context);
+            self.settle(&promise)?;
+            module.link(&mut self.context)?;
+            Ok(JsModule(module))
+        });
+        self.run_jobs();
+        result.map_err(|error| map_engine_error(&error))
+    }
+
+    /// Run jobs. The caller gets the error of the promise, so that it is not an
+    /// uncaught one.
+    fn settle(&mut self, promise: &JsPromise) -> JsResult<()> {
+        self.drain_jobs();
+        let PromiseState::Rejected(reason) = promise.state() else {
+            return Ok(());
+        };
+        let ignore = NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined()));
+        let ignore = ignore.to_js_function(self.context.realm());
+        promise.catch(ignore, &mut self.context)?;
+        Err(boa_engine::JsError::from_opaque(reason))
+    }
+
     /// Call a retained JavaScript function with `undefined` as `this`, and run
     /// queued promise microtasks.
     pub fn call_function(
@@ -262,10 +321,14 @@ impl JsRuntime {
 
     /// Run queued promise jobs/microtasks.
     pub fn run_jobs(&mut self) {
+        self.drain_jobs();
+        self.uncaught.collect_rejected();
+    }
+
+    fn drain_jobs(&mut self) {
         if let Err(error) = self.context.run_jobs() {
             self.uncaught.push(describe(&error));
         }
-        self.uncaught.collect_rejected();
     }
 
     /// Remove and return the errors of promises that no script handled.

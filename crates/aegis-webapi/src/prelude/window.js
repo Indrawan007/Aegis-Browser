@@ -95,10 +95,10 @@ defineCollections(Document.prototype, {
 defineHandlers(
   Document.prototype, `${COMMON_EVENTS} readystatechange selectionchange visibilitychange`,
 );
-define('Document', Document);
+defineClass('Document', Document);
 
 class HTMLDocument extends Document {}
-define('HTMLDocument', HTMLDocument);
+defineClass('HTMLDocument', HTMLDocument);
 
 const EVENT_CLASSES = {
   customevent: CustomEvent, event: Event, events: Event, htmlevents: Event, mouseevent: MouseEvent,
@@ -122,12 +122,12 @@ class DOMParser {
     return wrap(host.parseDocument(String(text)));
   }
 }
-define('DOMParser', DOMParser);
+defineClass('DOMParser', DOMParser);
 
 class XMLSerializer {
   serializeToString(node) { return host.html(handleOf(node), true); }
 }
-define('XMLSerializer', XMLSerializer);
+defineClass('XMLSerializer', XMLSerializer);
 
 const document = wrap(0);
 define('document', document);
@@ -173,7 +173,7 @@ for (const part of URL_PARTS.filter((part) => !['username', 'password'].includes
     configurable: true,
   });
 }
-define('Location', Location);
+defineClass('Location', Location);
 const location = new Location();
 Object.defineProperty(globalThis, 'location', {
   get: () => location, set() {}, enumerable: true, configurable: true,
@@ -202,7 +202,7 @@ class History {
   forward() {}
   go() {}
 }
-define('History', History);
+defineClass('History', History);
 define('history', new History());
 
 /** The same answers for every user, so that they do not tell users apart. */
@@ -216,7 +216,7 @@ Object.defineProperties(Navigator.prototype, Object.getOwnPropertyDescriptors({
   doNotTrack: '1', globalPrivacyControl: true, pdfViewerEnabled: false,
   javaEnabled() { return false; },
 }));
-define('Navigator', Navigator);
+defineClass('Navigator', Navigator);
 define('navigator', new Navigator());
 
 // Storage that lasts as long as the page.
@@ -254,7 +254,7 @@ class Storage {
     this.#size = 0;
   }
 }
-define('Storage', Storage);
+defineClass('Storage', Storage);
 
 /** Items can also be used as members, as in `localStorage.theme`. */
 const createStorage = () => {
@@ -342,7 +342,7 @@ class Performance extends EventTarget {
   }
 }
 const timeOrigin = Date.now();
-define('Performance', Performance);
+defineClass('Performance', Performance);
 define('performance', new Performance());
 
 // Viewport.
@@ -362,7 +362,7 @@ class MediaQueryList extends EventTarget {
   removeListener(callback) { this.removeEventListener('change', callback); }
 }
 defineHandlers(MediaQueryList.prototype, 'change');
-define('MediaQueryList', MediaQueryList);
+defineClass('MediaQueryList', MediaQueryList);
 define('matchMedia', (media) => new MediaQueryList(constructing, String(media)));
 
 /** The page is painted as a whole, so everything counts as visible. */
@@ -395,7 +395,7 @@ class IntersectionObserver {
   disconnect() { this.#targets.clear(); }
   takeRecords() { return []; }
 }
-define('IntersectionObserver', IntersectionObserver);
+defineClass('IntersectionObserver', IntersectionObserver);
 
 /** Never calls back, because sizes are only known after the scripts. */
 class ResizeObserver {
@@ -403,7 +403,7 @@ class ResizeObserver {
   unobserve() {}
   disconnect() {}
 }
-define('ResizeObserver', ResizeObserver);
+defineClass('ResizeObserver', ResizeObserver);
 
 // Console.
 
@@ -479,7 +479,7 @@ class Window extends EventTarget {
 defineHandlers(Window.prototype, `${COMMON_EVENTS} afterprint beforeprint beforeunload hashchange`
   + ' languagechange message messageerror offline online pagehide pageshow popstate'
   + ' rejectionhandled storage unhandledrejection unload');
-define('Window', Window);
+defineClass('Window', Window);
 Object.setPrototypeOf(globalThis, Window.prototype);
 
 for (const name of ['window', 'self', 'frames', 'parent', 'top']) define(name, globalThis);
@@ -527,7 +527,7 @@ Object.defineProperties(Screen.prototype, Object.getOwnPropertyDescriptors({
   pixelDepth: 24,
   orientation: { type: 'landscape-primary', angle: 0 },
 }));
-define('Screen', Screen);
+defineClass('Screen', Screen);
 define('screen', new Screen());
 
 // What the browser calls.

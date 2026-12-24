@@ -48,7 +48,7 @@ class Headers {
   *values() { for (const [, value] of this) yield value; }
   [Symbol.iterator]() { return this.entries(); }
 }
-define('Headers', Headers);
+defineClass('Headers', Headers);
 
 let bytesOfBlob;
 class Blob {
@@ -77,7 +77,7 @@ class Blob {
   async arrayBuffer() { return this.#bytes.slice().buffer; }
   async text() { return host.decodeText(toBinary(this.#bytes)); }
 }
-define('Blob', Blob);
+defineClass('Blob', Blob);
 
 const isBinary = (data) => data instanceof ArrayBuffer || ArrayBuffer.isView(data);
 
@@ -216,7 +216,7 @@ class Request extends Body {
     });
   }
 }
-define('Request', Request);
+defineClass('Request', Request);
 
 class Response extends Body {
   #headers;
@@ -277,22 +277,28 @@ class Response extends Body {
     return new Response(constructing, { source, headers: this.#headers, info: this.#info });
   }
 }
-define('Response', Response);
+defineClass('Response', Response);
 
 /** Number of a request -> what waits for its response. */
 const pendingFetches = new Map();
 
-define('fetch', async (input, init) => {
-  const request = new Request(input, init);
-  const { signal } = request;
-  signal.throwIfAborted();
+/** Hand a request to the browser. Returns its number. */
+const sendRequest = (request, resolve, reject) => {
   const body = toBinary(bytesOf(takeBody(request)));
   const { url, method, mode, credentials, redirect } = request;
   const id = host.startFetch(
     url, method, mode, credentials, redirect, body, ...[...request.headers].flat(),
   );
+  pendingFetches.set(id, { resolve, reject });
+  return id;
+};
+
+define('fetch', async (input, init) => {
+  const request = new Request(input, init);
+  const { signal } = request;
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    pendingFetches.set(id, { resolve, reject });
+    const id = sendRequest(request, resolve, reject);
     signal.addEventListener('abort', () => {
       if (!pendingFetches.delete(id)) return;
       host.stopFetch(id);

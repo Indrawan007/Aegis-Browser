@@ -114,7 +114,7 @@ for (const property of CSS_PROPERTIES) {
     Object.defineProperty(CSSStyleDeclaration.prototype, name, descriptor);
   }
 }
-define('CSSStyleDeclaration', CSSStyleDeclaration);
+defineClass('CSSStyleDeclaration', CSSStyleDeclaration);
 
 function camelCase(property) {
   return property.replace(/^-(webkit)/, '$1').replace(/-([a-z])/g, (_, letter) => (
