@@ -1269,13 +1269,23 @@ fn scripts_cannot_ask_for_sizes_without_end() {
 #[test]
 #[ignore]
 fn diag_probe() {
-    let size = PageSize { width: 1088, height: 730, full_page: false };
+    let size = PageSize {
+        width: 1088,
+        height: 730,
+        full_page: false,
+    };
     let url = Url::parse("https://id.wikipedia.org/wiki/Makassar").unwrap();
-    let mut page = session().open(&url, size, &Stopper::default()).expect("page");
+    let mut page = session()
+        .open(&url, size, &Stopper::default())
+        .expect("page");
     let wait = |page: &mut Page, seconds| {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(seconds) {
-            std::thread::sleep(page.next_run().unwrap_or(Duration::from_millis(50)).min(Duration::from_millis(100)));
+            std::thread::sleep(
+                page.next_run()
+                    .unwrap_or(Duration::from_millis(50))
+                    .min(Duration::from_millis(100)),
+            );
             page.run().expect("page");
         }
     };
@@ -1295,7 +1305,13 @@ fn diag_probe() {
     let _ = page.paste(probe);
     wait(&mut page, 5);
     let _ = page.paste(probe);
-    for line in page.console() { println!("P {line}"); }
-    for line in page.warnings() { println!("P W {line}"); }
-    for nav in page.take_navigations() { println!("P N {nav:?}"); }
+    for line in page.console() {
+        println!("P {line}");
+    }
+    for line in page.warnings() {
+        println!("P W {line}");
+    }
+    for nav in page.take_navigations() {
+        println!("P N {nav:?}");
+    }
 }
