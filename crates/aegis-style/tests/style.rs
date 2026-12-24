@@ -1032,7 +1032,7 @@ fn rules_apply_in_order_whatever_they_are_found_by() {
         let document = aegis_html::parse_document(html).expect("document");
         let mut engine = StyleEngine::new();
         engine.add_author_css(css);
-        let element = document.element_by_id("a").expect("element");
+        let element = document.get_element_by_id("a").expect("element");
         let style = engine.compute_style(&document, element).expect("style");
         (style.color, style.order)
     };
@@ -1045,10 +1045,17 @@ fn rules_apply_in_order_whatever_they_are_found_by() {
     assert_eq!(style("[title] { color: red } .c { color: green }").0, green);
     // The more specific one.
     assert_eq!(style("DIV { color: green } * { color: red }").0, green);
-    assert_eq!(style("#a { color: green } .b.c[title] { color: red }").0, green);
-    assert_eq!(style("i, div.c, #z { color: green } .b, i { color: red }").0, green);
+    assert_eq!(
+        style("#a { color: green } .b.c[title] { color: red }").0,
+        green
+    );
+    assert_eq!(
+        style("i, div.c, #z { color: green } .b, i { color: red }").0,
+        green
+    );
     // Rules for other media do not count, and those after them do.
-    let css = "@media print { .b { order: 1 } } @media screen { .b { order: 2 } } .b::after { order: 3 }";
+    let css =
+        "@media print { .b { order: 1 } } @media screen { .b { order: 2 } } .b::after { order: 3 }";
     assert_eq!(style(css).1, 2);
 }
 
@@ -1062,7 +1069,7 @@ fn elements_share_and_change_custom_properties() {
          #b { --x: 5px; --new: var(--y) var(--x); --z: initial; --bad: var(--bad) }",
     );
     let properties = |id: &str| {
-        let element = document.element_by_id(id).expect("element");
+        let element = document.get_element_by_id(id).expect("element");
         let style = engine.compute_style(&document, element).expect("style");
         let properties = style.custom_properties.iter();
         let properties = properties.map(|(name, value)| format!("{name}:{}", value.trim()));
