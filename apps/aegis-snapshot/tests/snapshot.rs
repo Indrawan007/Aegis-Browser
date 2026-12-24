@@ -745,3 +745,33 @@ fn pages_can_be_stopped_while_a_server_does_not_answer() {
     assert!(matches!(result.err(), Some(PageError::Stopped)));
     drop(window.join().unwrap());
 }
+
+#[test]
+fn pages_of_a_session_share_cookies() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut head = String::new();
+            while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+            let is_known = head.to_lowercase().contains("cookie: visited=yes");
+            let body = format!("<title>{}</title>", if is_known { "again" } else { "new" });
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: visited=yes\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let url = Url::parse(&url).unwrap();
+    let title = |session: &Session| {
+        let page = session.open(&url, SIZE, &Stopper::default());
+        page.expect("page").view.title
+    };
+    let shared = session();
+    assert_eq!(title(&shared), "new");
+    assert_eq!(title(&shared), "again");
+    assert_eq!(title(&session()), "new");
+}

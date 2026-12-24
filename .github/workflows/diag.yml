@@ -64,7 +64,6 @@ jobs:
         if: always()
         run: |
           cargo build --release -p aegis-desktop 2>&1 | grep -A8 -E '^(warning|error)' > k.txt || true
-          cargo run --release -p aegis-page --example diagtime -- https://www.detik.com https://www.kompas.com https://vuejs.org >> k.txt 2>/dev/null
           sudo apt-get install -y openbox wmctrl xvfb xdotool imagemagick libgl1-mesa-dri libegl1 libglx-mesa0 libxkbcommon-x11-0 > /dev/null 2>&1
           pip install --break-system-packages pillow
           bash .github/win.sh target/release/aegis-desktop >> k.txt 2>&1 || true
