@@ -1242,12 +1242,13 @@ fn the_wheel_scrolls_what_is_below_it() {
 #[test]
 fn form_controls_show_their_state() {
     let html = "<!doctype html><body><input id=text value=mmm><input id=empty placeholder=mmm>
+         <input type=password id=hint placeholder=mmm>
          <input type=checkbox id=toggle><input type=password id=secret value=iii>
          <select id=list><option>i<option>mmmmmmmmmm</select>";
     let css = "body { margin: 0 } body * { display: block; width: 60px; height: 20px;
          margin: 0; padding: 2px; border: 1px solid blue; background: white; color: black }
          #toggle { width: 20px }";
-    let mut page = renderer(html, css, 80.0, 130.0);
+    let mut page = renderer(html, css, 80.0, 160.0);
     let find = |page: &Renderer, id: &str| {
         let document = page.document().expect("document");
         document.get_element_by_id(id).expect("control")
@@ -1275,6 +1276,14 @@ fn form_controls_show_their_state() {
     assert_eq!(ink(&mut page, "text"), 0);
     // A placeholder is lighter than a text.
     assert!(ink(&mut page, "empty") < full);
+    // It is no secret.
+    let row = |page: &mut Renderer, id: &str| {
+        let area = page.element_area(find(page, id)).expect("area");
+        let image = picture(page);
+        let pixels = (0..80).flat_map(|x| (2..18).map(move |y| (x, area.y as u32 + y)));
+        pixels.map(|(x, y)| image.pixel(x, y)).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&mut page, "hint"), row(&mut page, "empty"));
     let secret = find(&page, "secret");
     let document = page.document_mut().unwrap();
     document.set_control_text(secret, "mmm");

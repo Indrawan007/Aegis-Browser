@@ -73,8 +73,23 @@ This document records the JavaScript runtime and Web API subset implemented by
   `error` on external scripts, stylesheets, and images
 - `WebContext::click` sends the pointer and mouse events of a click and does what
   follows, unless a script prevents it: links, checkboxes, radio buttons, labels,
-  `<details>`, and the `submit` and `reset` events of forms
+  `<details>`, the focus, and forms
+- `press_key`, `before_edit`, `after_edit`, `move_focus`, and `choose_option` do the
+  same for `keydown`, `keypress`, `keyup`, `beforeinput`, `input`, `change`, `focus`,
+  `focusin`, `blur`, and `focusout`. The host changes the text and draws the options
+  of a `<select>`.
 - `scroll`, `resize`, `change` of `matchMedia`, `hashchange`, and `popstate`
+
+### Forms
+
+- The state of controls (`value`, `checked`, `selectedIndex`, `setSelectionRange`)
+  apart from their attributes; `form.elements`, also as `form.name`; `labels`
+- `FormData`, `requestSubmit`, `submit`, `reset`, `formaction` and the like
+- Sending with GET, or with POST as `application/x-www-form-urlencoded`,
+  `multipart/form-data`, or `text/plain` (up to 256 KiB); `method=dialog`
+- `required`, `pattern`, `min`, `max`, and the types `email`, `url`, and `number`
+  stop a form, with `checkValidity`, `setCustomValidity`, and the `invalid` event.
+  The focus moves to the first problem, but no message appears.
 
 ### Window
 
@@ -138,7 +153,7 @@ This document records the JavaScript runtime and Web API subset implemented by
 
 - No WebSocket, Workers, Service
   Workers, Streams, or shadow DOM.
-- `fetch` has no `FormData`, `data:` and `blob:` addresses, or `statusText`. The
+- `fetch` has no `data:` and `blob:` addresses, or `statusText`. The
   options `cache`, `keepalive`, `integrity`, and `referrer` have no effect. Answers
   to CORS questions are not remembered.
 - Modules ignore `crossorigin`, `integrity`, and `<link rel="modulepreload">`, and
@@ -153,8 +168,10 @@ This document records the JavaScript runtime and Web API subset implemented by
   `ResizeObserver` never calls back.
 - `NodeList`, `HTMLCollection`, and `attributes` keep the state at the time of the
   call.
-- Forms send the `submit` event, but nothing else happens. `open` does nothing.
-- There are no events for the keyboard, focus, or movements of the mouse.
+- File inputs are always empty. Forms ignore `target` and always open in the same
+  window. `open` does nothing.
+- There are no events for movements of the mouse, the clipboard, or input methods.
+- Elements with an `id` are not properties of `window`.
 - `document.write` puts its text before the running script. The whole document is
   already parsed when the first script runs.
 - `RegExp.$1` to `RegExp.$9` and `RegExp.lastMatch` exist, but not the other

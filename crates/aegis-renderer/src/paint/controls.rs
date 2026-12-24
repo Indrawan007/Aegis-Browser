@@ -125,6 +125,12 @@ impl Painter<'_> {
         if field.is_empty() {
             let placeholder = self.document.attribute(node, "placeholder");
             if let Some(text) = placeholder.ok().flatten().filter(|_| kind.has_text()) {
+                let kind = if kind == ControlKind::Password {
+                    // This is no secret.
+                    ControlKind::Text
+                } else {
+                    kind
+                };
                 let hint = FieldText::with_text(style, layout_box, kind, text.to_owned());
                 paint_field(list, &hint, style, PLACEHOLDER, clip);
             }

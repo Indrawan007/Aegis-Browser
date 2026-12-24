@@ -37,6 +37,9 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - Proses halaman tetap tidak dipercaya setelah halaman tampil. Browser hanya menerima jawaban yang cocok
   dengan pertanyaannya dan gambar seukuran viewport. Halaman hanya bisa mengganti alamat yang tampil dengan
   alamat dari origin yang sama; batas jumlah dan ukuran file berlaku per 10 detik. Test ada di `crates/aegis-page/tests/hostile.rs`.
+- Formulir dari halaman hanya boleh punya tiga jenis isi yang dimiliki formulir HTML. Browser sendiri yang
+  mengisi header `Origin` dari alamat halaman. Teks untuk papan klip hanya diterima sebagai jawaban atas
+  permintaan salin dari pengguna.
 - Pesan yang gagal validasi menutup channel dan dicatat sebagai security event lokal.
 
 ## 5. Sandbox

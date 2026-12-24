@@ -78,12 +78,15 @@ Didukung:
   `:only-child`, `:first-of-type`, `:last-of-type`, `:only-of-type`,
   `:nth-child`, `:nth-last-child`, `:nth-of-type`, `:nth-last-of-type`
   (`odd`/`even`/`An+B`), `:not`, `:is`, `:where`, `:link`, `:checked`,
-  `:disabled`, `:enabled`.
+  `:disabled`, `:enabled`, `:focus`, `:focus-visible`, `:focus-within`,
+  `:placeholder-shown`, `:read-only`, `:read-write`, `:required`, `:optional`.
 - `:is()` mengambil specificity tertinggi argumen, `:where()` bernilai nol,
   `:not()` menambahkan specificity argumen. `NthPattern::matches` dan
   perhitungan specificity memakai overflow-safe arithmetic.
-- Pseudo-class dinamis (`:visited`, `:hover`, `:active`, `:focus`,
-  `:target`) tidak match pada computed style statis.
+- Pseudo-class dinamis (`:visited`, `:hover`, `:active`,
+  `:target`) tidak pernah match.
+- `appearance: none` menghapus gambar bawaan kotak centang, radio, dan panah `<select>`.
+  Dari `outline` hanya dibaca apakah ada: `outline: none` menghapus garis fokus.
 - Pseudo-element (`::before`, `::after`, dll., juga dengan satu titik dua untuk nama
   lama seperti `:after`) diparse ke AST, tetapi isinya tidak ditampilkan. Satu-satunya
   yang berpengaruh adalah "clearfix": `clear` pada `::after` yang punya `content` dan
@@ -241,7 +244,7 @@ Ini bukan implementasi CSS lengkap dan belum diklaim lulus WPT.
   dan `grid-template-areas` belum ada; `grid-template-columns/rows` hanya daftar
   track tanpa named line, `repeat()`, atau `minmax()`.
 - **Selector:** belum ada `:has()`, `:nth-child(An+B of S)`, namespace selector
-  (`ns|tag`), atau pseudo-class state dinamis. Pseudo-element tidak pernah
+  (`ns|tag`), `:hover`, `:active`, atau `:target`. Pseudo-element tidak pernah
   match, kecuali untuk clearfix. Specificity `:is()`/`:not()` dihitung dari AST saat parse.
 - **Media query:** hanya fitur yang tercantum; `aspect-ratio`, `resolution`,
   `hover`, `prefers-reduced-motion`, dan range syntax pada fitur selain

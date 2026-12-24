@@ -136,3 +136,28 @@ fn open_pages_must_answer_the_question() {
     let result = page.link_at(0, 0);
     assert!(matches!(result, Err(PageError::Ipc(_))), "{result:?}");
 }
+
+#[test]
+fn open_pages_cannot_use_the_clipboard_or_send_anything() {
+    let copied = PageWishes {
+        copied: Some("rm -rf ~".into()),
+        ..PageWishes::default()
+    };
+    let submit = PageWishes {
+        navigations: vec![Navigation::Submit {
+            url: Url::parse("https://bank.example/").unwrap(),
+            content_type: "application/json".into(),
+            body: "{}".into(),
+        }],
+        ..PageWishes::default()
+    };
+    for (name, wishes) in [("copied", copied.clone()), ("submit", submit)] {
+        let mut page = open(name, &[(PageToBrowser::Unchanged(wishes), &[])]);
+        let result = page.run();
+        assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
+        assert!(page.take_navigations().is_empty());
+    }
+    // The user asked for it.
+    let mut page = open("copy", &[(PageToBrowser::Unchanged(copied), &[])]);
+    assert_eq!(page.copy(false).unwrap().0.as_deref(), Some("rm -rf ~"));
+}
