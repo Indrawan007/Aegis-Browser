@@ -1597,26 +1597,26 @@ fn round_corners_cut_the_box_and_its_content() {
     assert_eq!(colors(&renderer, places), ".?.?..");
 
     // An inline element on two lines is round at its ends.
-    let lines = "<body><span id=a>&nbsp;&nbsp;<br>&nbsp;&nbsp;</span>";
     let css = "body { font: 20px/30px sans-serif } span { background: red; border-radius: 9px }";
-    let renderer = render(lines, css);
-    let boxes: Vec<_> = {
-        let layout = renderer.layout().expect("layout");
-        let node = renderer
-            .document()
-            .expect("document")
-            .get_element_by_id("a");
-        let boxes = layout.boxes_for_node(node.expect("span"));
-        boxes.map(|part| part.rect).collect()
+    let corners = |html: &str| -> Vec<String> {
+        let renderer = render(html, css);
+        let document = renderer.document().expect("document");
+        let node = document.get_element_by_id("a").expect("span");
+        let boxes = renderer.layout().expect("layout").boxes_for_node(node);
+        let rects = boxes.map(|part| part.rect);
+        rects
+            .map(|rect| {
+                let (left, right) = (rect.x as u32 + 1, rect.right() as u32 - 2);
+                let (top, bottom) = (rect.y as u32 + 1, rect.bottom() as u32 - 2);
+                let places = [(left, top), (right, top), (right, bottom), (left, bottom)];
+                colors(&renderer, places)
+            })
+            .collect()
     };
-    let corners = |rect: aegis_core::Rect| {
-        let (left, right) = (rect.x as u32 + 1, rect.right() as u32 - 2);
-        let (top, bottom) = (rect.y as u32 + 1, rect.bottom() as u32 - 2);
-        let corners = [(left, top), (right, top), (right, bottom), (left, bottom)];
-        colors(&renderer, corners)
-    };
-    assert_eq!(boxes.len(), 2);
-    assert_eq!([corners(boxes[0]), corners(boxes[1])], [".rr.", "r..r"]);
+    let two_lines = "<body><span id=a>&nbsp;&nbsp;<br>&nbsp;&nbsp;</span>";
+    assert_eq!(corners(two_lines), [".rr.", "r..r"]);
+    let one_line = "<body><span id=a>&nbsp;&nbsp;&nbsp;</span>";
+    assert_eq!(corners(one_line), ["...."]);
 }
 
 #[test]
