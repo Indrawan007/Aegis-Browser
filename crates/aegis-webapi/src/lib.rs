@@ -243,7 +243,12 @@ impl WebContext {
 
     /// Tell scripts that the content of an element was scrolled.
     pub fn tell_scrolled(&mut self, node: NodeId) {
-        let args = [self.handle(node), "scroll".into(), false.into(), false.into()];
+        let args = [
+            self.handle(node),
+            "scroll".into(),
+            false.into(),
+            false.into(),
+        ];
         self.call_hook(Hook::DispatchEvent, &args, "event listener");
     }
 

@@ -124,7 +124,8 @@ impl Surface {
         };
         let now: BTreeMap<_, _> = layout.scroll_offsets().collect();
         let before = std::mem::replace(&mut self.told_scrolls, now);
-        let place = |scrolls: &BTreeMap<_, _>, node| scrolls.get(&node).copied().unwrap_or_default();
+        let place =
+            |scrolls: &BTreeMap<_, _>, node| scrolls.get(&node).copied().unwrap_or_default();
         self.told_scrolls
             .keys()
             .copied()
@@ -317,7 +318,10 @@ impl PageLayout for Surface {
     fn update(&mut self, document: &mut Document) {
         self.swap_document(document);
         if self.needs_stylesheets || self.renderer.needs_layout() {
-            let nodes = self.renderer.document().map_or(0, Document::live_node_count);
+            let nodes = self
+                .renderer
+                .document()
+                .map_or(0, Document::live_node_count);
             if self.layout_nodes_left > 0 {
                 self.layout_nodes_left = self.layout_nodes_left.saturating_sub(nodes);
                 if self.layout_nodes_left == 0 {

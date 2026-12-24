@@ -171,10 +171,7 @@ impl LayoutTree {
     pub fn boxes_for_node(&self, node: NodeId) -> impl Iterator<Item = &LayoutBox> {
         let parts = self.parts.get(&node).map_or(&[][..], Vec::as_slice);
         let single = self.box_for_node(node).filter(|_| parts.is_empty());
-        parts
-            .iter()
-            .filter_map(|&id| self.get(id))
-            .chain(single)
+        parts.iter().filter_map(|&id| self.get(id)).chain(single)
     }
 
     /// The box around a box. `None` for roots.

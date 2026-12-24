@@ -539,22 +539,17 @@ fn color(value: Color) -> String {
 }
 
 fn family(name: &str) -> String {
-    let is_plain = name.chars().all(|char| char.is_alphanumeric() || char == '-');
-    if is_plain {
-        name.into()
-    } else {
-        quoted(name)
-    }
+    let is_plain = name
+        .chars()
+        .all(|char| char.is_alphanumeric() || char == '-');
+    if is_plain { name.into() } else { quoted(name) }
 }
 
 fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn layers(
-    list: &ImageLayers,
-    value: impl Fn(crate::layers::ImageLayer<'_>) -> String,
-) -> String {
+fn layers(list: &ImageLayers, value: impl Fn(crate::layers::ImageLayer<'_>) -> String) -> String {
     list.iter().map(value).collect::<Vec<_>>().join(", ")
 }
 
@@ -811,7 +806,11 @@ mod tests {
                 "rgb(255, 255, 255)",
                 "rgb(255, 255, 255)",
             ),
-            ("font-family", "\"Open Sans\", serif", "\"Open Sans\", serif"),
+            (
+                "font-family",
+                "\"Open Sans\", serif",
+                "\"Open Sans\", serif",
+            ),
             ("line-height", "24px", "24px"),
             ("opacity", "0.1", "0.1"),
             ("z-index", "-1", "-1"),

@@ -179,7 +179,11 @@ impl OpenPage {
         let text = document.control_text(node);
         let selection = document.text_selection(node);
         let is_collapsed = selection.is_empty() || press.shift || word;
-        let by_line = |step| self.surface.renderer.move_text_cursor(node, selection.cursor, step);
+        let by_line = |step| {
+            self.surface
+                .renderer
+                .move_text_cursor(node, selection.cursor, step)
+        };
         let place = match press.key {
             Key::Letter('a') if press.control => {
                 let all = TextSelection {
@@ -340,8 +344,10 @@ impl OpenPage {
 
     /// Whether an element is on the page at all.
     fn is_visible(&self, node: NodeId) -> bool {
-        let (Some(document), Some(styles)) = (self.surface.renderer.document(), self.surface.renderer.styles())
-        else {
+        let (Some(document), Some(styles)) = (
+            self.surface.renderer.document(),
+            self.surface.renderer.styles(),
+        ) else {
             return false;
         };
         let is_shown = |node| {

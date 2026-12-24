@@ -8,13 +8,13 @@ t() { echo "$1: $(xdotool getactivewindow getwindowname 2>&1)"; import -window r
 k() { xdotool key --delay 60 "$@"; sleep 0.5; }
 w() { xdotool type --delay 40 "$1"; sleep 0.7; }
 go() { xdotool key ctrl+l; sleep 1; xdotool type "$1"; xdotool key Return; sleep $2; }
-$B localhost:8000/form.html > win.log 2>&1 &
+$B localhost:8000/size.html > win.log 2>&1 &
 P=$!
 sleep 4; wmctrl -r :ACTIVE: -b add,maximized_vert,maximized_horz; sleep 2
 c() { xdotool mousemove $1 $2; sleep 0.3; xdotool click 1; sleep 1.2; }
-xdotool mousemove 40 700
-w "Budi Santosa"; k Tab; w "rahasia"; k Tab; k space; k Down; t 1
-k Down Return; k Tab; k space; k Tab; k Right; k Tab; w "Halo dari"; k Return; w "Makassar"; t 2
-go "https://id.wikipedia.org/w/index.php?title=Istimewa:Masuk_log" 14; w "Percobaan"; t 3
+t 1
+xdotool mousemove 300 330; for i in 1 2 3; do xdotool click 5; sleep 0.4; done; c 220 140; t 2
+go "https://id.wikipedia.org/wiki/Makassar" 20; t 3
+c ${WX:-600} ${WY:-100}; sleep 4; t 4; w "Gowa"; sleep 4; t 5
 wmctrl -c :ACTIVE:; sleep 2; kill -0 $P 2>/dev/null && echo "had to kill" && kill $P; sleep 1
 echo "left $(ps aux | grep -c '[p]age-process')"; head -20 win.log

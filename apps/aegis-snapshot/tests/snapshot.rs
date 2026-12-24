@@ -1061,3 +1061,202 @@ fn answers_to_forms_are_pages() {
     assert_eq!(page.image.pixel(5, 5), Some(GREEN));
     assert_eq!(server.requests(), ["/", "/loginuser=me"]);
 }
+
+/// What the scripts of a page wrote to the console.
+fn log_of(page: &Snapshot) -> Vec<&str> {
+    let lines = page.console.iter();
+    lines.map(|line| line.trim_start_matches("Log: ")).collect()
+}
+
+#[test]
+fn scripts_ask_for_places_sizes_and_styles() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            r#"<!DOCTYPE html><html><head><link rel=stylesheet href=/late.css></head><body>
+            <div id=a><p id=b>x</p></div>
+            <div id=scroller><div id=tall><i id=inner></i></div></div>
+            <span id=text>one<br>two</span>
+            <div id=gone>x</div>
+            <script>
+              const $ = (id) => document.getElementById(id);
+              const rect = (id) => {
+                const { x, y, width, height } = $(id).getBoundingClientRect();
+                return [x, y, width, height].join();
+              };
+              const log = (...values) => console.log(values.join(' '));
+              log(rect('a'), rect('b'));
+              log($('a').offsetWidth, $('a').clientWidth, $('a').clientTop, $('a').scrollHeight);
+              const style = getComputedStyle($('a'));
+              log(style.width, style.paddingLeft, style.marginTop, style.color, style.display);
+              log($('b').offsetParent.id, $('b').offsetTop, $('b').offsetLeft);
+              log($('a').offsetParent === document.body, $('a').offsetTop);
+              // Changes count at once.
+              $('a').style.width = '50%';
+              log(rect('a'), style.width, style.getPropertyValue('--gap'));
+              log($('text').getClientRects().length, $('text').offsetHeight > 20);
+              log(rect('gone'), $('gone').offsetParent, getComputedStyle($('gone')).width,
+                $('gone').checkVisibility(), document.createElement('p').offsetWidth);
+              const before = $('inner').getBoundingClientRect().top;
+              $('scroller').scrollTop = 1000;
+              const moved = before - $('inner').getBoundingClientRect().top;
+              log($('scroller').scrollHeight, $('scroller').scrollTop, moved, $('inner').offsetTop);
+              $('scroller').scrollTo(0, 0);
+              $('inner').scrollIntoView({ block: 'center' });
+              log($('scroller').scrollTop, document.elementFromPoint(5, 15).id,
+                document.elementsFromPoint(30, 25).map((it) => it.id || it.localName),
+                document.elementFromPoint(5, 1000));
+              log(style.length > 50, [...style].includes('z-index'), Object.isFrozen(style));
+              try { style.color = 'red'; } catch (error) { log(error.name); }
+            </script></body></html>"#
+                .to_owned(),
+        ),
+        (
+            "/late.css",
+            "text/css",
+            "body { margin: 0; font-size: 16px; line-height: 20px; }
+             #a { --gap: 3px; position: relative; margin-top: 10px; padding: 5px;
+                  border: 2px solid #0000ff; width: 80px; color: rgb(1 2 3 / 50%); }
+             #b { margin: 0; height: 30px; }
+             #scroller { position: relative; height: 40px; overflow: auto; padding: 5px 0; }
+             #tall { height: 200px; padding-top: 100px; box-sizing: border-box; }
+             #inner { display: block; height: 10px; }
+             #gone { display: none; width: 7px; }"
+                .to_owned(),
+        ),
+    ]);
+    let page = render(&server);
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert_eq!(
+        log_of(&page),
+        [
+            "0,10,94,44 7,17,80,30",
+            "94 90 2 40",
+            "80px 5px 10px rgba(1, 2, 3, 0.5) block",
+            "a 5 5",
+            "true 10",
+            "0,10,114,44 100px 3px",
+            "2 true",
+            "0,0,0,0  7px false 0",
+            "210 160 160 105",
+            "85 a b,a,body,html ",
+            "true true false",
+            "NoModificationAllowedError",
+        ]
+    );
+}
+
+#[test]
+fn observers_tell_sizes_and_what_is_visible() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<html><body style='margin: 0'><div id=a style='height: 50px'></div>
+             <div style='height: 400px'></div><img id=late data-src=/red.svg width=20 height=20>
+             <script>
+               const $ = (id) => document.getElementById(id);
+               new ResizeObserver(([entry], observer) => {
+                 const { width, height } = entry.contentRect;
+                 console.log('size', width, height, entry.borderBoxSize[0].inlineSize);
+                 if (width > 60) $('a').style.width = '60px';
+               }).observe($('a'));
+               const seen = new IntersectionObserver((entries) => {
+                 for (const { target, isIntersecting, intersectionRatio } of entries) {
+                   console.log(target.id, isIntersecting, intersectionRatio);
+                   if (target.id === 'late' && isIntersecting) {
+                     target.src = target.dataset.src;
+                     seen.unobserve(target);
+                   }
+                 }
+               }, { threshold: [0, 0.5] });
+               seen.observe($('a'));
+               seen.observe($('late'));
+               try { new IntersectionObserver(() => {}, { rootMargin: '1em' }); }
+               catch (error) { console.log(error.name); }
+             </script></body></html>"
+                .to_owned(),
+        ),
+        (
+            "/red.svg",
+            "image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>\
+             <rect width='20' height='20' fill='#ff0000'/></svg>"
+                .to_owned(),
+        ),
+    ]);
+    let mut page = open(&server);
+    let start = [
+        "Log: SyntaxError",
+        "Log: size 100 50 100",
+        "Log: a true 1",
+        "Log: late false 0",
+        "Log: size 60 50 60",
+    ];
+    assert_eq!(page.console(), start);
+    assert!(!server.requests().iter().any(|path| path == "/red.svg"));
+
+    page.change_view(ViewChange::ScrollTo { x: 0, y: 40 })
+        .expect("scroll");
+    assert_eq!(page.console()[5..], ["Log: a true 0.2"]);
+    page.change_view(ViewChange::ScrollTo { x: 0, y: 370 })
+        .expect("scroll");
+    assert_eq!(page.console()[6..], ["Log: a false 0", "Log: late true 1"]);
+    // The image arrives later.
+    run_until(&mut page, |page| page.image.pixel(5, 85) == Some(RED));
+}
+
+#[test]
+fn elements_tell_when_they_are_scrolled() {
+    let server = Server::page(
+        "<html><head><style>body { margin: 0 } #a { height: 60px; overflow: auto }
+         #b { height: 100px; background: #ff0000 } #c { height: 200px; background: #00ff00 }
+         </style></head><body><div id=a><div id=b></div><div id=c></div></div>
+         <script>
+           const a = document.getElementById('a');
+           a.addEventListener('scroll', (event) => console.log(event.bubbles, a.scrollTop));
+           document.addEventListener('scroll', () => console.log('page'));
+           document.addEventListener('click', (event) => {
+             console.log(event.target.id, event.offsetX, event.offsetY);
+             a.scrollTop += 100;
+             scrollBy(0, 100);
+             console.log(a.scrollTop, scrollY);
+           });
+         </script></body></html>",
+    );
+    let mut page = open(&server);
+    let (x, y) = (5, 6);
+    let by = ViewChange::ScrollAt { x, y, dx: 0, dy: 10 };
+    page.change_view(by).expect("scroll");
+    assert!(page.click(x, y).expect("click"));
+    assert_eq!(page.image.pixel(5, 5), Some(GREEN));
+    let log = [
+        "Log: false 10",
+        "Log: b 5 16",
+        // The page itself is not longer than the window.
+        "Log: 110 0",
+        "Log: false 110",
+    ];
+    assert_eq!(page.console(), log);
+}
+
+#[test]
+fn scripts_cannot_ask_for_sizes_without_end() {
+    let server = Server::page(
+        "<html><body><div id=a></div><script>
+           const a = document.getElementById('a');
+           for (let i = 0; i < 2000; i += 1) a.append(document.createElement('i'));
+           let sum = 0;
+           for (let i = 0; i < 1000; i += 1) {
+             a.style.height = `${i}px`;
+             sum += a.offsetHeight;
+           }
+           console.log(sum > 0 && sum < 499500);
+         </script></body></html>",
+    );
+    let page = render(&server);
+    assert_eq!(log_of(&page), ["true"]);
+    assert_eq!(page.warnings.len(), 1, "{:?}", page.warnings);
+    assert!(page.warnings[0].contains("too often"));
+}

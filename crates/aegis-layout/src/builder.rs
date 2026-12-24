@@ -2065,8 +2065,16 @@ impl<'a> Builder<'a> {
             content_ends[index] = (right, bottom);
             let (own_right, own_bottom) = (box_.rect.right(), box_.rect.bottom());
             visible_ends[index] = (
-                if clips_x { own_right } else { right.max(own_right) },
-                if clips_y { own_bottom } else { bottom.max(own_bottom) },
+                if clips_x {
+                    own_right
+                } else {
+                    right.max(own_right)
+                },
+                if clips_y {
+                    own_bottom
+                } else {
+                    bottom.max(own_bottom)
+                },
             );
         }
 
@@ -2079,11 +2087,9 @@ impl<'a> Builder<'a> {
             let scroll_height = finite_nonneg(bottom - inner.y).max(finite_nonneg(inner.height));
             let (overflow_x, overflow_y) = overflow_of(box_);
             let scrollable_x = overflow_allows_scroll(overflow_x)
-                && (overflow_x == Overflow::Scroll
-                    || scroll_width > inner.width + EPSILON);
+                && (overflow_x == Overflow::Scroll || scroll_width > inner.width + EPSILON);
             let scrollable_y = overflow_allows_scroll(overflow_y)
-                && (overflow_y == Overflow::Scroll
-                    || scroll_height > inner.height + EPSILON);
+                && (overflow_y == Overflow::Scroll || scroll_height > inner.height + EPSILON);
             if let Some(box_) = self.boxes.get_mut(index) {
                 box_.scroll_width = scroll_width;
                 box_.scroll_height = scroll_height;

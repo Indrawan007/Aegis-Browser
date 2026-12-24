@@ -240,11 +240,7 @@ impl Browser {
     }
 
     /// Load a file. Returns its address after redirects too.
-    pub(crate) fn load(
-        &mut self,
-        url: Url,
-        kind: FileKind,
-    ) -> Result<(Url, Vec<u8>), LoadError> {
+    pub(crate) fn load(&mut self, url: Url, kind: FileKind) -> Result<(Url, Vec<u8>), LoadError> {
         let key = (kind, url);
         let id = match self.prepared.remove(&key) {
             Some(id) => id,
@@ -399,7 +395,8 @@ impl OpenPage {
             ));
         }
         let height = content.clamp(viewport.height, limit);
-        self.surface.renderer
+        self.surface
+            .renderer
             .set_viewport(Viewport::new(viewport.width, height));
         self.update()?;
         Ok(())
@@ -513,7 +510,11 @@ impl OpenPage {
                     LoadedFile::Link(node, is_ok) => context.tell_loaded(node, is_ok),
                 });
             }
-            let scroll = self.surface.renderer.layout().map(|it| it.viewport_scroll());
+            let scroll = self
+                .surface
+                .renderer
+                .layout()
+                .map(|it| it.viewport_scroll());
             if let Some(scroll) = scroll {
                 self.with_scripts(|context| context.set_scroll(scroll.x, scroll.y));
             }
