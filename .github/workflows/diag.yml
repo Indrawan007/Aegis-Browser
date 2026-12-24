@@ -76,8 +76,8 @@ jobs:
               i=Image.open(f).convert('RGB'); i=i.resize((770,560),Image.LANCZOS) if i.size==(1100,800) else i
               for q in range(90,20,-5):
                   i.save(f,'JPEG',quality=q,optimize=True)
-                  if os.path.getsize(f)<79000: break"
-          for i in 1 2 3 4 5 6; do base64 -w0 wshot$i.png > w$i.b || true; done
+                  if os.path.getsize(f)<50000: break"
+          base64 -w0 wshot4.png > w1.b; base64 -w0 wshot3.png > w2.b; touch w3.b w4.b w5.b w6.b
       - run: python3 .github/emit.py shot1png w1.b 0
       - run: python3 .github/emit.py shot1bpng w1.b 1
       - run: python3 .github/emit.py shot1cpng w1.b 2
