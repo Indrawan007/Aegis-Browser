@@ -8,8 +8,8 @@ use aegis_js::{ModuleHost, ModuleSource};
 use serde_json::Value;
 use url::Url;
 
-use crate::ScriptLoader;
 use crate::state::WebState;
+use crate::{ScriptFile, ScriptLoader};
 
 /// Specifier -> address. An address that is not valid blocks its specifier.
 type Imports = BTreeMap<String, Option<Url>>;
@@ -135,6 +135,15 @@ impl ModuleHost for PageModules {
             .or(state.page_url.as_ref())
             .ok_or("the page has no address")?;
         Ok(state.import_map.resolve(specifier, base)?.into())
+    }
+
+    fn prepare(&self, url: &str, is_json: bool) {
+        let kind = if is_json {
+            ScriptFile::Json
+        } else {
+            ScriptFile::Module
+        };
+        self.loader.borrow_mut().prepare(url, kind);
     }
 
     fn load(&self, url: &str, is_json: bool) -> Result<ModuleSource, String> {

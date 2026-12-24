@@ -72,6 +72,15 @@ impl Default for WebConfig {
     }
 }
 
+/// What a page wants to load with a [`ScriptLoader`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptFile {
+    Classic,
+    Module,
+    /// A JSON file that a module imports.
+    Json,
+}
+
 /// Host hook used to fetch external scripts.
 ///
 /// In the target architecture the browser process authorizes and fetches the
@@ -79,6 +88,10 @@ impl Default for WebConfig {
 /// no network or filesystem access. Returning `Err` records a failed script
 /// load without crashing the document.
 pub trait ScriptLoader {
+    /// The page needs the script or module at this address soon, unless another
+    /// script prevents that. The host can start to load it.
+    fn prepare(&mut self, _url: &str, _kind: ScriptFile) {}
+
     /// Resolve and load the script at the given absolute URL.
     fn load(&mut self, url: &str) -> Result<String, String>;
 
@@ -440,6 +453,7 @@ impl WebContext {
                 .collect()
         };
         scripts.sort_by_key(|&(_, can_wait)| can_wait);
+        self.prepare_scripts(scripts.iter().map(|&(node, _)| node));
 
         let mut reports = Vec::new();
         for (node, _) in scripts {
@@ -475,6 +489,26 @@ impl WebContext {
             reports.push(report);
         }
         Ok(reports)
+    }
+
+    /// Tell the loader what these elements need.
+    fn prepare_scripts(&self, scripts: impl Iterator<Item = NodeId>) {
+        let Some(loader) = &self.loader else {
+            return;
+        };
+        let state = self.state.borrow();
+        for node in scripts {
+            let kind = match state.script_kind(node) {
+                Some(ScriptKind::Classic) => ScriptFile::Classic,
+                Some(ScriptKind::Module) => ScriptFile::Module,
+                Some(ScriptKind::ImportMap) | None => continue,
+            };
+            let src = state.document.attribute(node, "src").ok().flatten();
+            let src = src.filter(|src| !src.is_empty());
+            if let Some(Ok(url)) = src.map(|src| resolve_script_url(state.page_url.as_ref(), src)) {
+                loader.borrow_mut().prepare(&url, kind);
+            }
+        }
     }
 
     fn add_import_map(&self, text: &str) {

@@ -3,6 +3,7 @@
 //! This is the only part with access to the network. It decides what a page may
 //! load, and expects that the process of the page can be hostile.
 
+use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -14,11 +15,14 @@ use aegis_core::{
     BlockReason, CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode,
     RequestMethod, ResourceType, Site, Url,
 };
-use aegis_ipc::page::{BrowserToPage, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, SubresourceKind};
+use aegis_ipc::page::{BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser};
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_network::{NetworkConfig, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 use aegis_storage::{StorageConfig, StorageService};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
+use tokio::time::{timeout, timeout_at};
 
 use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, SnapshotError, SnapshotOptions, site_of};
 
@@ -27,15 +31,23 @@ const MAX_SUBRESOURCES: usize = 64;
 /// Maximum number of modules fetched for one page.
 const MAX_MODULES: usize = 256;
 /// Maximum number of different images fetched for one page.
-const MAX_IMAGES: usize = 128;
+const MAX_IMAGES: usize = 256;
 /// Requests that scripts of one page can make with `fetch` and
 /// `XMLHttpRequest`.
 const MAX_FETCHES: usize = 64;
 /// Bytes of all responses to them together.
 const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
-/// Time for all of them together, so that a server that never answers leaves
-/// some for the stylesheets and images.
+/// Time that the page can wait for them in total, so that a server that never
+/// answers leaves some for the stylesheets and images.
 const MAX_FETCH_TIME: Duration = Duration::from_secs(15);
+/// Requests that run at the same time.
+const MAX_DOWNLOADS: usize = 24;
+/// Those of them that start at the same host.
+const MAX_DOWNLOADS_PER_HOST: usize = 6;
+/// Requests that the page did not wait for yet. It never has that many.
+const MAX_PENDING: usize = 1024;
+/// Bytes of all bodies that wait for the page or for a server.
+const MAX_HELD_BYTES: usize = 256 * 1024 * 1024;
 /// Bytes of console output and warnings that are kept.
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// What one line takes besides its text.
@@ -120,31 +132,18 @@ pub(crate) fn serve_page<R: Read, W: Write>(
     };
     loop {
         let (message, payload) = channel.receive(max_payload)?;
-        let answer = match message {
-            PageToBrowser::Load { url, kind } => loader
-                .load(url, kind)
-                .map(|response| (BrowserToPage::Loaded { url: response.url }, response.body)),
-            PageToBrowser::LoadModule { url, is_json } => loader
-                .load_module(url, is_json)
-                .map(|(url, body)| (BrowserToPage::Loaded { url }, body))
-                .map_err(LoadError::new),
-            PageToBrowser::Fetch(request) => loader
-                .script_fetch(FetchRequest {
-                    body: payload,
-                    ..request
-                })
-                .map(|mut response| {
-                    let body = std::mem::take(&mut response.body);
-                    (BrowserToPage::Fetched(response), body)
-                })
-                .map_err(LoadError::new),
+        match message {
+            PageToBrowser::Load { id, url, kind } => loader.load(id, url, kind)?,
+            PageToBrowser::Fetch { id, request } => {
+                let body = payload;
+                loader.fetch(id, FetchRequest { body, ..request })?;
+            }
+            PageToBrowser::Wait(id) => send_answer(channel, loader.wait(id)?)?,
             PageToBrowser::Console(line) => {
                 keep(&mut console, line);
-                continue;
             }
             PageToBrowser::Warning(line) => {
                 keep(&mut warnings, line);
-                continue;
             }
             PageToBrowser::Rendered { width, height } => {
                 let image = RasterImage::from_rgba8(width, height, &payload)
@@ -160,18 +159,24 @@ pub(crate) fn serve_page<R: Read, W: Write>(
             PageToBrowser::Ready { .. } | PageToBrowser::NoSandbox(_) => {
                 return Err(SnapshotError::Protocol);
             }
-        };
-        let sent = match answer {
-            Ok((message, body)) => channel.send(&message, &body),
-            Err(error) => channel.send(&BrowserToPage::Failed(error), &[]),
-        };
-        match sent {
-            // Such as a response with extremely long headers.
-            Err(error @ IpcError::FrameTooLarge { .. }) => {
-                channel.send(&BrowserToPage::Failed(LoadError::new(error)), &[])?;
-            }
-            sent => sent?,
         }
+    }
+}
+
+fn send_answer<R: Read, W: Write>(
+    channel: &mut Channel<R, W>,
+    answer: Result<Loaded, LoadError>,
+) -> Result<(), IpcError> {
+    let sent = match answer {
+        Ok(loaded) => channel.send(&loaded.message, &loaded.body),
+        Err(error) => channel.send(&BrowserToPage::Failed(error), &[]),
+    };
+    match sent {
+        // Such as a response with extremely long headers.
+        Err(error @ IpcError::FrameTooLarge { .. }) => {
+            channel.send(&BrowserToPage::Failed(LoadError::new(error)), &[])
+        }
+        sent => sent,
     }
 }
 
@@ -179,171 +184,50 @@ pub(crate) fn serve_page<R: Read, W: Write>(
 fn max_payload(message: &PageToBrowser) -> u64 {
     match message {
         PageToBrowser::Rendered { .. } => 4 * u64::from(MAX_RASTER_DIMENSION).pow(2),
-        PageToBrowser::Fetch(_) => MAX_UPLOAD_BYTES,
+        PageToBrowser::Fetch { .. } => MAX_UPLOAD_BYTES,
         _ => 0,
     }
 }
 
-/// Blocking loader that sends every request through the browser policy layer.
-pub(crate) struct PageLoader {
-    runtime: tokio::runtime::Runtime,
-    browser: BrowserNetwork,
-    deadline: Instant,
-    subresources_left: usize,
-    modules_left: usize,
-    images_left: usize,
-    fetches_left: usize,
-    fetch_bytes_left: usize,
-    fetch_time_left: Duration,
+/// The network, as one page may use it.
+#[derive(Clone)]
+struct PageNetwork {
+    network: Arc<BrowserNetwork>,
     top_level_site: Site,
     origin: Origin,
 }
 
-impl PageLoader {
-    pub(crate) fn new(url: &Url, options: &SnapshotOptions) -> Result<Self, SnapshotError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        // `:memory:` is SQLite's name for a database without a backing file.
-        let storage = StorageService::open(StorageConfig::new(":memory:"))?;
-        let privacy = PrivacyConfig::default()
-            .with_tracker_domains(&options.blocked_domains)
-            .with_allowed_domains(&options.allowed_domains);
-        let browser = BrowserNetwork::new(
-            privacy,
-            NetworkConfig::default(),
-            Arc::new(Mutex::new(storage)),
-        )?;
-        Ok(Self {
-            runtime,
-            browser,
-            deadline: Instant::now() + options.network_budget,
-            subresources_left: MAX_SUBRESOURCES,
-            modules_left: MAX_MODULES,
-            images_left: MAX_IMAGES,
-            fetches_left: MAX_FETCHES,
-            fetch_bytes_left: MAX_FETCH_BYTES,
-            fetch_time_left: MAX_FETCH_TIME,
-            top_level_site: site_of(url)?,
-            origin: Origin::from_url(url),
-        })
-    }
+type Answer = Result<(BrowserToPage, Vec<u8>), LoadError>;
 
-    fn fetch(&self, request: BrowserRequest) -> Result<NetworkResponse, SnapshotError> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        self.runtime
-            .block_on(async { tokio::time::timeout(remaining, self.browser.fetch(request)).await })
-            .map_err(|_| SnapshotError::Timeout)?
-            .map_err(SnapshotError::from)
-    }
-
-    /// Load the document and make its final address the page's first party.
-    pub(crate) fn navigate(&mut self, url: &Url) -> Result<NetworkResponse, SnapshotError> {
-        let request = BrowserRequest::document_get(self.top_level_site.clone(), url.clone());
-        let response = self.fetch(request)?;
-        self.top_level_site = site_of(&response.url)?;
-        self.origin = Origin::from_url(&response.url);
-        Ok(response)
-    }
-
-    /// Load a file that the page may use, whether its server agrees or not.
-    fn load(&mut self, url: Url, kind: SubresourceKind) -> Result<NetworkResponse, LoadError> {
+impl PageNetwork {
+    async fn load(self, url: Url, kind: FileKind) -> Answer {
         let resource_type = match kind {
-            SubresourceKind::Script => ResourceType::Script,
-            SubresourceKind::Stylesheet => ResourceType::Stylesheet,
-            SubresourceKind::Image => ResourceType::Image,
+            FileKind::Script => ResourceType::Script,
+            FileKind::Stylesheet => ResourceType::Stylesheet,
+            FileKind::Image => ResourceType::Image,
+            FileKind::Module => return self.load_module(url, false).await,
+            FileKind::JsonModule => return self.load_module(url, true).await,
         };
-        let (left, limit) = if kind == SubresourceKind::Image {
-            (&mut self.images_left, format!("{MAX_IMAGES} images"))
-        } else {
-            let limit = format!("{MAX_SUBRESOURCES} subresources");
-            (&mut self.subresources_left, limit)
-        };
-        if *left == 0 {
-            return Err(LoadError::new(format!("page exceeds {limit}")));
-        }
-        *left -= 1;
-        self.fetch_subresource(url, resource_type)
-    }
-
-    /// Send a request for a script.
-    fn script_fetch(&mut self, request: FetchRequest) -> Result<FetchResponse, String> {
-        if self.fetches_left == 0 {
-            return Err(format!("page exceeds {MAX_FETCHES} requests"));
-        }
-        self.fetches_left -= 1;
-        let start = Instant::now();
-        let time = self
-            .deadline
-            .saturating_duration_since(start)
-            .min(self.fetch_time_left);
-        let response = self.send_for_script(request, ResourceType::Fetch, time);
-        self.fetch_time_left = self.fetch_time_left.saturating_sub(start.elapsed());
-        let response = response?;
-        self.fetch_bytes_left = self
-            .fetch_bytes_left
-            .checked_sub(response.body.len())
-            .ok_or_else(|| format!("responses exceed {MAX_FETCH_BYTES} bytes"))?;
-        Ok(response)
-    }
-
-    /// Send a request whose response scripts can read.
-    fn send_for_script(
-        &self,
-        request: FetchRequest,
-        resource_type: ResourceType,
-        time: Duration,
-    ) -> Result<FetchResponse, String> {
-        let fetch = self.browser.fetch_for_script(
-            &self.top_level_site,
-            &self.origin,
+        let request = BrowserRequest {
+            top_level_site: self.top_level_site,
+            initiator: self.origin,
+            url,
+            method: RequestMethod::Get,
             resource_type,
-            request,
-        );
-        self.runtime
-            .block_on(async { tokio::time::timeout(time, fetch).await })
-            .map_err(|_| "the time for requests of scripts is used up".to_owned())?
-            .map_err(|error| error.to_string())
-    }
-
-    fn fetch_subresource(
-        &self,
-        url: Url,
-        resource_type: ResourceType,
-    ) -> Result<NetworkResponse, LoadError> {
-        let response = self
-            .fetch(BrowserRequest {
-                top_level_site: self.top_level_site.clone(),
-                initiator: self.origin.clone(),
-                url,
-                method: RequestMethod::Get,
-                resource_type,
-                is_user_initiated: false,
-                is_top_level_navigation: false,
-                credentials: CredentialMode::Include,
-                headers: Vec::new(),
-                body: Vec::new(),
-            })
-            .map_err(|error| LoadError {
-                reason: error.to_string(),
-                is_tracker: matches!(
-                    error,
-                    SnapshotError::Browser(BrowserError::Blocked(BlockReason::Tracker))
-                ),
-            })?;
-        if !(200..300).contains(&response.status) {
-            return Err(LoadError::new(format!("HTTP {}", response.status)));
-        }
-        Ok(response)
+            is_user_initiated: false,
+            is_top_level_navigation: false,
+            credentials: CredentialMode::Include,
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let response = self.network.fetch(request).await.map_err(load_error)?;
+        check_status(response.status)?;
+        Ok((BrowserToPage::Loaded { url: response.url }, response.body))
     }
 
     /// Scripts can read what a module exports, and with JSON the whole file. So
     /// other origins must agree.
-    fn load_module(&mut self, url: Url, is_json: bool) -> Result<(Url, Vec<u8>), String> {
-        if self.modules_left == 0 {
-            return Err(format!("page exceeds {MAX_MODULES} modules"));
-        }
-        self.modules_left -= 1;
+    async fn load_module(self, url: Url, is_json: bool) -> Answer {
         let request = FetchRequest {
             url: url.clone(),
             method: "GET".into(),
@@ -353,21 +237,274 @@ impl PageLoader {
             credentials: CredentialMode::SameOrigin,
             redirect: RedirectMode::Follow,
         };
-        let time = self.deadline.saturating_duration_since(Instant::now());
-        let response = self.send_for_script(request, ResourceType::Script, time)?;
-        if !(200..300).contains(&response.status) {
-            return Err(format!("HTTP {}", response.status));
-        }
+        let response = self.send_for_script(request, ResourceType::Script).await?;
+        check_status(response.status)?;
         let content_type = response
             .headers
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
             .map_or("", |(_, value)| value.as_str());
         if !is_module_type(content_type, is_json) {
-            return Err(format!("wrong content type `{content_type}`"));
+            let reason = format!("wrong content type `{content_type}`");
+            return Err(LoadError::new(reason));
         }
-        Ok((response.url.unwrap_or(url), response.body))
+        let url = response.url.unwrap_or(url);
+        Ok((BrowserToPage::Loaded { url }, response.body))
     }
+
+    /// Send a request of a script. `_memory` is for its body.
+    async fn fetch(self, request: FetchRequest, _memory: OwnedSemaphorePermit) -> Answer {
+        let mut response = self.send_for_script(request, ResourceType::Fetch).await?;
+        let body = std::mem::take(&mut response.body);
+        Ok((BrowserToPage::Fetched(response), body))
+    }
+
+    /// Send a request whose response scripts can read.
+    async fn send_for_script(
+        &self,
+        request: FetchRequest,
+        resource_type: ResourceType,
+    ) -> Result<FetchResponse, LoadError> {
+        self.network
+            .fetch_for_script(&self.top_level_site, &self.origin, resource_type, request)
+            .await
+            .map_err(load_error)
+    }
+}
+
+fn load_error(error: BrowserError) -> LoadError {
+    LoadError {
+        reason: error.to_string(),
+        is_tracker: matches!(error, BrowserError::Blocked(BlockReason::Tracker)),
+    }
+}
+
+fn check_status(status: u16) -> Result<(), LoadError> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(LoadError::new(format!("HTTP {status}")))
+    }
+}
+
+/// An answer that is ready for the page.
+#[derive(Debug)]
+struct Loaded {
+    message: BrowserToPage,
+    body: Vec<u8>,
+    _memory: OwnedSemaphorePermit,
+}
+
+/// A request that the page did not wait for yet.
+enum Pending {
+    File(JoinHandle<Result<Loaded, LoadError>>),
+    Fetch(JoinHandle<Result<Loaded, LoadError>>),
+    /// It was never sent.
+    Refused(LoadError),
+}
+
+/// Loads what a page asks for, several files at the same time. Every request
+/// goes through the browser policy layer.
+pub(crate) struct PageLoader {
+    /// Has its own thread, so that requests go on while the page works.
+    runtime: tokio::runtime::Runtime,
+    page: PageNetwork,
+    deadline: Instant,
+    pending: HashMap<u32, Pending>,
+    downloads: Arc<Semaphore>,
+    downloads_per_host: HashMap<String, Arc<Semaphore>>,
+    /// One permit for each byte.
+    memory: Arc<Semaphore>,
+    subresources_left: usize,
+    modules_left: usize,
+    images_left: usize,
+    fetches_left: usize,
+    fetch_bytes_left: usize,
+    fetch_time_left: Duration,
+}
+
+impl PageLoader {
+    pub(crate) fn new(url: &Url, options: &SnapshotOptions) -> Result<Self, SnapshotError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        // `:memory:` is SQLite's name for a database without a backing file.
+        let storage = StorageService::open(StorageConfig::new(":memory:"))?;
+        let privacy = PrivacyConfig::default()
+            .with_tracker_domains(&options.blocked_domains)
+            .with_allowed_domains(&options.allowed_domains);
+        let network = BrowserNetwork::new(
+            privacy,
+            NetworkConfig::default(),
+            Arc::new(Mutex::new(storage)),
+        )?;
+        Ok(Self {
+            runtime,
+            page: PageNetwork {
+                network: Arc::new(network),
+                top_level_site: site_of(url)?,
+                origin: Origin::from_url(url),
+            },
+            deadline: Instant::now() + options.network_budget,
+            pending: HashMap::new(),
+            downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
+            downloads_per_host: HashMap::new(),
+            memory: Arc::new(Semaphore::new(MAX_HELD_BYTES)),
+            subresources_left: MAX_SUBRESOURCES,
+            modules_left: MAX_MODULES,
+            images_left: MAX_IMAGES,
+            fetches_left: MAX_FETCHES,
+            fetch_bytes_left: MAX_FETCH_BYTES,
+            fetch_time_left: MAX_FETCH_TIME,
+        })
+    }
+
+    /// Load the document and make its final address the page's first party.
+    pub(crate) fn navigate(&mut self, url: &Url) -> Result<NetworkResponse, SnapshotError> {
+        let request = BrowserRequest::document_get(self.page.top_level_site.clone(), url.clone());
+        let deadline = self.deadline.into();
+        let response = self
+            .runtime
+            .block_on(async { timeout_at(deadline, self.page.network.fetch(request)).await })
+            .map_err(|_| SnapshotError::Timeout)??;
+        self.page.top_level_site = site_of(&response.url)?;
+        self.page.origin = Origin::from_url(&response.url);
+        Ok(response)
+    }
+
+    /// Start to load a file.
+    fn load(&mut self, id: u32, url: Url, kind: FileKind) -> Result<(), SnapshotError> {
+        let (left, max, name) = match kind {
+            FileKind::Script | FileKind::Stylesheet => (
+                &mut self.subresources_left,
+                MAX_SUBRESOURCES,
+                "subresources",
+            ),
+            FileKind::Image => (&mut self.images_left, MAX_IMAGES, "images"),
+            FileKind::Module | FileKind::JsonModule => {
+                (&mut self.modules_left, MAX_MODULES, "modules")
+            }
+        };
+        let pending = if let Some(rest) = left.checked_sub(1) {
+            *left = rest;
+            let host = self.host(&url);
+            let work = self.page.clone().load(url, kind);
+            Pending::File(self.spawn(host, work))
+        } else {
+            Pending::Refused(LoadError::new(format!("page exceeds {max} {name}")))
+        };
+        self.add(id, pending)
+    }
+
+    /// Start a request of a script.
+    fn fetch(&mut self, id: u32, request: FetchRequest) -> Result<(), SnapshotError> {
+        let pending = if let Some(rest) = self.fetches_left.checked_sub(1) {
+            self.fetches_left = rest;
+            match reserve(&self.memory, &request.body) {
+                Ok(memory) => {
+                    let host = self.host(&request.url);
+                    let work = self.page.clone().fetch(request, memory);
+                    Pending::Fetch(self.spawn(host, work))
+                }
+                Err(error) => Pending::Refused(error),
+            }
+        } else {
+            Pending::Refused(LoadError::new(format!(
+                "page exceeds {MAX_FETCHES} requests"
+            )))
+        };
+        self.add(id, pending)
+    }
+
+    fn add(&mut self, id: u32, pending: Pending) -> Result<(), SnapshotError> {
+        if self.pending.len() >= MAX_PENDING || self.pending.insert(id, pending).is_some() {
+            return Err(SnapshotError::Protocol);
+        }
+        Ok(())
+    }
+
+    /// Permits for requests to the host of an address.
+    fn host(&mut self, url: &Url) -> Arc<Semaphore> {
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let permits = self
+            .downloads_per_host
+            .entry(host)
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_DOWNLOADS_PER_HOST)));
+        Arc::clone(permits)
+    }
+
+    /// Run a request as soon as there is a place for it.
+    fn spawn(
+        &self,
+        host: Arc<Semaphore>,
+        work: impl Future<Output = Answer> + Send + 'static,
+    ) -> JoinHandle<Result<Loaded, LoadError>> {
+        let downloads = Arc::clone(&self.downloads);
+        let memory = Arc::clone(&self.memory);
+        let deadline = self.deadline.into();
+        self.runtime.spawn(async move {
+            let answer = timeout_at(deadline, async {
+                // In this order: a request that waits for its host must not take
+                // the place of one to another host.
+                let _host = host.acquire().await;
+                let _download = downloads.acquire().await;
+                work.await
+            });
+            let (message, body) = answer
+                .await
+                .map_err(|_| LoadError::new(SnapshotError::Timeout))??;
+            let memory = reserve(&memory, &body)?;
+            Ok(Loaded {
+                message,
+                body,
+                _memory: memory,
+            })
+        })
+    }
+
+    /// Wait for the answer to a request.
+    fn wait(&mut self, id: u32) -> Result<Result<Loaded, LoadError>, SnapshotError> {
+        let pending = self.pending.remove(&id).ok_or(SnapshotError::Protocol)?;
+        let mut task = match pending {
+            Pending::Refused(error) => return Ok(Err(error)),
+            Pending::File(task) => {
+                let result = self.runtime.block_on(task);
+                return Ok(result.unwrap_or_else(|error| Err(LoadError::new(error))));
+            }
+            Pending::Fetch(task) => task,
+        };
+        let start = Instant::now();
+        let time = self.fetch_time_left;
+        let result = self
+            .runtime
+            .block_on(async { timeout(time, &mut task).await });
+        self.fetch_time_left = time.saturating_sub(start.elapsed());
+        let Ok(result) = result else {
+            task.abort();
+            let reason = "the time for requests of scripts is used up";
+            return Ok(Err(LoadError::new(reason)));
+        };
+        let loaded = match result {
+            Ok(Ok(loaded)) => loaded,
+            Ok(Err(error)) => return Ok(Err(error)),
+            Err(error) => return Ok(Err(LoadError::new(error))),
+        };
+        let Some(left) = self.fetch_bytes_left.checked_sub(loaded.body.len()) else {
+            let reason = format!("responses exceed {MAX_FETCH_BYTES} bytes");
+            return Ok(Err(LoadError::new(reason)));
+        };
+        self.fetch_bytes_left = left;
+        Ok(Ok(loaded))
+    }
+}
+
+/// Take a part of the memory for a body.
+fn reserve(memory: &Arc<Semaphore>, body: &[u8]) -> Result<OwnedSemaphorePermit, LoadError> {
+    u32::try_from(body.len())
+        .ok()
+        .and_then(|bytes| Arc::clone(memory).try_acquire_many_owned(bytes).ok())
+        .ok_or_else(|| LoadError::new(format!("the page holds more than {MAX_HELD_BYTES} bytes")))
 }
 
 /// Whether a module may have this content type. Otherwise a page could run files
@@ -416,15 +553,12 @@ mod tests {
 
     #[test]
     fn hostile_pages_get_no_files_and_no_trackers() {
-        let load = |url: &str| PageToBrowser::Load {
+        let load = |id, url: &str, kind| PageToBrowser::Load {
+            id,
             url: Url::parse(url).unwrap(),
-            kind: SubresourceKind::Image,
+            kind,
         };
-        let module = PageToBrowser::LoadModule {
-            url: Url::parse("file:///etc/passwd").unwrap(),
-            is_json: true,
-        };
-        let fetch = PageToBrowser::Fetch(FetchRequest {
+        let request = FetchRequest {
             url: Url::parse("file:///etc/passwd").unwrap(),
             method: "GET".into(),
             headers: Vec::new(),
@@ -432,13 +566,24 @@ mod tests {
             mode: FetchMode::NoCors,
             credentials: CredentialMode::Include,
             redirect: RedirectMode::Follow,
-        });
+        };
         let (width, height) = (1, 1);
         let (answers, result) = answers(&[
-            (load("file:///etc/passwd"), &[]),
-            (load("https://www.google-analytics.com/collect"), &[]),
-            (module, &[]),
-            (fetch, &[]),
+            (load(7, "file:///etc/passwd", FileKind::Image), &[]),
+            (load(1, "file:///etc/passwd", FileKind::JsonModule), &[]),
+            (
+                load(
+                    2,
+                    "https://www.google-analytics.com/collect",
+                    FileKind::Image,
+                ),
+                &[],
+            ),
+            (PageToBrowser::Fetch { id: 3, request }, &[]),
+            (PageToBrowser::Wait(7), &[]),
+            (PageToBrowser::Wait(2), &[]),
+            (PageToBrowser::Wait(1), &[]),
+            (PageToBrowser::Wait(3), &[]),
             (PageToBrowser::Rendered { width, height }, &[1, 2, 3, 4]),
         ]);
         let trackers: Vec<bool> = answers
@@ -460,15 +605,49 @@ mod tests {
             (rendered(2, 2), &[0; 4]),
             (rendered(u32::MAX, u32::MAX), &[]),
             (rendered(MAX_RASTER_DIMENSION + 1, 0), &[]),
+            (PageToBrowser::Wait(0), &[]),
         ] {
             let result = answers(&[(message, payload)]).1;
             assert!(matches!(result, Err(SnapshotError::Protocol)), "{result:?}");
         }
+        // The same number twice.
+        let load = PageToBrowser::Load {
+            id: 1,
+            url: Url::parse("file:///etc/passwd").unwrap(),
+            kind: FileKind::Image,
+        };
+        let result = answers(&[(load.clone(), &[]), (load, &[])]).1;
+        assert!(matches!(result, Err(SnapshotError::Protocol)), "{result:?}");
         // Bytes that do not belong there, and a process that ended.
         for payload in [&b"unexpected"[..], &[]] {
             let result = answers(&[(PageToBrowser::Console("text".into()), payload)]).1;
             assert!(matches!(result, Err(SnapshotError::Ipc(_))), "{result:?}");
         }
+    }
+
+    #[test]
+    fn pages_cannot_load_files_without_end() {
+        let load = |id| PageToBrowser::Load {
+            id,
+            url: Url::parse("file:///etc/passwd").unwrap(),
+            kind: FileKind::Image,
+        };
+        let count = MAX_IMAGES as u32;
+        let mut messages: Vec<_> = (0..=count).map(|id| (load(id), &[][..])).collect();
+        messages.push((PageToBrowser::Wait(count), &[]));
+        let (answers, _) = answers(&messages);
+        assert_eq!(
+            answers,
+            [BrowserToPage::Failed(LoadError::new(
+                "page exceeds 256 images"
+            ))]
+        );
+        let result = self::answers(
+            &(0..=MAX_PENDING as u32)
+                .map(|id| (load(id), &[][..]))
+                .collect::<Vec<_>>(),
+        );
+        assert!(matches!(result.1, Err(SnapshotError::Protocol)));
     }
 
     #[test]

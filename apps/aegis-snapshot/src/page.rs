@@ -2,7 +2,7 @@
 //! everything that it needs.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{StdinLock, StdoutLock};
 use std::rc::Rc;
 
@@ -12,23 +12,25 @@ use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document};
 use aegis_ipc::page::{
-    BrowserToPage, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, RenderPage, SubresourceKind,
+    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, RenderPage,
 };
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_layout::Viewport;
 use aegis_renderer::{LoadedImage, RenderError, Renderer, load_image};
 use aegis_security::{LinuxSandbox, SandboxEnforcer, SandboxProfile};
-use aegis_webapi::{ModuleSource, ReadyState, ScriptLoader, WebContext, WebError};
+use aegis_webapi::{ModuleSource, ReadyState, ScriptFile, ScriptLoader, WebContext, WebError};
 
 use crate::data_url;
 
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
-const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 /// Stands for an image of a tracker.
 const EMPTY_IMAGE: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>";
 /// Longest part of a page-supplied URL quoted in a warning.
 const MAX_QUOTED_URL_CHARS: usize = 200;
+/// Files that the browser loads before they are needed, at most.
+const MAX_PREPARED: usize = 384;
 /// Longest line that is sent to the browser.
 const MAX_LINE_CHARS: usize = 10_000;
 /// Scripts may insert further scripts; bound how often the document is rescanned.
@@ -80,7 +82,7 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
             reason: "there is no page to render",
         });
     };
-    let browser = Rc::new(RefCell::new(Browser { channel }));
+    let browser = Rc::new(RefCell::new(Browser::new(channel)));
     let result = render(&page, &html, &browser);
     let channel = &mut browser.borrow_mut().channel;
     match result {
@@ -108,15 +110,41 @@ fn shorten(line: &str) -> String {
 /// The browser, as this process sees it.
 struct Browser {
     channel: Channel<StdinLock<'static>, StdoutLock<'static>>,
+    next_id: u32,
+    /// Numbers of files that nothing waited for yet.
+    prepared: HashMap<(FileKind, Url), u32>,
+    /// Modules that the runtime does not load again.
+    modules: HashSet<(FileKind, Url)>,
 }
 
 impl Browser {
-    fn ask(
+    fn new(channel: Channel<StdinLock<'static>, StdoutLock<'static>>) -> Self {
+        Self {
+            channel,
+            next_id: 0,
+            prepared: HashMap::new(),
+            modules: HashSet::new(),
+        }
+    }
+
+    /// Send a request without waiting for its answer. Returns its number.
+    fn start(
         &mut self,
-        request: &PageToBrowser,
+        request: impl FnOnce(u32) -> PageToBrowser,
         body: &[u8],
-    ) -> Result<(BrowserToPage, Vec<u8>), LoadError> {
-        self.channel.send(request, body).map_err(LoadError::new)?;
+    ) -> Result<u32, LoadError> {
+        let id = self.next_id;
+        self.channel
+            .send(&request(id), body)
+            .map_err(LoadError::new)?;
+        self.next_id = id.wrapping_add(1);
+        Ok(id)
+    }
+
+    fn wait(&mut self, id: u32) -> Result<(BrowserToPage, Vec<u8>), LoadError> {
+        self.channel
+            .send(&PageToBrowser::Wait(id), &[])
+            .map_err(LoadError::new)?;
         let answer = self.channel.receive(|_| u64::MAX).map_err(LoadError::new)?;
         match answer {
             (BrowserToPage::Failed(error), _) => Err(error),
@@ -124,52 +152,98 @@ impl Browser {
         }
     }
 
-    /// Ask for a file. Returns its address after redirects too.
-    fn file(&mut self, request: &PageToBrowser) -> Result<(Url, Vec<u8>), LoadError> {
-        match self.ask(request, &[])? {
-            (BrowserToPage::Loaded { url }, body) => Ok((url, body)),
-            _ => Err(LoadError::new("wrong answer")),
+    /// Start to load a file that will be needed, probably. Files that are
+    /// prepared together load at the same time.
+    fn prepare(&mut self, url: Url, kind: FileKind) {
+        let key = (kind, url);
+        // The data in such an address is there already.
+        if key.1.scheme() == "data"
+            || self.prepared.len() >= MAX_PREPARED
+            || self.prepared.contains_key(&key)
+            || self.modules.contains(&key)
+        {
+            return;
+        }
+        let url = key.1.clone();
+        // Otherwise there is an error when the file is needed.
+        if let Ok(id) = self.start(|id| PageToBrowser::Load { id, url, kind }, &[]) {
+            self.prepared.insert(key, id);
         }
     }
 
-    fn load(&mut self, url: Url, kind: SubresourceKind) -> Result<(Url, Vec<u8>), LoadError> {
-        self.file(&PageToBrowser::Load { url, kind })
+    /// Load a file. Returns its address after redirects too.
+    fn load(&mut self, url: Url, kind: FileKind) -> Result<(Url, Vec<u8>), LoadError> {
+        let key = (kind, url);
+        let id = match self.prepared.remove(&key) {
+            Some(id) => id,
+            None => {
+                let url = key.1.clone();
+                self.start(|id| PageToBrowser::Load { id, url, kind }, &[])?
+            }
+        };
+        if matches!(kind, FileKind::Module | FileKind::JsonModule) {
+            self.modules.insert(key);
+        }
+        match self.wait(id)? {
+            (BrowserToPage::Loaded { url }, body) => Ok((url, body)),
+            _ => Err(LoadError::new("wrong answer")),
+        }
     }
 
     fn image(&mut self, url: Url) -> Result<Vec<u8>, LoadError> {
         if url.scheme() == "data" {
             return data_url::decode(url.as_str()).map_err(LoadError::new);
         }
-        Ok(self.load(url, SubresourceKind::Image)?.1)
+        Ok(self.load(url, FileKind::Image)?.1)
     }
 
-    /// Send a request of a script.
-    fn fetch(&mut self, mut request: FetchRequest) -> Result<FetchResponse, LoadError> {
+    /// Send a request of a script. Returns its number.
+    fn start_fetch(&mut self, mut request: FetchRequest) -> Result<u32, LoadError> {
         let body = std::mem::take(&mut request.body);
         if body.len() as u64 > MAX_UPLOAD_BYTES {
             let reason = format!("the request is larger than {MAX_UPLOAD_BYTES} bytes");
             return Err(LoadError::new(reason));
         }
-        match self.ask(&PageToBrowser::Fetch(request), &body)? {
+        self.start(|id| PageToBrowser::Fetch { id, request }, &body)
+    }
+
+    fn finish_fetch(&mut self, id: u32) -> Result<FetchResponse, LoadError> {
+        match self.wait(id)? {
             (BrowserToPage::Fetched(response), body) => Ok(FetchResponse { body, ..response }),
             _ => Err(LoadError::new("wrong answer")),
         }
     }
 }
 
+const fn file_kind(kind: ScriptFile) -> FileKind {
+    match kind {
+        ScriptFile::Classic => FileKind::Script,
+        ScriptFile::Module => FileKind::Module,
+        ScriptFile::Json => FileKind::JsonModule,
+    }
+}
+
 impl ScriptLoader for Browser {
+    fn prepare(&mut self, url: &str, kind: ScriptFile) {
+        if let Ok(url) = Url::parse(url) {
+            Browser::prepare(self, url, file_kind(kind));
+        }
+    }
+
     fn load(&mut self, url: &str) -> Result<String, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
-        let (_, text) =
-            Browser::load(self, url, SubresourceKind::Script).map_err(|error| error.reason)?;
+        let (_, text) = Browser::load(self, url, FileKind::Script).map_err(|error| error.reason)?;
         Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
     fn load_module(&mut self, url: &str, is_json: bool) -> Result<ModuleSource, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
-        let (url, text) = self
-            .file(&PageToBrowser::LoadModule { url, is_json })
-            .map_err(|error| error.reason)?;
+        let kind = if is_json {
+            FileKind::JsonModule
+        } else {
+            FileKind::Module
+        };
+        let (url, text) = Browser::load(self, url, kind).map_err(|error| error.reason)?;
         Ok(ModuleSource {
             url: url.into(),
             text: decode_text(&text),
@@ -198,6 +272,7 @@ fn render(
     let page_url = &page.url;
     let document = parse_document(&decode_text(html))?;
     let viewport = Viewport::new(page.width as f32, page.height as f32);
+    prepare_links(&document, page_url, viewport, &mut browser.borrow_mut())?;
 
     let mut context = WebContext::new(document)?;
     context.set_page(page_url, viewport.width, viewport.height);
@@ -249,10 +324,19 @@ fn render(
     }
     // Only now it is known which of the images in stylesheets are needed. They
     // do not change the layout.
-    for url in renderer.missing_style_images() {
-        let base = url.base.as_deref().and_then(|base| Url::parse(base).ok());
-        let base = base.as_ref().unwrap_or(page_url);
-        if let Some(image) = images.load(&url.url, base, &mut warnings) {
+    let missing: Vec<_> = renderer
+        .missing_style_images()
+        .into_iter()
+        .map(|url| {
+            let base = url.base.as_deref().and_then(|base| Url::parse(base).ok());
+            (url, base.unwrap_or_else(|| page_url.clone()))
+        })
+        .collect();
+    for (url, base) in &missing {
+        images.prepare(&url.url, base);
+    }
+    for (url, base) in missing {
+        if let Some(image) = images.load(&url.url, &base, &mut warnings) {
             renderer.set_style_image(url, image);
         }
     }
@@ -282,19 +366,27 @@ fn run_scripts(context: &mut WebContext, loader: &RefCell<Browser>) -> Result<()
     run_pending_scripts(context)
 }
 
-/// Send the requests that scripts made so far.
+/// Send the requests that scripts made so far, all at the same time. The page
+/// gets the answers in the order of the requests, so that it always looks the
+/// same.
 fn answer_fetches(context: &mut WebContext, loader: &RefCell<Browser>) {
-    for (id, request) in context.take_fetches() {
-        let url: String = request
-            .url
-            .as_str()
-            .chars()
-            .take(MAX_QUOTED_URL_CHARS)
-            .collect();
+    let requests: Vec<_> = context
+        .take_fetches()
+        .into_iter()
+        .map(|(id, request)| {
+            let url: String = request
+                .url
+                .as_str()
+                .chars()
+                .take(MAX_QUOTED_URL_CHARS)
+                .collect();
+            (id, url, loader.borrow_mut().start_fetch(request))
+        })
+        .collect();
+    for (id, url, number) in requests {
         // The answer can make the page import modules, which needs the loader.
-        let result = loader
-            .borrow_mut()
-            .fetch(request)
+        let result = number
+            .and_then(|number| loader.borrow_mut().finish_fetch(number))
             .map_err(|error| format!("failed to fetch {url}: {error}"));
         context.finish_fetch(id, result);
     }
@@ -309,6 +401,38 @@ fn run_pending_scripts(context: &mut WebContext) -> Result<(), WebError> {
     Ok(())
 }
 
+/// Start to load what the `<link>` elements of a new document name: stylesheets
+/// and modules. The scripts that run first can take long.
+fn prepare_links(
+    document: &Document,
+    page_url: &Url,
+    viewport: Viewport,
+    browser: &mut Browser,
+) -> Result<(), DomError> {
+    let media = media_context(viewport);
+    for node in document.descendants(document.root())? {
+        let (href, kind) = if let Some(href) = stylesheet_href(document, node, &media) {
+            (href, FileKind::Stylesheet)
+        } else if let Some(href) = module_href(document, node) {
+            (href, FileKind::Module)
+        } else {
+            continue;
+        };
+        if let Ok(url) = page_url.join(&href) {
+            browser.prepare(url, kind);
+        }
+    }
+    Ok(())
+}
+
+fn media_context(viewport: Viewport) -> MediaContext {
+    MediaContext {
+        width: viewport.width,
+        height: viewport.height,
+        ..MediaContext::default()
+    }
+}
+
 /// Replace each applicable `<link rel="stylesheet">` with a `<style>` element
 /// holding the fetched text. Substituting in place keeps the cascade order
 /// between external and embedded stylesheets. Returns the new elements with the
@@ -320,21 +444,23 @@ fn inline_stylesheets(
     loader: &mut Browser,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<(NodeId, Url)>, DomError> {
-    let media = MediaContext {
-        width: viewport.width,
-        height: viewport.height,
-        ..MediaContext::default()
-    };
+    let media = media_context(viewport);
     let links: Vec<(NodeId, String)> = document
         .descendants(document.root())?
         .filter_map(|node| Some((node, stylesheet_href(document, node, &media)?)))
         .collect();
+    // Scripts can have added some.
+    for (_, href) in &links {
+        if let Ok(url) = page_url.join(href) {
+            loader.prepare(url, FileKind::Stylesheet);
+        }
+    }
     let mut stylesheets = Vec::new();
     for (link, href) in links {
         let file = page_url
             .join(&href)
             .map_err(LoadError::new)
-            .and_then(|url| loader.load(url, SubresourceKind::Stylesheet));
+            .and_then(|url| loader.load(url, FileKind::Stylesheet));
         let (address, text) = match file {
             Ok(file) => file,
             Err(error) => {
@@ -367,6 +493,15 @@ impl<'a> ImageLoader<'a> {
             loader,
             pixels_left: MAX_IMAGE_PIXELS,
             loaded: HashMap::new(),
+        }
+    }
+
+    /// Start to load an image that will be needed.
+    fn prepare(&mut self, address: &str, base: &Url) {
+        if let Ok(url) = base.join(address)
+            && !self.loaded.contains_key(&url)
+        {
+            self.loader.prepare(url, FileKind::Image);
         }
     }
 
@@ -418,6 +553,11 @@ fn load_images(
     loader: &mut ImageLoader<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<(NodeId, LoadedImage)>, DomError> {
+    for node in document.descendants(document.root())? {
+        if let Some(src) = image_source(document, node) {
+            loader.prepare(src, page_url);
+        }
+    }
     let mut images = Vec::new();
     for node in document.descendants(document.root())? {
         let Some(src) = image_source(document, node) else {
@@ -438,6 +578,19 @@ fn image_source(document: &Document, node: NodeId) -> Option<&str> {
         .attribute("src")
         .map(str::trim)
         .filter(|src| element.name() == "img" && !src.is_empty())
+}
+
+/// The address in `<link rel="modulepreload">`.
+fn module_href(document: &Document, node: NodeId) -> Option<String> {
+    let NodeKind::Element(element) = document.node(node).ok()?.kind() else {
+        return None;
+    };
+    let mut rel = element.attribute("rel")?.split_ascii_whitespace();
+    if element.name() != "link" || !rel.any(|name| name.eq_ignore_ascii_case("modulepreload")) {
+        return None;
+    }
+    let href = element.attribute("href")?.trim();
+    (!href.is_empty()).then(|| href.to_owned())
 }
 
 fn stylesheet_href(document: &Document, node: NodeId, media: &MediaContext) -> Option<String> {

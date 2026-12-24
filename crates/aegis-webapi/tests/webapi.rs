@@ -6,7 +6,9 @@ use aegis_dom::NodeId;
 use aegis_html::parse_document;
 use aegis_ipc::ConsoleLevel;
 use aegis_js::{HostValue, JsError, JsLimits};
-use aegis_webapi::{MemoryScriptLoader, ReadyState, ScriptLoader, WebConfig, WebContext, WebError};
+use aegis_webapi::{
+    MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, WebConfig, WebContext, WebError,
+};
 use url::Url;
 
 fn document(html: &str) -> aegis_dom::Document {
@@ -868,8 +870,8 @@ fn modules_import_each_other() {
     let log = ctx.eval("log.map(String).join('|')").expect("log").text;
     assert_eq!(
         log,
-        "classic|undefined|failed to load module https://example.test/missing.js|TypeError|\
-         TypeError|late|object|lib|inline 1 json https://example.test/page.html undefined|2|2|\
+        "classic|undefined|TypeError|TypeError|\
+         failed to load module https://example.test/missing.js|late|object|lib|inline 1 json https://example.test/page.html undefined|2|2|\
          () => name|loaded"
     );
     let errors = ctx.take_errors();
@@ -1038,5 +1040,66 @@ fn objects_tell_their_class() {
         result.text,
         "HTMLParagraphElement,Text,SVGSVGElement,Window,Event,CustomEvent,XMLHttpRequest,Headers,\
          icon big,true"
+    );
+}
+
+#[test]
+fn loader_learns_early_what_the_page_needs() {
+    #[derive(Default)]
+    struct RecordingLoader {
+        log: Vec<String>,
+    }
+    impl RecordingLoader {
+        fn record(&mut self, action: &str, url: &str) {
+            let name = url.rsplit('/').next().unwrap_or_default();
+            self.log.push(format!("{action} {name}"));
+        }
+    }
+    impl ScriptLoader for RecordingLoader {
+        fn prepare(&mut self, url: &str, kind: ScriptFile) {
+            self.record(&format!("{kind:?}"), url);
+        }
+
+        fn load(&mut self, url: &str) -> Result<String, String> {
+            self.record("load", url);
+            Ok(match url.rsplit('/').next() {
+                Some("app.js") => {
+                    "import './a.js'; import './b.js'; import './c.json' with { type: 'json' };"
+                }
+                Some("b.js") => "import './a.js';",
+                Some("c.json") => "{}",
+                _ => "",
+            }
+            .into())
+        }
+    }
+    let mut ctx = WebContext::new(document(
+        "<head><script type=module src=app.js></script><script src=one.js></script>
+         <script>1</script><script src=two.js></script></head>",
+    ))
+    .expect("context");
+    let loader = Rc::new(RefCell::new(RecordingLoader::default()));
+    let script_loader = Rc::clone(&loader);
+    let base = Url::parse("https://example.test/").expect("base");
+    ctx.set_page(&base, 800.0, 600.0);
+    ctx.set_script_loader(script_loader);
+    ctx.run_document_scripts().expect("scripts");
+    assert!(ctx.take_errors().is_empty());
+    assert_eq!(
+        loader.borrow().log,
+        [
+            "Classic one.js",
+            "Classic two.js",
+            "Module app.js",
+            "load one.js",
+            "load two.js",
+            "load app.js",
+            "Module a.js",
+            "Module b.js",
+            "Json c.json",
+            "load a.js",
+            "load b.js",
+            "load c.json",
+        ]
     );
 }
