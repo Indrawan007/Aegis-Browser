@@ -715,7 +715,9 @@ impl Builder<'_> {
         content: ContainingBlock,
         depth: usize,
     ) -> Result<f32, LayoutError> {
-        self.pending_out_of_flow.extend(&table.out_of_flow);
+        for &element in &table.out_of_flow {
+            self.leave_out(id, element, content, style, content.rect.y)?;
+        }
         self.bump_inline_items(table.cells.len() + table.rows.len())?;
         if table.is_empty() {
             return Ok(content.definite_height.unwrap_or(0.0));

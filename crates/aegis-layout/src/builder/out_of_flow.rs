@@ -80,10 +80,9 @@ impl Builder<'_> {
     /// parent. `None` keeps a coordinate.
     pub(super) fn set_static_point(&mut self, index: usize, x: Option<f32>, y: f32) {
         if let Some(OutOfFlow {
-            place:
-                Some(StaticPlace {
-                    point: Some(point), ..
-                }),
+            place: Some(StaticPlace {
+                point: Some(point), ..
+            }),
             ..
         }) = self.pending_out_of_flow.get_mut(index)
         {
@@ -158,7 +157,10 @@ impl Builder<'_> {
     }
 
     /// Lay out the elements that were left out, and move each to its place.
-    pub(super) fn process_out_of_flow(&mut self, roots: &mut Vec<LayoutBoxId>) -> Result<(), LayoutError> {
+    pub(super) fn process_out_of_flow(
+        &mut self,
+        roots: &mut Vec<LayoutBoxId>,
+    ) -> Result<(), LayoutError> {
         let mut index = 0;
         while index < self.pending_out_of_flow.len() {
             if index > self.limits.max_boxes {
