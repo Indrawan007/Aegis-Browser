@@ -37,7 +37,8 @@ impl Tab {
             return;
         };
         let button = site_button(ui, &url);
-        let popup = Popup::from_toggle_button_response(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let popup = Popup::from_toggle_button_response(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
         if !popup.is_open() {
             self.asks_deletion = false;
         }
