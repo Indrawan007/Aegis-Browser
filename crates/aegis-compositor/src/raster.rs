@@ -68,6 +68,26 @@ impl RasterImage {
             .copied()
     }
 
+    /// Exchange some of the pixels. Returns `false` if they do not fit.
+    #[must_use]
+    pub fn replace(&mut self, part: &RasterPart) -> bool {
+        let (width, height) = (part.image.width, part.image.height);
+        let fits = |start: u32, length: u32, all: u32| {
+            start.checked_add(length).is_some_and(|end| end <= all)
+        };
+        if width == 0 || !fits(part.left, width, self.width) || !fits(part.top, height, self.height)
+        {
+            return false;
+        }
+        let (left, width) = (part.left as usize, width as usize);
+        let rows = self.pixels.chunks_exact_mut(self.width as usize);
+        let new_rows = part.image.pixels.chunks_exact(width);
+        for (row, new) in rows.skip(part.top as usize).zip(new_rows) {
+            row[left..left + width].copy_from_slice(new);
+        }
+        true
+    }
+
     /// Return a tightly packed RGBA8 buffer suitable for a window surface.
     #[must_use]
     pub fn to_rgba8(&self) -> Vec<u8> {
@@ -77,6 +97,15 @@ impl RasterImage {
         }
         out
     }
+}
+
+/// Some of the pixels of a picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RasterPart {
+    /// The place of `image` in the picture.
+    pub left: u32,
+    pub top: u32,
+    pub image: RasterImage,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -108,10 +137,24 @@ impl SoftwareRasterizer {
         frame: &CompositorFrame,
         images: &ImageStore,
     ) -> Result<RasterImage, CompositorError> {
+        let area = Rect::new(0.0, 0.0, frame.size.width, frame.size.height);
+        Ok(self.rasterize_part(frame, images, area)?.image)
+    }
+
+    /// Rasterize only the pixels that `area` touches.
+    pub fn rasterize_part(
+        &self,
+        frame: &CompositorFrame,
+        images: &ImageStore,
+        area: Rect,
+    ) -> Result<RasterPart, CompositorError> {
         frame.validate()?;
-        let width = frame.size.width.ceil() as u32;
-        let height = frame.size.height.ceil() as u32;
-        if width == 0 || height == 0 {
+        let viewport = Rect::new(0.0, 0.0, frame.size.width, frame.size.height);
+        let area = intersect(viewport, area);
+        let (left, top) = (area.x.floor() as u32, area.y.floor() as u32);
+        let width = (area.right().ceil() as u32).saturating_sub(left);
+        let height = (area.bottom().ceil() as u32).saturating_sub(top);
+        if area.is_empty() || width == 0 || height == 0 {
             return Err(CompositorError::InvalidFrame("empty raster target"));
         }
         if width > MAX_RASTER_DIMENSION || height > MAX_RASTER_DIMENSION {
@@ -126,12 +169,14 @@ impl SoftwareRasterizer {
             height,
             pixels: vec![background; width as usize * height as usize],
         };
-        let viewport = Rect::new(0.0, 0.0, frame.size.width, frame.size.height);
+        let to_image = Transform::translation(-(left as f32), -(top as f32));
         let mut glyphs = GlyphCache::default();
         for layer in &frame.layers {
+            let offset = Transform::translation(layer.offset.x, layer.offset.y);
+            let clip = intersect(viewport, layer.bounds);
             let mut state = PaintState {
-                transform: Transform::translation(layer.offset.x, layer.offset.y),
-                clips: vec![intersect(viewport, layer.bounds)],
+                transform: to_image.then(offset),
+                clips: vec![to_image.apply_rect(clip)],
             };
             if state.clips[0].is_empty() {
                 continue;
@@ -144,7 +189,7 @@ impl SoftwareRasterizer {
                 layer.display_list.items(),
             );
         }
-        Ok(image)
+        Ok(RasterPart { left, top, image })
     }
 }
 
@@ -305,11 +350,7 @@ fn paint_group(
 /// The part of the image that items can change.
 fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Option<Rect> {
     let mut area = None;
-    let mut transform = transform;
-    let mut transforms = Vec::new();
-    let mut clip = clip;
-    let mut clips = Vec::new();
-    for item in items {
+    visit_items(items, transform, clip, |item, transform, clip| {
         let rect =
             match item {
                 DisplayItem::FillRect { rect, .. }
@@ -318,32 +359,72 @@ fn painted_area(items: &[DisplayItem], transform: Transform, clip: Rect) -> Opti
                 DisplayItem::Image { rect, .. }
                 | DisplayItem::Pattern(ImagePattern { rect, .. }) => outset(*rect, 1.0),
                 DisplayItem::Text(text) => outset(text.bounds(), text.font_size),
-                DisplayItem::PushClip { rect } => {
-                    clips.push(clip);
-                    clip = intersect(clip, transform.apply_rect(*rect));
-                    continue;
-                }
-                DisplayItem::PopClip => {
-                    clip = clips.pop().unwrap_or(clip);
-                    continue;
-                }
-                DisplayItem::PushTransform { transform: inner } => {
-                    transforms.push(transform);
-                    transform = transform.then(*inner);
-                    continue;
-                }
-                DisplayItem::PopTransform => {
-                    transform = transforms.pop().unwrap_or(transform);
-                    continue;
-                }
-                DisplayItem::PushOpacity { .. }
-                | DisplayItem::PopOpacity
-                | DisplayItem::PushMask { .. }
-                | DisplayItem::PopMask => continue,
+                _ => return,
             };
         union_rect(&mut area, intersect(transform.apply_rect(rect), clip));
-    }
+    });
     area
+}
+
+/// Identifiers of the images that are inside of a frame, at least with a part of them,
+/// and where that is. Other items can cover them.
+#[must_use]
+pub fn visible_images(frame: &CompositorFrame) -> HashMap<u64, Rect> {
+    let mut images = HashMap::new();
+    let viewport = Rect::new(0.0, 0.0, frame.size.width, frame.size.height);
+    for layer in &frame.layers {
+        let transform = Transform::translation(layer.offset.x, layer.offset.y);
+        let clip = intersect(viewport, layer.bounds);
+        let items = layer.display_list.items();
+        visit_items(items, transform, clip, |item, transform, clip| {
+            let mut add = |rect: Rect, image| {
+                // The edges are snapped to whole pixels.
+                let rect = intersect(outset(transform.apply_rect(rect), 1.0), clip);
+                if !rect.is_empty() {
+                    let mut area = images.get(&image).copied();
+                    union_rect(&mut area, rect);
+                    images.extend(area.map(|area| (image, area)));
+                }
+            };
+            match item {
+                DisplayItem::Image { rect, image_id, .. } => add(*rect, *image_id),
+                DisplayItem::Pattern(pattern) => add(pattern.rect, pattern.image_id),
+                DisplayItem::PushMask { layers } => {
+                    for layer in layers {
+                        add(layer.rect, layer.image_id);
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+    images
+}
+
+/// Call `visit` for all items with the transform and the clip that apply to them.
+fn visit_items(
+    items: &[DisplayItem],
+    mut transform: Transform,
+    mut clip: Rect,
+    mut visit: impl FnMut(&DisplayItem, Transform, Rect),
+) {
+    let mut transforms = Vec::new();
+    let mut clips = Vec::new();
+    for item in items {
+        match item {
+            DisplayItem::PushClip { rect } => {
+                clips.push(clip);
+                clip = intersect(clip, transform.apply_rect(*rect));
+            }
+            DisplayItem::PopClip => clip = clips.pop().unwrap_or(clip),
+            DisplayItem::PushTransform { transform: inner } => {
+                transforms.push(transform);
+                transform = transform.then(*inner);
+            }
+            DisplayItem::PopTransform => transform = transforms.pop().unwrap_or(transform),
+            _ => visit(item, transform, clip),
+        }
+    }
 }
 
 fn outset(rect: Rect, by: f32) -> Rect {

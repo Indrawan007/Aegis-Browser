@@ -12,7 +12,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
-use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
+use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage, RasterPart};
 use aegis_core::{
     BlockReason, CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode,
     RequestMethod, ResourceType, Site, SiteSettings, Url,
@@ -188,11 +188,19 @@ impl Drop for PageProcess {
     }
 }
 
+/// What a page looks like. All of it is untrusted.
+#[derive(Debug)]
+pub(crate) enum Picture {
+    /// The same as before.
+    Same,
+    Part(RasterPart),
+    Whole(RasterImage, PageView),
+}
+
 /// What a page looks like, and what it wants. All of it is untrusted.
 #[derive(Debug)]
 pub(crate) struct Answer {
-    /// `None` if the page still looks the same.
-    pub(crate) picture: Option<(RasterImage, PageView)>,
+    pub(crate) picture: Picture,
     pub(crate) wishes: PageWishes,
 }
 
@@ -263,17 +271,28 @@ pub(crate) fn serve_page<R: Read, W: Write>(
                 view,
                 wishes,
             } => {
-                let image = RasterImage::from_rgba8(width, height, &payload)
-                    .filter(|_| width.max(height) <= MAX_RASTER_DIMENSION)
-                    .ok_or(PageError::Protocol)?;
+                let image = received_image(width, height, &payload)?;
                 return Ok(Answer {
-                    picture: Some((image, view)),
+                    picture: Picture::Whole(image, view),
+                    wishes,
+                });
+            }
+            PageToBrowser::Moved {
+                left,
+                top,
+                width,
+                height,
+                wishes,
+            } => {
+                let image = received_image(width, height, &payload)?;
+                return Ok(Answer {
+                    picture: Picture::Part(RasterPart { left, top, image }),
                     wishes,
                 });
             }
             PageToBrowser::Unchanged(wishes) => {
                 return Ok(Answer {
-                    picture: None,
+                    picture: Picture::Same,
                     wishes,
                 });
             }
@@ -283,6 +302,12 @@ pub(crate) fn serve_page<R: Read, W: Write>(
             }
         }
     }
+}
+
+fn received_image(width: u32, height: u32, pixels: &[u8]) -> Result<RasterImage, PageError> {
+    RasterImage::from_rgba8(width, height, pixels)
+        .filter(|_| width.max(height) <= MAX_RASTER_DIMENSION)
+        .ok_or(PageError::Protocol)
 }
 
 fn send_answer<R: Read, W: Write>(
@@ -305,7 +330,9 @@ fn send_answer<R: Read, W: Write>(
 /// Bytes that may follow a message of a page.
 fn max_payload(message: &PageToBrowser) -> u64 {
     match message {
-        PageToBrowser::Rendered { .. } => 4 * u64::from(MAX_RASTER_DIMENSION).pow(2),
+        PageToBrowser::Rendered { .. } | PageToBrowser::Moved { .. } => {
+            4 * u64::from(MAX_RASTER_DIMENSION).pow(2)
+        }
         PageToBrowser::Fetch { .. } => MAX_UPLOAD_BYTES,
         PageToBrowser::WriteCookie => MAX_COOKIE_TEXT_BYTES,
         PageToBrowser::ChangeStorage(_) => MAX_STORAGE_CHANGE_BYTES,
@@ -906,7 +933,9 @@ mod tests {
             })
             .collect();
         assert_eq!(trackers, [false, true, false, false]);
-        let (image, _) = result.unwrap().picture.unwrap();
+        let Picture::Whole(image, _) = result.unwrap().picture else {
+            panic!("the whole picture was sent");
+        };
         assert_eq!(image.to_rgba8(), [1, 2, 3, 4]);
     }
 

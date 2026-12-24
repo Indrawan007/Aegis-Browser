@@ -25,7 +25,9 @@ pub use frame::{
     encode_frame,
 };
 pub use image::{ImageBitmap, ImageStore};
-pub use raster::{MAX_RASTER_DIMENSION, RasterImage, SoftwareRasterizer};
+pub use raster::{
+    MAX_RASTER_DIMENSION, RasterImage, RasterPart, SoftwareRasterizer, visible_images,
+};
 
 /// Errors shared by frame validation, encoding, and rasterization.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

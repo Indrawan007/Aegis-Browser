@@ -39,7 +39,7 @@ use aegis_privacy::PrivacyConfig;
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
 use aegis_storage::{StorageConfig, StorageService};
 
-use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
+use browser::{Answer, Output, PageLoader, PageProcess, Picture, serve_page};
 pub use browser::{BlockedTrackers, Stopper};
 pub use process::run_page_process;
 pub use site_data::TabStorage;
@@ -335,9 +335,11 @@ impl Session {
         process
             .channel
             .send(&BrowserToPage::Render(page), &response.body)?;
-        let mut answer = serve_page(&mut process.channel, &mut loader, &mut output)?;
+        let answer = serve_page(&mut process.channel, &mut loader, &mut output)?;
         loader.set_open();
-        let (image, view) = answer.picture.take().ok_or(PageError::Protocol)?;
+        let Picture::Whole(image, view) = answer.picture else {
+            return Err(PageError::Protocol);
+        };
         let now = Instant::now();
         let mut page = Page {
             process,
@@ -355,6 +357,7 @@ impl Session {
             copied: None,
             refused: Vec::new(),
             continue_ms: None,
+            next_frame_ms: None,
             clock: now,
             rest_end: now,
         };
@@ -387,6 +390,8 @@ pub struct Page {
     refused: Vec<PermissionType>,
     /// When the page wants to continue, counted from `clock`.
     continue_ms: Option<u32>,
+    /// The same for images that move.
+    next_frame_ms: Option<u32>,
     /// The time that the page knows.
     clock: Instant,
     rest_end: Instant,
@@ -488,11 +493,7 @@ impl Page {
     /// before the user does something.
     #[must_use]
     pub fn next_run(&self) -> Option<Duration> {
-        let now = Instant::now();
-        let timer = self.continue_ms.map(|wait| {
-            let due = self.clock + Duration::from_millis(wait.into());
-            due.saturating_duration_since(now)
-        });
+        let timer = self.continue_ms.map(|wait| self.time_until(wait));
         let file = self.loader.has_finished().map(|has_finished| {
             if has_finished {
                 Duration::ZERO
@@ -500,8 +501,26 @@ impl Page {
                 FILE_CHECK_TIME
             }
         });
-        let wait = timer.into_iter().chain(file).min()?;
-        Some(wait.max(self.rest_end.saturating_duration_since(now)))
+        Some(self.after_rest(timer.into_iter().chain(file).min()?))
+    }
+
+    /// Time until an image that moves shows its next frame, which needs [`Self::run`]
+    /// too. `None` if no such image is visible. Only a page that somebody sees has to
+    /// do that.
+    #[must_use]
+    pub fn next_frame(&self) -> Option<Duration> {
+        let wait = self.next_frame_ms?;
+        Some(self.after_rest(self.time_until(wait)))
+    }
+
+    /// Time until `wait` milliseconds after `clock`.
+    fn time_until(&self, wait: u32) -> Duration {
+        let due = self.clock + Duration::from_millis(wait.into());
+        due.saturating_duration_since(Instant::now())
+    }
+
+    fn after_rest(&self, wait: Duration) -> Duration {
+        wait.max(self.rest_end.saturating_duration_since(Instant::now()))
     }
 
     /// Remove and return where the page wants to go. It can name any address, also
@@ -526,9 +545,15 @@ impl Page {
         let channel = &mut self.process.channel;
         channel.send(&message, &[])?;
         let Answer { picture, wishes } = serve_page(channel, &mut self.loader, &mut self.output)?;
-        let has_changed = picture.is_some();
-        if let Some((image, view)) = picture {
-            (self.image, self.view) = (image, view);
+        let has_changed = !matches!(picture, Picture::Same);
+        match picture {
+            Picture::Same => {}
+            Picture::Part(part) => {
+                if !self.image.replace(&part) {
+                    return Err(PageError::Protocol);
+                }
+            }
+            Picture::Whole(image, view) => (self.image, self.view) = (image, view),
         }
         self.check_image()?;
         if wishes.copied.is_some() && !is_copy {
@@ -568,6 +593,7 @@ impl Page {
             }
         }
         self.continue_ms = wishes.continue_ms;
+        self.next_frame_ms = wishes.next_frame_ms;
         Ok(())
     }
 

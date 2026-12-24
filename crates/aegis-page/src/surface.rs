@@ -5,12 +5,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use aegis_compositor::ImageBitmap;
 use aegis_core::{Point, Rect, Size, Url};
 use aegis_css::{MediaContext, MediaQueryList};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_ipc::page::{FileKind, LoadError};
 use aegis_layout::Viewport;
-use aegis_renderer::{LinkedStylesheet, LoadedImage, Renderer, load_image};
+use aegis_renderer::{
+    Animation, AnimationFrame, LinkedStylesheet, LoadedImage, Renderer, load_image,
+};
 use aegis_webapi::{ElementBox, PageLayout, ScrollRequest};
 
 use crate::measure;
@@ -20,6 +23,12 @@ use crate::view::{scroll_to_fragment, scroll_to_node};
 /// Pixels of all decoded images of a page together. Each one takes about 5.3
 /// bytes of memory.
 const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+const BYTES_PER_PIXEL: u64 = 5;
+/// Shortest time between two pictures only because an image moves. A faster one skips
+/// frames.
+const MIN_FRAME_MS: u64 = 40;
+/// Frames that a late image skips, at most. Otherwise it goes on as if it was not late.
+const MAX_SKIPPED_FRAMES: usize = 3;
 /// Stands for an image of a tracker.
 const EMPTY_IMAGE: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>";
 /// Longest part of a page-supplied URL quoted in a warning.
@@ -54,6 +63,8 @@ pub(crate) struct Surface {
     told_scrolls: BTreeMap<NodeId, Point>,
     /// A script needed the picture before the browser did.
     is_painted: bool,
+    /// The time that moving images know.
+    clock_ms: u64,
     /// What is left of [`MAX_LAYOUT_NODES`].
     layout_nodes_left: usize,
     pub(crate) warnings: Vec<String>,
@@ -86,6 +97,7 @@ impl Surface {
             loaded: Vec::new(),
             told_scrolls: BTreeMap::new(),
             is_painted: false,
+            clock_ms: 0,
             layout_nodes_left: MAX_LAYOUT_NODES,
             warnings: Vec::new(),
         }
@@ -112,6 +124,22 @@ impl Surface {
     /// Let scripts ask for the layout as often as at the start.
     pub(crate) fn allow_layouts(&mut self) {
         self.layout_nodes_left = MAX_LAYOUT_NODES;
+    }
+
+    pub(crate) fn pass_time(&mut self, elapsed_ms: u64) {
+        self.clock_ms += elapsed_ms;
+    }
+
+    /// Let the visible images show the frames that are due. Returns where they are.
+    /// Nothing else of the picture changes.
+    pub(crate) fn animate(&mut self) -> Option<Rect> {
+        self.images.animate(self.clock_ms, &mut self.renderer)
+    }
+
+    /// Time until a visible image shows its next frame.
+    pub(crate) fn next_frame_ms(&self) -> Option<u64> {
+        let due = self.images.next_frame()?;
+        Some(due.saturating_sub(self.clock_ms).max(MIN_FRAME_MS))
     }
 
     /// Whether there is something to draw, or to tell scripts.
@@ -427,6 +455,54 @@ struct CachedImage {
     pixels: u64,
     /// The renderer has it as long as the page lives.
     is_kept: bool,
+    /// What `image` shows next.
+    motion: Option<Motion>,
+}
+
+/// An image that moves while somebody can see it.
+struct Motion {
+    animation: Animation,
+    /// How long the current frame is shown. `None` before the first one was visible.
+    wait: Option<u64>,
+    /// When to show the next frame. `None` while nobody sees the image.
+    due: Option<u64>,
+    is_over: bool,
+}
+
+impl Motion {
+    /// The frame to show now if it is another one than before.
+    fn advance(&mut self, now: u64) -> Option<ImageBitmap> {
+        // The first frame is there already.
+        if self.wait.is_none() {
+            self.next();
+        }
+        let wait = self.wait.unwrap_or_default();
+        let mut due = self.due.unwrap_or(now + wait);
+        let mut frame = None;
+        for _ in 0..=MAX_SKIPPED_FRAMES {
+            if due > now || self.is_over {
+                break;
+            }
+            if let Some(next) = self.next() {
+                due += self.wait.unwrap_or_default();
+                frame = Some(next);
+            }
+        }
+        if due <= now {
+            due = now + self.wait.unwrap_or_default();
+        }
+        self.due = (!self.is_over).then_some(due);
+        frame?.into_bitmap()
+    }
+
+    fn next(&mut self) -> Option<AnimationFrame> {
+        let frame = self.animation.next();
+        match &frame {
+            Some(frame) => self.wait = Some(frame.duration.as_millis() as u64),
+            None => self.is_over = true,
+        }
+        frame
+    }
 }
 
 impl Default for ImageCache {
@@ -466,15 +542,33 @@ impl ImageCache {
         if let Some(known) = self.loaded.get(&url) {
             return known.image.clone();
         }
-        let image = browser
-            .image(url.clone())
-            .and_then(|bytes| load_image(&bytes, self.pixels_left).map_err(LoadError::new));
-        let pixels = match &image {
+        let image = browser.image(url.clone()).and_then(|bytes| {
+            let image = load_image(&bytes, self.pixels_left).map_err(LoadError::new)?;
+            Ok((image, bytes))
+        });
+        let (image, file) = match image {
+            Ok((image, file)) => (Ok(image), file),
+            Err(error) => (Err(error), Vec::new()),
+        };
+        let mut pixels = match &image {
             Ok(LoadedImage::Bitmap(bitmap)) => {
                 u64::from(bitmap.width()) * u64::from(bitmap.height())
             }
             _ => 0,
         };
+        let motion = Animation::new(file).and_then(|animation| {
+            let all = pixels + animation.size() / BYTES_PER_PIXEL;
+            if all > self.pixels_left {
+                return None;
+            }
+            pixels = all;
+            Some(Motion {
+                animation,
+                wait: None,
+                due: None,
+                is_over: false,
+            })
+        });
         self.pixels_left -= pixels;
         let image = match image {
             Ok(image) => Some(image),
@@ -492,6 +586,7 @@ impl ImageCache {
             image: image.clone(),
             pixels,
             is_kept: false,
+            motion,
         };
         self.loaded.insert(url, cached);
         image
@@ -503,6 +598,46 @@ impl ImageCache {
         if let Some(image) = url.and_then(|url| self.loaded.get_mut(&url)) {
             image.is_kept = true;
         }
+    }
+
+    /// See [`Surface::animate`].
+    fn animate(&mut self, now: u64, renderer: &mut Renderer) -> Option<Rect> {
+        if self.loaded.values().all(|cached| cached.motion.is_none()) {
+            return None;
+        }
+        let mut visible = HashMap::new();
+        for (bitmap, area) in renderer.visible_bitmaps() {
+            let all = visible.entry(Arc::as_ptr(bitmap)).or_insert(area);
+            *all = around(*all, area);
+        }
+        let mut changed: Option<Rect> = None;
+        for cached in self.loaded.values_mut() {
+            let (Some(LoadedImage::Bitmap(bitmap)), Some(motion)) =
+                (&mut cached.image, &mut cached.motion)
+            else {
+                continue;
+            };
+            let Some(&area) = visible.get(&Arc::as_ptr(bitmap)) else {
+                motion.due = None;
+                continue;
+            };
+            if let Some(next) = motion.advance(now) {
+                let next = Arc::new(next);
+                renderer.replace_bitmap(bitmap, &next);
+                *bitmap = next;
+                changed = Some(changed.map_or(area, |all| around(all, area)));
+            }
+            if motion.is_over {
+                cached.motion = None;
+            }
+        }
+        changed
+    }
+
+    /// When a visible image shows its next frame.
+    fn next_frame(&self) -> Option<u64> {
+        let motions = self.loaded.values().filter_map(|it| it.motion.as_ref());
+        motions.filter_map(|motion| motion.due).min()
     }
 
     /// Forget images that are not in use anymore if there is little place left. A
@@ -517,6 +652,13 @@ impl ImageCache {
         let pixels: u64 = self.loaded.values().map(|image| image.pixels).sum();
         self.pixels_left = MAX_IMAGE_PIXELS.saturating_sub(pixels);
     }
+}
+
+/// The smallest rectangle with both others inside.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let (right, bottom) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 fn image_source(document: &Document, node: NodeId) -> Option<&str> {

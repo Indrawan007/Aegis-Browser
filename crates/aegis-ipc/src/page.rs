@@ -213,6 +213,9 @@ pub enum Navigation {
 pub struct PageWishes {
     /// When to continue, if nothing happens before. `None` means never.
     pub continue_ms: Option<u32>,
+    /// When an image that moves shows its next frame. That does not matter while
+    /// nobody sees the page.
+    pub next_frame_ms: Option<u32>,
     pub navigations: Vec<Navigation>,
     pub text_field: Option<TextField>,
     /// The list that the user opened just now.
@@ -358,6 +361,15 @@ pub enum PageToBrowser {
         width: u32,
         height: u32,
         view: PageView,
+        wishes: PageWishes,
+    },
+    /// The answer to `Continue` if only these pixels are other ones, because an image
+    /// moves. The payload is like that of `Rendered`.
+    Moved {
+        left: u32,
+        top: u32,
+        width: u32,
+        height: u32,
         wishes: PageWishes,
     },
     /// The answer to `Continue` if the page still looks the same.

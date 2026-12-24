@@ -596,6 +596,7 @@ class NamedNodeMap extends NodeList {
   }
 }
 defineClass('NamedNodeMap', NamedNodeMap);
+findProperties(NamedNodeMap.prototype, (attributes, name) => attributes.getNamedItem(name));
 
 /** Element -> name -> object, for members that are always the same object. */
 const members = new WeakMap();

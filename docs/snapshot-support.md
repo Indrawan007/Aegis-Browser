@@ -16,7 +16,7 @@ bawah ini berlaku untuk keduanya.
    dan permintaan `fetch` dan `XMLHttpRequest` yang sedang menunggu dikirim bersamaan.
 3. `<link rel="stylesheet">` yang berlaku diganti dengan elemen `<style>` di
    posisi yang sama, sehingga urutan cascade tetap benar.
-4. Gambar PNG, JPEG, dan SVG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
+4. Gambar PNG, JPEG, WebP, GIF, dan SVG dari `<img src>` diambil dan di-decode. Alamat yang sama hanya
    diambil sekali; yang gagal dilaporkan dan diganti kotak placeholder.
 5. Style, layout, dan paint. Baru sesudah itu gambar dari CSS (`background-image` dan
    `mask-image`) diambil, hanya untuk elemen yang tampil. Alamat relatif mengacu ke
@@ -71,7 +71,7 @@ bawah ini berlaku untuk keduanya.
 
 ## Belum didukung
 
-- Gambar GIF, WebP, `srcset`, dan `<picture>`.
+- Gambar AVIF, `srcset`, dan `<picture>`. Gambar bergerak tampil dengan frame pertamanya.
 - Aksara Ibrani, Korea, Thai, Hindi, dan lainnya (tampil sebagai kotak), serta
   font milik halaman (`@font-face`). Lihat bagian Font di
   `docs/layout-paint-support.md`.
