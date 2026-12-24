@@ -184,12 +184,12 @@ impl Library {
     fn show_question(&mut self, ui: &mut Ui) -> Option<Deletion> {
         let question = match self.asks.as_ref()? {
             Deletion::Everything => {
-                "Delete the history, all cookies, and all data of sites? This signs you out \
-                 everywhere."
+                "Delete the history, all cookies, all data of sites, and what you chose for \
+                 them? This signs you out everywhere."
                     .to_owned()
             }
             Deletion::Site(site) => format!(
-                "Delete the cookies, data, and history of {}? This signs you out there.",
+                "Delete the cookies, data, history, and settings of {}? This signs you out there.",
                 name_of(site)
             ),
         };
@@ -310,7 +310,7 @@ fn name_of(site: &Site) -> String {
     }
 }
 
-fn count(number: u64, one: &str, many: &str) -> String {
+pub fn count(number: u64, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })
 }
 
@@ -326,7 +326,8 @@ fn age(time: UnixMillis, now: UnixMillis) -> String {
     count(number, one, many)
 }
 
-fn amounts(usage: &SiteUsage) -> String {
+/// What the browser has of a site, in words.
+pub fn amounts(usage: &SiteUsage) -> String {
     let mut parts = Vec::new();
     if usage.visits > 0 {
         parts.push(count(usage.visits, "page", "pages"));
@@ -341,6 +342,9 @@ fn amounts(usage: &SiteUsage) -> String {
         } else {
             format!("{:.1} MB stored", kilobytes as f64 / 1_000.0)
         });
+    }
+    if usage.choices > 0 {
+        parts.push("own settings".to_owned());
     }
     parts.join(", ")
 }
@@ -366,11 +370,14 @@ mod tests {
             cookies: 1,
             bytes: 1_001,
             visits: 2,
+            choices: 0,
         };
         assert_eq!(amounts(&usage), "2 pages, 1 cookie, 2 KB stored");
         assert_eq!(name_of(&usage.site), "a.example");
         (usage.visits, usage.cookies, usage.bytes) = (1, 0, 1_260_000);
         assert_eq!(amounts(&usage), "1 page, 1.3 MB stored");
+        (usage.visits, usage.bytes, usage.choices) = (0, 0, 2);
+        assert_eq!(amounts(&usage), "own settings");
         usage.site = Site::parse("http://a.example").unwrap();
         assert_eq!(name_of(&usage.site), "a.example (not secure)");
     }

@@ -4,8 +4,8 @@ use std::rc::Rc;
 use aegis_core::{CredentialMode, FetchMode, FetchResponse, ResponseKind};
 use aegis_dom::NodeId;
 use aegis_html::parse_document;
-use aegis_ipc::ConsoleLevel;
 use aegis_ipc::page::{ClickKind, Navigation};
+use aegis_ipc::{ConsoleLevel, PermissionType};
 use aegis_js::{HostValue, JsError, JsLimits};
 use aegis_webapi::{
     KeyPress, MemoryScriptLoader, ReadyState, ScriptFile, ScriptLoader, ScrollRequest, WebConfig,
@@ -390,6 +390,7 @@ fn limits_are_enforced_in_document_realm() {
                 ..JsLimits::default()
             },
             max_timers: 2,
+            ..WebConfig::default()
         },
     )
     .expect("context");
@@ -1599,4 +1600,109 @@ fn forms_are_sent_like_the_markup_says() {
         .expect("script");
     let lines = "q=1\r\nc=on\r\nd=1\r\nt=x\r\ny\r\ns=3\r\nh=4\r\nout=5\r\n";
     assert_eq!(ctx.take_navigations(), [sent("text/plain", lines)]);
+}
+
+/// A page with a console, whose timers and promises ran.
+fn console_of(ctx: &mut WebContext) -> Vec<String> {
+    ctx.run_event_loop(100).expect("event loop");
+    let messages = ctx.take_console_messages();
+    messages.into_iter().map(|message| message.text).collect()
+}
+
+const ASK: &str = "
+    const log = (...parts) => console.log(parts.join(' '));
+    const { geolocation, mediaDevices, permissions, clipboard } = navigator;
+    geolocation.getCurrentPosition(
+      () => log('found'),
+      (error) => log('place', error.code === error.PERMISSION_DENIED),
+    );
+    permissions.query({ name: 'camera' }).then((status) => log('query', status.state));
+    permissions.query({ name: 'mind' }).catch((error) => log('query', error.name));
+    Notification.requestPermission().then((answer) => log(answer, Notification.permission));
+    new Notification('Hello').onerror = () => log('not shown');
+    if (isSecureContext) {
+      mediaDevices.getUserMedia({ audio: true }).catch((error) => log('media', error.name));
+      mediaDevices.getUserMedia({}).catch((error) => log('media', error.name));
+      mediaDevices.enumerateDevices().then((devices) => log('devices', devices.length));
+      clipboard.writeText('x').catch((error) => log('copy', error.name));
+    }
+    log(typeof mediaDevices, typeof clipboard);";
+
+#[test]
+fn pages_learn_at_once_that_they_do_not_get_devices() {
+    for (url, is_secure) in [("https://a.example/", true), ("http://a.example/", false)] {
+        let mut ctx = WebContext::new(document("<p>")).unwrap();
+        ctx.set_page(&Url::parse(url).unwrap(), 100.0, 100.0);
+        ctx.eval(ASK).unwrap();
+        let mut lines = console_of(&mut ctx);
+        lines.sort();
+        let mut expected = vec![
+            "denied denied",
+            "not shown",
+            "place true",
+            "query TypeError",
+            "query denied",
+        ];
+        let mut refused = vec![PermissionType::Geolocation, PermissionType::Notifications];
+        if is_secure {
+            expected.extend([
+                "copy NotAllowedError",
+                "devices 0",
+                "media NotAllowedError",
+                "media TypeError",
+                "object object",
+            ]);
+            refused.extend([PermissionType::Microphone, PermissionType::ClipboardWrite]);
+        } else {
+            expected.push("undefined undefined");
+        }
+        expected.sort_unstable();
+        assert_eq!(lines, expected, "{url}");
+        assert_eq!(ctx.take_refused(), refused, "{url}");
+        assert!(ctx.take_refused().is_empty());
+        assert!(ctx.take_errors().is_empty());
+    }
+}
+
+#[test]
+fn pages_work_without_their_scripts() {
+    let html = "<body onload=\"document.title = 'ran'\"><title>old</title>\
+        <script>document.title = 'ran'</script><noscript><p>None</p></noscript>\
+        <button onclick=\"document.title = 'ran'\">B</button>\
+        <a id=code href=\"javascript:document.title = 'ran'\">C</a><a id=link href=/next>D</a>";
+    for runs_scripts in [true, false] {
+        let config = WebConfig {
+            runs_scripts,
+            ..WebConfig::default()
+        };
+        let html = if runs_scripts {
+            aegis_html::parse_document_with_scripts(html)
+        } else {
+            aegis_html::parse_document(html)
+        };
+        let mut ctx = WebContext::with_config(html.unwrap(), config).unwrap();
+        ctx.set_page(&Url::parse("https://a.example/").unwrap(), 100.0, 100.0);
+        let count = usize::from(runs_scripts);
+        assert_eq!(ctx.run_document_scripts().unwrap().len(), count);
+        ctx.set_ready_state(ReadyState::Complete);
+        let (buttons, links) = {
+            let document = ctx.document();
+            let find = |tag: &str| {
+                let nodes = document.descendants(document.root()).unwrap();
+                let nodes = nodes.filter(|&node| document.tag_name(node) == Ok(tag));
+                nodes.collect::<Vec<_>>()
+            };
+            assert_eq!(find("p").len(), 1 - count);
+            (find("button"), find("a"))
+        };
+        for node in [buttons[0], links[0]] {
+            ctx.click(node, 0.0, 0.0, None, ClickKind::Main);
+        }
+        // The user can still go on.
+        ctx.click(links[1], 0.0, 0.0, None, ClickKind::Main);
+        assert_eq!(ctx.take_navigations().len(), 1);
+        assert!(ctx.take_errors().is_empty());
+        let title = ctx.eval("document.title").unwrap().text;
+        assert_eq!(title, if runs_scripts { "ran" } else { "old" });
+    }
 }

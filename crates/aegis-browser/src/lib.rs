@@ -10,7 +10,7 @@
 mod cors;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aegis_core::{
     CredentialMode, Origin, PolicyDecision, RequestContext, RequestId, RequestMethod, ResourceType,
@@ -20,7 +20,7 @@ use aegis_network::{
     CookieRequestMode, CookieStore, NetworkClient, NetworkError, NetworkRequest, NetworkResponse,
 };
 use aegis_privacy::{PrivacyConfig, PrivacyEngine};
-use aegis_storage::{CookieRequestContext, StorageService};
+use aegis_storage::{CookieRequestContext, StorageError, StorageService};
 use thiserror::Error;
 
 const MAX_REDIRECTS: usize = 10;
@@ -29,6 +29,8 @@ const MAX_REDIRECTS: usize = 10;
 pub enum BrowserError {
     #[error(transparent)]
     Network(#[from] NetworkError),
+    #[error("the settings of the site could not be read: {0}")]
+    Settings(#[from] StorageError),
     #[error("request blocked by privacy policy: {0:?}")]
     Blocked(aegis_core::BlockReason),
     #[error("invalid request URL: {0}")]
@@ -270,6 +272,12 @@ impl BrowserNetwork {
             )
         };
 
+        // Without them, the request could do what the user does not want.
+        let settings = self
+            .storage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .site_settings(&top_level_site)?;
         let context = RequestContext {
             request_id,
             top_level_site,
@@ -279,6 +287,7 @@ impl BrowserNetwork {
             is_third_party,
             method: request.method.clone(),
             is_user_initiated: request.is_user_initiated,
+            settings,
         };
         let mut authorization = match self.privacy.evaluate(&context, now) {
             PolicyDecision::Allow(authorization) => authorization,

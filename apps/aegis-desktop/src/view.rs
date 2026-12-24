@@ -3,11 +3,11 @@
 use aegis_page::{Area, ClickKind, PageView, ViewChange};
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CursorIcon, EventFilter, FontId, Frame, IMEPurpose, Id,
-    Key, Layout, Margin, Order, PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit,
+    Key, Layout, Margin, Order, PointerButton, Pos2, Rect, ScrollArea, Sense, TextEdit,
     Ui, Vec2, pos2, vec2,
 };
 
-use crate::address::{MAX_ADDRESS_CHARS, is_insecure, short_text};
+use crate::address::{MAX_ADDRESS_CHARS, short_text};
 use crate::history::Step;
 use crate::icons::{Icon, icon_button};
 use crate::page::Command;
@@ -39,10 +39,7 @@ impl Tab {
                     self.go(shared, Step::RELOAD);
                 }
             }
-            if self.current_url().is_some_and(is_insecure) {
-                let warning = RichText::new("Not secure").color(Color32::from_rgb(176, 32, 32));
-                ui.label(warning);
-            }
+            self.show_site(ui, shared);
             self.show_address_bar(ui, shared);
         });
     }

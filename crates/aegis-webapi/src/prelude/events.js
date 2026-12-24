@@ -285,6 +285,7 @@ const setHandler = (target, type, handler) => {
 /** Turn an attribute such as `onclick` into a handler. */
 const compileHandler = (target, type) => {
   if (!(target instanceof Element) || handlers.get(target)?.has(type)) return;
+  if (!host.runsScripts()) return;
   const code = target.getAttribute(`on${type}`);
   if (code === null) return;
   setHandler(target, type, guarded('event attribute', () => new Function('event', code)));

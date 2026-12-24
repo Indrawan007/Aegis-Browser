@@ -3,7 +3,7 @@
 //! This is the only part with access to the network. It decides what a page may
 //! load, and expects that the process of the page can be hostile.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::pin::pin;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -15,7 +15,7 @@ use aegis_browser::{BrowserError, BrowserNetwork, BrowserRequest};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{
     BlockReason, CredentialMode, FetchMode, FetchRequest, FetchResponse, Origin, RedirectMode,
-    RequestMethod, ResourceType, Site, Url,
+    RequestMethod, ResourceType, Site, SiteSettings, Url,
 };
 use aegis_ipc::page::{
     BrowserToPage, FileKind, LoadError, MAX_COOKIE_TEXT_BYTES, MAX_STORAGE_CHANGE_BYTES,
@@ -46,6 +46,8 @@ const MAX_IMAGES: usize = 256;
 const MAX_FETCHES: usize = 64;
 /// Bytes of all responses to them together.
 const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
+/// Hosts of trackers that are remembered for one page.
+const MAX_BLOCKED_HOSTS: usize = 1_000;
 /// Time that the page can wait for them in total, so that a server that never
 /// answers leaves some for the stylesheets and images.
 const MAX_FETCH_TIME: Duration = Duration::from_secs(15);
@@ -311,12 +313,34 @@ fn max_payload(message: &PageToBrowser) -> u64 {
     }
 }
 
+/// Requests of a page to trackers that were blocked. Copies stay up to date.
+#[derive(Clone, Debug, Default)]
+pub struct BlockedTrackers(Arc<Mutex<BTreeMap<String, u32>>>);
+
+impl BlockedTrackers {
+    fn add(&self, url: &Url) {
+        let mut hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let host = url.host_str().unwrap_or_default();
+        if hosts.len() < MAX_BLOCKED_HOSTS || hosts.contains_key(host) {
+            *hosts.entry(host.to_owned()).or_default() += 1;
+        }
+    }
+
+    /// The hosts with the number of requests to each of them.
+    #[must_use]
+    pub fn hosts(&self) -> Vec<(String, u32)> {
+        let hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        hosts.iter().map(|(host, &count)| (host.clone(), count)).collect()
+    }
+}
+
 /// The network, as one page may use it.
 #[derive(Clone)]
 struct PageNetwork {
     network: Arc<BrowserNetwork>,
     top_level_site: Site,
     origin: Origin,
+    blocked: BlockedTrackers,
 }
 
 type FileAnswer = Result<(BrowserToPage, Vec<u8>), LoadError>;
@@ -331,9 +355,9 @@ impl PageNetwork {
             FileKind::JsonModule => return self.load_module(url, true).await,
         };
         let request = BrowserRequest {
-            top_level_site: self.top_level_site,
-            initiator: self.origin,
-            url,
+            top_level_site: self.top_level_site.clone(),
+            initiator: self.origin.clone(),
+            url: url.clone(),
             method: RequestMethod::Get,
             resource_type,
             is_user_initiated: false,
@@ -343,7 +367,8 @@ impl PageNetwork {
             headers: Vec::new(),
             body: Vec::new(),
         };
-        let response = self.network.fetch(request).await.map_err(load_error)?;
+        let response = self.network.fetch(request).await;
+        let response = response.map_err(|error| self.load_error(&url, &error))?;
         check_status(response.status)?;
         Ok((BrowserToPage::Loaded { url: response.url }, response.body))
     }
@@ -388,17 +413,24 @@ impl PageNetwork {
         request: FetchRequest,
         resource_type: ResourceType,
     ) -> Result<FetchResponse, LoadError> {
+        let url = request.url.clone();
         self.network
             .fetch_for_script(&self.top_level_site, &self.origin, resource_type, request)
             .await
-            .map_err(load_error)
+            .map_err(|error| self.load_error(&url, &error))
     }
-}
 
-fn load_error(error: BrowserError) -> LoadError {
-    LoadError {
-        reason: error.to_string(),
-        is_tracker: matches!(error, BrowserError::Blocked(BlockReason::Tracker)),
+    /// Why there is no answer from an address. It can also be one that only leads to
+    /// a tracker.
+    fn load_error(&self, url: &Url, error: &BrowserError) -> LoadError {
+        let is_tracker = matches!(error, BrowserError::Blocked(BlockReason::Tracker));
+        if is_tracker {
+            self.blocked.add(url);
+        }
+        LoadError {
+            reason: error.to_string(),
+            is_tracker,
+        }
     }
 }
 
@@ -466,6 +498,8 @@ pub(crate) struct PageLoader {
     stopper: Stopper,
     page: PageNetwork,
     data: PageData,
+    /// What the user chose for the site when the page was opened.
+    settings: SiteSettings,
     /// For all requests until the page is open. Afterwards, each one has its own.
     deadline: Option<Instant>,
     pending: HashMap<u32, Pending>,
@@ -504,8 +538,10 @@ impl PageLoader {
                 network: Arc::clone(&session.network),
                 top_level_site: site.clone(),
                 origin: Origin::from_url(url),
+                blocked: BlockedTrackers::default(),
             },
-            data: PageData::new(&session.storage, tab, url, site),
+            data: PageData::new(&session.storage, tab, url, site, true),
+            settings: SiteSettings::default(),
             deadline: Some(Instant::now() + session.options.network_budget),
             pending: HashMap::new(),
             unreported: HashSet::new(),
@@ -580,12 +616,35 @@ impl PageLoader {
         let site = site_of(&response.url)?;
         self.page.top_level_site = site.clone();
         self.page.origin = Origin::from_url(&response.url);
-        self.data = PageData::new(&session.storage, &visit.tab, &response.url, site);
+        self.settings = session.site_settings(&site)?;
+        self.data = PageData::new(
+            &session.storage,
+            &visit.tab,
+            &response.url,
+            site,
+            self.settings.cookies,
+        );
         Ok(response)
+    }
+
+    /// What the user chose for the site.
+    pub(crate) fn settings(&self) -> SiteSettings {
+        self.settings
+    }
+
+    pub(crate) fn blocked(&self) -> &BlockedTrackers {
+        &self.page.blocked
     }
 
     /// Start to load a file.
     fn load(&mut self, id: u32, url: Url, kind: FileKind) -> Result<(), PageError> {
+        let is_script = matches!(
+            kind,
+            FileKind::Script | FileKind::Module | FileKind::JsonModule
+        );
+        if is_script && !self.settings.scripts {
+            return self.add(id, no_scripts());
+        }
         let budget = self.budget();
         let (left, max, name) = match kind {
             FileKind::Script | FileKind::Stylesheet => {
@@ -609,6 +668,9 @@ impl PageLoader {
 
     /// Start a request of a script.
     fn fetch(&mut self, id: u32, request: FetchRequest) -> Result<(), PageError> {
+        if !self.settings.scripts {
+            return self.add(id, no_scripts());
+        }
         let budget = self.budget();
         let pending = if let Some(rest) = budget.fetches.checked_sub(1) {
             budget.fetches = rest;
@@ -713,6 +775,11 @@ impl PageLoader {
     }
 }
 
+/// The page has no scripts that could need the file, unless it is hostile.
+fn no_scripts() -> Pending {
+    Pending::Refused(LoadError::new("scripts are turned off for this site"))
+}
+
 /// Take a part of the memory for a body.
 fn reserve(memory: &Arc<Semaphore>, body: &[u8]) -> Result<OwnedSemaphorePermit, LoadError> {
     u32::try_from(body.len())
@@ -748,6 +815,13 @@ mod tests {
     fn answers(
         messages: &[(PageToBrowser, &[u8])],
     ) -> (Vec<BrowserToPage>, Result<Answer, PageError>, Output) {
+        answers_with(SiteSettings::default(), messages)
+    }
+
+    fn answers_with(
+        settings: SiteSettings,
+        messages: &[(PageToBrowser, &[u8])],
+    ) -> (Vec<BrowserToPage>, Result<Answer, PageError>, Output) {
         let mut sent = Vec::new();
         let mut page = Channel::new(std::io::empty(), &mut sent);
         for (message, payload) in messages {
@@ -757,6 +831,7 @@ mod tests {
         let session = Session::new(SessionOptions::default()).unwrap();
         let mut loader =
             PageLoader::new(&session, &url, &TabStorage::default(), &Stopper::default()).unwrap();
+        loader.settings = settings;
         let mut received = Vec::new();
         let mut output = Output::default();
         let mut channel = Channel::new(&sent[..], &mut received);
@@ -830,6 +905,34 @@ mod tests {
         assert_eq!(trackers, [false, true, false, false]);
         let (image, _) = result.unwrap().picture.unwrap();
         assert_eq!(image.to_rgba8(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn hostile_pages_without_scripts_load_none() {
+        let settings = SiteSettings {
+            scripts: false,
+            ..SiteSettings::default()
+        };
+        let url = Url::parse("file:///etc/passwd").unwrap();
+        let kinds = [FileKind::Script, FileKind::Module, FileKind::JsonModule];
+        let request = FetchRequest {
+            url: url.clone(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            mode: FetchMode::NoCors,
+            credentials: CredentialMode::Include,
+            redirect: RedirectMode::Follow,
+        };
+        let mut messages = vec![(PageToBrowser::Fetch { id: 0, request }, &[][..])];
+        for (id, kind) in (1..).zip(kinds) {
+            let url = url.clone();
+            messages.push((PageToBrowser::Load { id, url, kind }, &[]));
+        }
+        messages.extend((0..4).map(|id| (PageToBrowser::Wait(id), &[][..])));
+        let (answers, ..) = answers_with(settings, &messages);
+        let refused = LoadError::new("scripts are turned off for this site");
+        assert_eq!(answers, vec![BrowserToPage::Failed(refused); 4]);
     }
 
     #[test]

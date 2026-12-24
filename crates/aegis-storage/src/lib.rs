@@ -20,6 +20,7 @@ mod cookie;
 mod date;
 mod error;
 mod history;
+mod settings;
 
 pub use cookie::{CookieInput, CookieRequestContext, SameSite, StoredCookie};
 pub use error::StorageError;
@@ -66,6 +67,8 @@ pub struct SiteUsage {
     pub bytes: u64,
     /// Pages of the site in the history.
     pub visits: u64,
+    /// Settings that the user changed for the site.
+    pub choices: u64,
 }
 
 /// SQLite-backed storage service.
@@ -740,39 +743,60 @@ impl StorageService {
         Ok(count as u64)
     }
 
-    /// The sites that store something or were visited, in the order of the alphabet.
+    /// The sites that the browser knows something about, in the order of the alphabet.
     pub fn sites(&self) -> Result<Vec<SiteUsage>, StorageError> {
+        self.usage(None)
+    }
+
+    /// What one site stores.
+    pub fn site_usage(&self, site: &Site) -> Result<SiteUsage, StorageError> {
+        let usage = self.usage(Some(site))?.pop();
+        Ok(usage.unwrap_or_else(|| SiteUsage {
+            site: site.clone(),
+            cookies: 0,
+            bytes: 0,
+            visits: 0,
+            choices: 0,
+        }))
+    }
+
+    fn usage(&self, site: Option<&Site>) -> Result<Vec<SiteUsage>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT top_level_site,
                (SELECT COUNT(*) FROM cookies WHERE partition_id = partitions.partition_id),
                (SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(value)), 0)
                 FROM local_storage WHERE partition_id = partitions.partition_id),
-               0 FROM partitions
+               0, 0 FROM partitions WHERE ?1 IS NULL OR top_level_site = ?1
              UNION ALL
-             SELECT top_level_site, 0, 0, COUNT(*) FROM history GROUP BY top_level_site",
+             SELECT top_level_site, 0, 0, COUNT(*), 0 FROM history
+             WHERE ?1 IS NULL OR top_level_site = ?1 GROUP BY top_level_site
+             UNION ALL
+             SELECT top_level_site, 0, 0, 0, COUNT(*) FROM permissions
+             WHERE ?1 IS NULL OR top_level_site = ?1 GROUP BY top_level_site",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![site.map(Site::as_str)], |row| {
             let number = |index: usize| row.get::<_, i64>(index).map(|number| number as u64);
             Ok((
                 row.get::<_, String>(0)?,
-                [number(1)?, number(2)?, number(3)?],
+                [number(1)?, number(2)?, number(3)?, number(4)?],
             ))
         })?;
         let mut sites = BTreeMap::new();
         for row in rows {
             let (site, numbers) = row?;
-            let sums: &mut [u64; 3] = sites.entry(site).or_default();
+            let sums: &mut [u64; 4] = sites.entry(site).or_default();
             for (sum, number) in sums.iter_mut().zip(numbers) {
                 *sum += number;
             }
         }
-        let usage = |(site, [cookies, bytes, visits]): (String, [u64; 3])| {
+        let usage = |(site, [cookies, bytes, visits, choices]): (String, [u64; 4])| {
             let site = Site::parse(&site).ok()?;
-            (cookies + bytes + visits > 0).then_some(SiteUsage {
+            (cookies + bytes + visits + choices > 0).then_some(SiteUsage {
                 site,
                 cookies,
                 bytes,
                 visits,
+                choices,
             })
         };
         Ok(sites.into_iter().filter_map(usage).collect())
@@ -791,7 +815,19 @@ impl StorageService {
         Ok(())
     }
 
-    /// Delete all storage for a top-level site (all origins/partitions under it).
+    /// Delete the cookies and the local storage of a site, but nothing else about it.
+    pub fn delete_stored_data(&self, top_level_site: &Site) -> Result<(), StorageError> {
+        self.conn.execute(
+            "DELETE FROM partitions WHERE top_level_site = ?1",
+            params![top_level_site.as_str()],
+        )?;
+        self.local.borrow_mut().forget();
+        self.shrink_log();
+        Ok(())
+    }
+
+    /// Delete everything about a top-level site: what all of its origins store, its
+    /// visits, and what the user chose for it.
     pub fn delete_site_data(&self, top_level_site: &Site) -> Result<(), StorageError> {
         self.conn.execute("BEGIN IMMEDIATE", [])?;
         let result = (|| {

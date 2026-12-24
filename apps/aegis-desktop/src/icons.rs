@@ -1,6 +1,6 @@
 //! Drawings on buttons, as the fonts do not have such characters.
 
-use eframe::egui::{Button, Color32, Painter, Pos2, Response, Stroke, Ui, vec2};
+use eframe::egui::{Button, Color32, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -10,6 +10,8 @@ pub enum Icon {
     Stop,
     NewTab,
     Menu,
+    Lock,
+    Info,
 }
 
 /// A button with a drawing.
@@ -59,6 +61,22 @@ pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke
             for y in [-4.5, 0.0, 4.5] {
                 line(&[(-6.0, y), (6.0, y)]);
             }
+        }
+        Icon::Lock => {
+            let body = Rect::from_center_size(center + vec2(0.0, 2.5) * scale, vec2(10.0, 7.0) * scale);
+            painter.rect_filled(body, 1.5 * scale, stroke.color);
+            let bow: Vec<_> = (0..=12)
+                .map(|step| {
+                    let angle = std::f32::consts::PI * (1.0 + step as f32 / 12.0);
+                    (3.2 * angle.cos(), -2.5 + 3.4 * angle.sin())
+                })
+                .collect();
+            line(&bow);
+        }
+        Icon::Info => {
+            painter.circle_stroke(center, 6.5 * scale, stroke);
+            line(&[(0.0, -0.5), (0.0, 3.2)]);
+            painter.circle_filled(center + vec2(0.0, -3.0) * scale, 1.1 * scale, stroke.color);
         }
         Icon::NewTab => {
             line(&[(-6.0, 0.0), (6.0, 0.0)]);

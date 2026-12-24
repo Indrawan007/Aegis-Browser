@@ -8,9 +8,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use aegis_compositor::Rgba;
-use aegis_core::{Origin, Url};
+use aegis_core::{Origin, Site, SiteSettings, Url};
 use aegis_page::{
-    ClickKind, FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, Session,
+    ClickKind, FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, PermissionType, Session,
     SessionOptions, Stopper, TabStorage, ViewChange, Visit,
 };
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
@@ -785,6 +785,128 @@ fn pages_of_a_session_share_cookies() {
     assert_eq!(title(&shared), "new");
     assert_eq!(title(&shared), "again");
     assert_eq!(title(&session()), "new");
+
+    let site = Site::from_url(&url).unwrap();
+    let settings = |cookies| SiteSettings {
+        cookies,
+        ..SiteSettings::default()
+    };
+    shared.set_site_settings(&site, settings(false)).unwrap();
+    assert_eq!(title(&shared), "new");
+    // The old cookie is not lost, only out of use.
+    assert_eq!(shared.site_usage(&site).unwrap().cookies, 1);
+    shared.set_site_settings(&site, settings(true)).unwrap();
+    assert_eq!(title(&shared), "again");
+    shared.delete_stored_data(&site).unwrap();
+    assert_eq!(title(&shared), "new");
+}
+
+#[test]
+fn sites_can_be_kept_from_storing_anything() {
+    let server = Server::page(NOTES);
+    let session = session();
+    let site = Site::from_url(&server.url()).unwrap();
+    let settings = SiteSettings {
+        cookies: false,
+        ..SiteSettings::default()
+    };
+    session.set_site_settings(&site, settings).unwrap();
+    let tab = TabStorage::default();
+    for visits in 1..3 {
+        let visit = Visit {
+            tab: tab.clone(),
+            ..Visit::new(server.url())
+        };
+        let page = session.visit(&visit, SIZE, &Stopper::default());
+        let mut page = page.expect("page");
+        // A tab can still remember something until it closes.
+        let line = format!("Log: 0>1 | {}>{visits} |  | ", visits - 1);
+        assert_eq!(page.console(), [line]);
+        // The page can use its storage as long as it is open.
+        page.click(5, 5).expect("page");
+        assert_eq!(page.console()[1], "Log: 1 1");
+    }
+    let usage = session.site_usage(&site).unwrap();
+    assert_eq!((usage.cookies, usage.bytes, usage.choices), (0, 0, 1));
+}
+
+#[test]
+fn scripts_can_be_turned_off_for_a_site() {
+    let html = format!(
+        "<html><head><style>{BOX_CSS} body {{ font-size: 0; }}</style></head><body>\
+         <div class=green onclick=\"this.className = 'red'\"></div>\
+         <noscript><a href=/next><div class=blue></div></a><img src=/pixel.png></noscript>\
+         <script src=/app.js></script></body></html>"
+    );
+    let script = "document.title = 'scripts'; navigator.geolocation.getCurrentPosition(() => {});";
+    let server = Server::start(vec![
+        ("/", "text/html", html),
+        ("/app.js", "text/javascript", script.to_owned()),
+    ]);
+    let session = session();
+    let open = || {
+        let page = session.open(&server.url(), SIZE, &Stopper::default());
+        page.expect("page")
+    };
+    let mut page = open();
+    assert_eq!(page.view.title, "scripts");
+    assert_eq!(page.refused(), [PermissionType::Geolocation]);
+    page.click(10, 10).expect("page");
+    assert_eq!(page.image.pixel(10, 10), Some(RED));
+    assert_eq!(
+        page.image.pixel(10, 60),
+        Some(Rgba::new(255, 255, 255, 255))
+    );
+    // What is only for browsers without scripts is not loaded.
+    assert_eq!(server.requests(), ["/", "/app.js"]);
+
+    let site = Site::from_url(&server.url()).unwrap();
+    let settings = SiteSettings {
+        scripts: false,
+        ..SiteSettings::default()
+    };
+    session.set_site_settings(&site, settings).unwrap();
+    let mut page = open();
+    assert_eq!(page.view.title, "");
+    assert!(!page.click(10, 10).expect("page"));
+    assert_eq!(page.image.pixel(10, 10), Some(GREEN));
+    assert_eq!(page.image.pixel(10, 60), Some(BLUE));
+    page.click(10, 60).expect("page");
+    let navigations = page.take_navigations();
+    assert!(
+        matches!(&navigations[..], [Navigation::Open { url, .. }] if url.path() == "/next"),
+        "{navigations:?}"
+    );
+    assert_eq!(server.requests(), ["/", "/", "/app.js", "/pixel.png"]);
+}
+
+#[test]
+fn trackers_can_be_allowed_for_a_site() {
+    let tracker = Server::start(vec![("/t.js", "text/javascript", String::new())]);
+    let server = Server::page(&format!(
+        "<script src='http://localhost:{0}/t.js'></script><img src='http://localhost:{0}/i'>",
+        tracker.port
+    ));
+    let session = Session::new(SessionOptions {
+        page_program: options().page_program,
+        blocked_domains: vec!["localhost".to_owned()],
+        ..SessionOptions::default()
+    })
+    .expect("session");
+    let blocked = || {
+        let page = session.open(&server.url(), SIZE, &Stopper::default());
+        page.expect("page").blocked_trackers().hosts()
+    };
+    assert_eq!(blocked(), [("localhost".to_owned(), 2)]);
+    assert!(tracker.requests().is_empty());
+    let settings = SiteSettings {
+        blocks_trackers: false,
+        ..SiteSettings::default()
+    };
+    let site = Site::from_url(&server.url()).unwrap();
+    session.set_site_settings(&site, settings).unwrap();
+    assert_eq!(blocked(), []);
+    assert_eq!(tracker.requests(), ["/i", "/t.js"]);
 }
 
 /// Writes its cookies and what is stored to the console, and then adds to it.

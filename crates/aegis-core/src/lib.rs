@@ -13,6 +13,7 @@ pub mod id;
 pub mod origin;
 pub mod partition;
 pub mod policy;
+pub mod settings;
 pub mod site;
 pub mod time;
 
@@ -28,6 +29,7 @@ pub use policy::{
     BlockReason, CredentialMode, HeaderPolicy, ModifiedRequest, PolicyDecision, ReferrerPolicy,
     RequestAuthorization, RequestContext, RequestMethod, ResourceType,
 };
+pub use settings::SiteSettings;
 pub use site::{Site, is_public_suffix};
 pub use time::UnixMillis;
 pub use url::Url;

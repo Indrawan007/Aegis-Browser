@@ -97,6 +97,9 @@ pub(crate) struct PageData {
     /// The address of the document, once it is known.
     url: Url,
     partition: StoragePartitionKey,
+    /// If the user does not let the site keep data: what its pages would share, but
+    /// only until this one ends. Most of them do not work without any storage.
+    instead: Option<TabStorage>,
 }
 
 impl PageData {
@@ -105,12 +108,14 @@ impl PageData {
         tab: &TabStorage,
         url: &Url,
         site: Site,
+        keeps_data: bool,
     ) -> Self {
         Self {
             storage: Arc::clone(storage),
             tab: tab.clone(),
             url: url.clone(),
             partition: StoragePartitionKey::new(site, Origin::from_url(url)),
+            instead: (!keeps_data).then(TabStorage::default),
         }
     }
 
@@ -118,7 +123,18 @@ impl PageData {
         self.storage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The place for an area that only exists in memory.
+    fn memory(&self, area: StorageArea) -> Option<&TabStorage> {
+        match area {
+            StorageArea::Local => self.instead.as_ref(),
+            StorageArea::Session => Some(&self.tab),
+        }
+    }
+
     pub(crate) fn cookies(&self) -> String {
+        if self.instead.is_some() {
+            return String::new();
+        }
         let cookies = self.storage().cookie_header_for_url(
             &self.partition,
             &self.url,
@@ -131,7 +147,9 @@ impl PageData {
 
     /// Store a cookie of a script, if it is a good one.
     pub(crate) fn set_cookie(&self, text: &[u8]) {
-        if let Ok(text) = std::str::from_utf8(text) {
+        if self.instead.is_none()
+            && let Ok(text) = std::str::from_utf8(text)
+        {
             let now = UnixMillis::now();
             // Pages do not learn that a cookie was refused.
             let _ = self
@@ -147,8 +165,8 @@ impl PageData {
         known: Option<u64>,
     ) -> Result<(BrowserToPage, Vec<u8>), PageError> {
         let origin = &self.partition.origin;
-        let (version, items) = match area {
-            StorageArea::Local => {
+        let (version, items) = match self.memory(area) {
+            None => {
                 let storage = self.storage();
                 let version = storage.local_storage_version(&self.partition);
                 if known == Some(version) {
@@ -159,8 +177,8 @@ impl PageData {
                 let items = items.into_iter().map(|(key, value)| (key, text(value)));
                 (version, items.collect::<Vec<_>>())
             }
-            StorageArea::Session => {
-                let tab = self.tab.lock();
+            Some(tab) => {
+                let tab = tab.lock();
                 let version = tab.version(origin);
                 if known == Some(version) {
                     return Ok((BrowserToPage::Stored { version }, Vec::new()));
@@ -178,11 +196,9 @@ impl PageData {
     /// that nothing happened.
     pub(crate) fn change(&self, area: StorageArea, change: &[u8]) -> Result<(), PageError> {
         let change: StorageChange = decode_payload(change)?;
-        match (area, change) {
-            (StorageArea::Session, change) => {
-                self.tab.lock().change(&self.partition.origin, change);
-            }
-            (StorageArea::Local, change) => {
+        match self.memory(area) {
+            Some(tab) => tab.lock().change(&self.partition.origin, change),
+            None => {
                 let (storage, partition) = (self.storage(), &self.partition);
                 // The disk can be full, which is no reason to end the page.
                 let _ = match change {
@@ -212,7 +228,7 @@ mod tests {
         let tab = TabStorage::default();
         let page = |url: &str| {
             let url = Url::parse(url).unwrap();
-            PageData::new(&storage, &tab, &url, Site::from_url(&url).unwrap())
+            PageData::new(&storage, &tab, &url, Site::from_url(&url).unwrap(), true)
         };
         let own = page("https://a.example/");
         let read = |page: &PageData, area, known| {

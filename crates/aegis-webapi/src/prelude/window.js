@@ -188,6 +188,7 @@ const withoutHash = (url) => url.href.split('#', 1)[0];
 /** Go to an address, which can be a place in this page. */
 const openUrl = (url, replaces = false) => {
   if (url.protocol === 'javascript:') {
+    if (!host.runsScripts()) return;
     guarded('address', () => (0, eval)(decodeURIComponent(url.href.slice('javascript:'.length))));
     return;
   }
@@ -328,7 +329,8 @@ Object.defineProperties(Navigator.prototype, Object.getOwnPropertyDescriptors({
   appName: 'Netscape', appCodeName: 'Mozilla', appVersion: '5.0', product: 'Gecko',
   platform: 'Linux x86_64', vendor: '', language: 'en-US',
   get languages() { return Object.freeze(['en-US', 'en']); },
-  cookieEnabled: true, onLine: true, webdriver: false, hardwareConcurrency: 2, maxTouchPoints: 0,
+  get cookieEnabled() { return host.keepsData(); },
+  onLine: true, webdriver: false, hardwareConcurrency: 2, maxTouchPoints: 0,
   doNotTrack: '1', globalPrivacyControl: true, pdfViewerEnabled: false,
   javaEnabled() { return false; },
 }));
@@ -635,6 +637,11 @@ const defineGetters = (getters) => {
     });
   }
 };
+
+/** Whether nobody else can read or change the page on its way. */
+const isTrustworthy = () => (
+  pageUrl.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(pageUrl.hostname)
+);
 defineGetters({
   innerWidth: () => host.viewport()[0],
   innerHeight: () => host.viewport()[1],
@@ -644,7 +651,7 @@ defineGetters({
   scrollY: () => host.scroll()[1],
   pageXOffset: () => host.scroll()[0],
   pageYOffset: () => host.scroll()[1],
-  isSecureContext: () => pageUrl.protocol === 'https:',
+  isSecureContext: isTrustworthy,
   origin: () => pageUrl.origin,
 });
 class Screen {}
@@ -767,7 +774,7 @@ host.setHooks(
       fire(document, 'DOMContentLoaded', { bubbles: true });
     } else if (state === 'complete') {
       const code = document.body?.getAttribute('onload');
-      if (code && !globalThis.onload) {
+      if (code && !globalThis.onload && host.runsScripts()) {
         globalThis.onload = guarded('event attribute', () => new Function('event', code));
       }
       if (!focusedElement()) {

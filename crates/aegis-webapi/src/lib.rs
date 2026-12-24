@@ -40,8 +40,8 @@ use std::rc::Rc;
 
 use aegis_core::{FetchRequest, FetchResponse, ResponseKind};
 use aegis_dom::{Document, NodeId};
-use aegis_ipc::ConsoleMessage;
 use aegis_ipc::page::{ClickKind, Navigation};
+use aegis_ipc::{ConsoleMessage, PermissionType};
 use aegis_js::{HostValue, JsEvaluation, JsLimits, JsRuntime};
 use url::Url;
 
@@ -61,6 +61,7 @@ const PRELUDE: &str = concat!(
     include_str!("prelude/xhr.js"),
     include_str!("prelude/forms.js"),
     include_str!("prelude/window.js"),
+    include_str!("prelude/permissions.js"),
     "})",
 );
 
@@ -71,6 +72,10 @@ pub struct WebConfig {
     pub js_limits: JsLimits,
     /// Maximum number of pending timers. Must be non-zero.
     pub max_timers: usize,
+    /// Whether the scripts of the page run, with its event attributes and `javascript:`
+    /// addresses. Links and forms work without them too. The document must have been
+    /// parsed in the same way.
+    pub runs_scripts: bool,
 }
 
 impl Default for WebConfig {
@@ -78,6 +83,7 @@ impl Default for WebConfig {
         Self {
             js_limits: JsLimits::default(),
             max_timers: 4_096,
+            runs_scripts: true,
         }
     }
 }
@@ -211,6 +217,7 @@ impl WebContext {
         }
         let mut runtime = JsRuntime::with_limits(config.js_limits)?;
         let mut state = WebState::new(document, config.max_timers);
+        state.runs_scripts = config.runs_scripts;
         state.separate_templates()?;
         let state = Rc::new(RefCell::new(state));
         runtime.run_prelude(PRELUDE, host::functions(&state))?;
@@ -424,6 +431,13 @@ impl WebContext {
     #[must_use]
     pub fn take_open_select(&mut self) -> Option<NodeId> {
         self.state.borrow_mut().open_select.take()
+    }
+
+    /// Remove and return what scripts asked for that this browser does not do, such as
+    /// using the camera. They learned that it was refused.
+    #[must_use]
+    pub fn take_refused(&mut self) -> Vec<PermissionType> {
+        std::mem::take(&mut self.state.borrow_mut().refused)
     }
 
     /// Tell scripts that the viewport has another size.

@@ -27,8 +27,9 @@ use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
-use aegis_core::{Origin, Site, UnixMillis, Url};
+use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
 use aegis_ipc::IpcError;
+pub use aegis_ipc::PermissionType;
 use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
 pub use aegis_ipc::page::{
     Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
@@ -38,7 +39,7 @@ use aegis_privacy::PrivacyConfig;
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
 use aegis_storage::{StorageConfig, StorageService};
 
-pub use browser::Stopper;
+pub use browser::{BlockedTrackers, Stopper};
 use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
 pub use process::run_page_process;
 pub use site_data::TabStorage;
@@ -248,13 +249,35 @@ impl Session {
         self.storage().was_damaged()
     }
 
-    /// The sites that store something or were visited.
+    /// What the user chose for a site.
+    pub fn site_settings(&self, site: &Site) -> Result<SiteSettings, PageError> {
+        Ok(self.storage().site_settings(site)?)
+    }
+
+    /// Change what applies to the pages of a site. Those that are open keep their
+    /// scripts and their data until they load again, but send no more cookies.
+    pub fn set_site_settings(&self, site: &Site, settings: SiteSettings) -> Result<(), PageError> {
+        Ok(self.storage().set_site_settings(site, settings)?)
+    }
+
+    /// What one site stores.
+    pub fn site_usage(&self, site: &Site) -> Result<SiteUsage, PageError> {
+        Ok(self.storage().site_usage(site)?)
+    }
+
+    /// Delete the cookies and stored data of a site, except for what is in a
+    /// [`TabStorage`]. Pages that are open can store something again.
+    pub fn delete_stored_data(&self, site: &Site) -> Result<(), PageError> {
+        Ok(self.storage().delete_stored_data(site)?)
+    }
+
+    /// The sites that the browser knows something about.
     pub fn sites(&self) -> Result<Vec<SiteUsage>, PageError> {
         Ok(self.storage().sites()?)
     }
 
-    /// Delete everything that a site stores, except for what is in a
-    /// [`TabStorage`]. Pages that are open can store something again.
+    /// Delete everything about a site, also what the user chose for it, except for
+    /// what is in a [`TabStorage`]. Pages that are open can store something again.
     pub fn delete_site(&self, site: &Site) -> Result<(), PageError> {
         Ok(self.storage().delete_site_data(site)?)
     }
@@ -307,6 +330,7 @@ impl Session {
             width: size.width,
             height: size.height,
             full_page: size.full_page,
+            settings: loader.settings(),
         };
         process
             .channel
@@ -329,6 +353,7 @@ impl Session {
             text_field: None,
             choices: None,
             copied: None,
+            refused: Vec::new(),
             continue_ms: None,
             clock: now,
             rest_end: now,
@@ -359,6 +384,7 @@ pub struct Page {
     text_field: Option<TextField>,
     choices: Option<Choices>,
     copied: Option<String>,
+    refused: Vec<PermissionType>,
     /// When the page wants to continue, counted from `clock`.
     continue_ms: Option<u32>,
     /// The time that the page knows.
@@ -377,6 +403,19 @@ impl Page {
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.output.warnings
+    }
+
+    /// Requests to trackers that were blocked, now and later.
+    #[must_use]
+    pub fn blocked_trackers(&self) -> &BlockedTrackers {
+        self.loader.blocked()
+    }
+
+    /// What the page asked for that this browser does not do, such as using the
+    /// camera.
+    #[must_use]
+    pub fn refused(&self) -> &[PermissionType] {
+        &self.refused
     }
 
     /// Change what the page shows. Returns whether the image changed. After an
@@ -523,6 +562,11 @@ impl Page {
         self.text_field = wishes.text_field;
         self.choices = wishes.choices.or(self.choices.take());
         self.copied = wishes.copied;
+        for permission in wishes.refused {
+            if !self.refused.contains(&permission) {
+                self.refused.push(permission);
+            }
+        }
         self.continue_ms = wishes.continue_ms;
         Ok(())
     }

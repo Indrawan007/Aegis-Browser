@@ -1,5 +1,8 @@
 use aegis_dom::{Document, DocumentLifecycle, NodeId, NodeKind};
-use aegis_html::{HtmlError, HtmlParser, ParserLimits, parse_document, parse_document_bytes};
+use aegis_html::{
+    HtmlError, HtmlParser, ParserLimits, parse_document, parse_document_bytes,
+    parse_document_with_scripts,
+};
 
 fn parse_ok(input: &str) -> Document {
     let document = parse_document(input).expect("document should parse");
@@ -695,4 +698,62 @@ fn templates_keep_their_content_including_parts_of_tables() {
         ["template", "table", "template"]
     );
     document.check_invariants().expect("DOM invariants");
+}
+
+#[test]
+fn noscript_is_text_if_scripts_run() {
+    let source = "<head><noscript><link rel=stylesheet href=a><style>p{}</style></noscript>\
+                  <meta name=x></head><body><noscript><p>No scripts</p></noscript><p>Text</p>";
+    let count = |document: &Document, tag| find_all(document, tag).len();
+    let without = parse_ok(source);
+    assert_eq!(count(&without, "link"), 1);
+    assert_eq!(count(&without, "style"), 1);
+    assert_eq!(count(&without, "p"), 2);
+    let with = parse_document_with_scripts(source).unwrap();
+    with.check_invariants().unwrap();
+    assert_eq!(count(&with, "link"), 0);
+    assert_eq!(count(&with, "style"), 0);
+    assert_eq!(count(&with, "p"), 1);
+    let noscripts = find_all(&with, "noscript");
+    let texts: Vec<_> = noscripts
+        .iter()
+        .map(|&node| with.text_content(node).unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "<link rel=stylesheet href=a><style>p{}</style>",
+            "<p>No scripts</p>"
+        ]
+    );
+    for document in [without, with] {
+        // What comes next is still in the head.
+        let meta = find_all(&document, "meta")[0];
+        let parent = document.node(meta).unwrap().parent().unwrap();
+        assert_eq!(document.tag_name(parent).unwrap(), "head");
+    }
+}
+
+#[test]
+fn an_image_ends_noscript_and_the_head() {
+    let document = parse_ok("<head><noscript><img src=a></noscript><title>T</title></head>B");
+    let image = find_all(&document, "img")[0];
+    let parent = document.node(image).unwrap().parent().unwrap();
+    assert_eq!(document.tag_name(parent).unwrap(), "body");
+    assert_eq!(find_all(&document, "body").len(), 1);
+}
+
+#[test]
+fn styles_and_scripts_after_the_head_belong_to_it() {
+    let source = "<head><title>T</title></head> <style>p{}</style><script>a<b</script>\
+                  <link rel=stylesheet href=a> <body class=c>Text";
+    let document = parse_ok(source);
+    for tag in ["style", "script", "link"] {
+        let node = find_all(&document, tag)[0];
+        let parent = document.node(node).unwrap().parent().unwrap();
+        assert_eq!(document.tag_name(parent).unwrap(), "head", "{tag}");
+    }
+    let body = find_all(&document, "body")[0];
+    assert_eq!(document.attribute(body, "class").unwrap(), Some("c"));
+    assert_eq!(document.text_content(body).unwrap(), "Text");
 }

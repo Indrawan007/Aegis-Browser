@@ -4,6 +4,12 @@ pub use aegis_ipc::page::{StorageArea, StorageChange};
 
 /// What a site can store with the help of the host.
 pub trait SiteData {
+    /// Whether the user lets the site keep data. Otherwise there are no cookies, and
+    /// the storage ends with the page.
+    fn keeps_data(&self) -> bool {
+        true
+    }
+
     /// The cookies that scripts can read, in the form of `document.cookie`.
     fn cookies(&mut self) -> String;
 

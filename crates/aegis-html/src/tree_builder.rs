@@ -11,6 +11,7 @@ enum InsertionMode {
     BeforeHtml,
     BeforeHead,
     InHead,
+    InHeadNoscript,
     AfterHead,
     InBody,
     Text,
@@ -296,10 +297,12 @@ pub(crate) struct TreeBuilder {
     has_foreign: bool,
     /// For each open `<template>`, the mode that its content calls for.
     template_modes: Vec<InsertionMode>,
+    /// Whether scripts will run, so that `<noscript>` holds nothing but text.
+    runs_scripts: bool,
 }
 
 impl TreeBuilder {
-    pub(crate) fn new(limits: ParserLimits) -> Self {
+    pub(crate) fn new(limits: ParserLimits, runs_scripts: bool) -> Self {
         Self {
             doc: Document::new(),
             limits,
@@ -312,6 +315,7 @@ impl TreeBuilder {
             finished: false,
             has_foreign: false,
             template_modes: Vec::new(),
+            runs_scripts,
         }
     }
 
@@ -356,6 +360,7 @@ impl TreeBuilder {
                         }
                     }
                     InsertionMode::InHead
+                    | InsertionMode::InHeadNoscript
                     | InsertionMode::AfterHead
                     | InsertionMode::InColumnGroup => {
                         let (whitespace, rest) = split_leading_whitespace(text);
@@ -387,7 +392,10 @@ impl TreeBuilder {
                 InsertionMode::BeforeHtml => self.process_before_html(&token)?,
                 InsertionMode::BeforeHead => self.process_before_head(&token)?,
                 InsertionMode::InHead => self.process_in_head(&token, tokenizer)?,
-                InsertionMode::AfterHead => self.process_after_head(&token)?,
+                InsertionMode::InHeadNoscript => {
+                    self.process_in_head_noscript(&token, tokenizer)?
+                }
+                InsertionMode::AfterHead => self.process_after_head(&token, tokenizer)?,
                 InsertionMode::InBody => self.process_in_body(&token, tokenizer)?,
                 InsertionMode::Text => self.process_text(&token)?,
                 InsertionMode::InTable => self.process_in_table(&token, tokenizer)?,
@@ -911,6 +919,15 @@ impl TreeBuilder {
                     self.enter_text_element(token, tokenizer, false)?;
                     return Ok(Flow::Done);
                 }
+                "noscript" if self.runs_scripts => {
+                    self.enter_text_element(token, tokenizer, false)?;
+                    return Ok(Flow::Done);
+                }
+                "noscript" => {
+                    self.insert_element(name, attrs)?;
+                    self.mode = InsertionMode::InHeadNoscript;
+                    return Ok(Flow::Done);
+                }
                 _ => {}
             },
             Token::EndTag { name } => match name.as_str() {
@@ -933,6 +950,38 @@ impl TreeBuilder {
         Ok(Flow::Reprocess)
     }
 
+    /// Inside of `<noscript>` in the head, if scripts do not run. Everything that a
+    /// head cannot have ends both.
+    fn process_in_head_noscript(
+        &mut self,
+        token: &Token,
+        tokenizer: &mut Tokenizer,
+    ) -> Result<Flow, HtmlError> {
+        match token {
+            Token::Characters(text) if !is_all_whitespace(text) => {}
+            Token::Characters(_) | Token::Comment(_) | Token::Doctype { .. } => {
+                return self.process_in_head(token, tokenizer);
+            }
+            Token::StartTag { name, .. } => match name.as_str() {
+                "html" | "head" | "noscript" => return Ok(Flow::Done),
+                "basefont" | "bgsound" | "link" | "meta" | "noframes" | "style" => {
+                    return self.process_in_head(token, tokenizer);
+                }
+                _ => {}
+            },
+            Token::EndTag { name } if name == "noscript" => {
+                self.pop_until(&["noscript"]);
+                self.mode = InsertionMode::InHead;
+                return Ok(Flow::Done);
+            }
+            Token::EndTag { name } if name != "br" => return Ok(Flow::Done),
+            _ => {}
+        }
+        self.pop_until(&["noscript"]);
+        self.mode = InsertionMode::InHead;
+        Ok(Flow::Reprocess)
+    }
+
     fn process_text(&mut self, token: &Token) -> Result<Flow, HtmlError> {
         match token {
             Token::Characters(text) => self.insert_text(text)?,
@@ -947,7 +996,11 @@ impl TreeBuilder {
         Ok(Flow::Done)
     }
 
-    fn process_after_head(&mut self, token: &Token) -> Result<Flow, HtmlError> {
+    fn process_after_head(
+        &mut self,
+        token: &Token,
+        tokenizer: &mut Tokenizer,
+    ) -> Result<Flow, HtmlError> {
         match token {
             Token::Characters(text) if is_all_whitespace(text) => {
                 self.insert_text(text)?;
@@ -970,8 +1023,18 @@ impl TreeBuilder {
                     self.mode = InsertionMode::InBody;
                     return Ok(Flow::Done);
                 }
+                "head" => return Ok(Flow::Done),
                 "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
-                | "style" | "title" | "head" => return Ok(Flow::Done),
+                | "style" | "title" => {
+                    // They belong to the head, although it is closed.
+                    let Some(head) = self.head else {
+                        return Ok(Flow::Done);
+                    };
+                    self.open.push(head);
+                    let flow = self.process_in_head(token, tokenizer)?;
+                    self.open.retain(|&node| node != head);
+                    return Ok(flow);
+                }
                 _ => {}
             },
             Token::EndTag { name } if !matches!(name.as_str(), "body" | "html" | "br") => {
@@ -995,6 +1058,7 @@ impl TreeBuilder {
             InsertionMode::Initial
                 | InsertionMode::BeforeHtml
                 | InsertionMode::BeforeHead
+                | InsertionMode::InHeadNoscript
                 | InsertionMode::AfterHead
                 | InsertionMode::Text
                 | InsertionMode::AfterBody
@@ -1092,6 +1156,9 @@ impl TreeBuilder {
             }
             "title" => self.enter_text_element(token, tokenizer, true)?,
             "noframes" | "style" | "script" => {
+                self.enter_text_element(token, tokenizer, false)?;
+            }
+            "noscript" if self.runs_scripts => {
                 self.enter_text_element(token, tokenizer, false)?;
             }
             "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog"

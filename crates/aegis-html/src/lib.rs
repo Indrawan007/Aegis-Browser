@@ -61,9 +61,13 @@ impl HtmlParser {
     /// Create a parser with custom resource limits.
     #[must_use]
     pub fn with_limits(limits: ParserLimits) -> Self {
+        Self::with_builder(TreeBuilder::new(limits, false))
+    }
+
+    fn with_builder(builder: TreeBuilder) -> Self {
         Self {
             tokenizer: Tokenizer::new(),
-            builder: TreeBuilder::new(limits),
+            builder,
             utf8_carry: Vec::new(),
             finished: false,
         }
@@ -137,9 +141,19 @@ impl HtmlParser {
     }
 }
 
-/// Parse a complete UTF-8 HTML string into a document.
+/// Parse a complete UTF-8 HTML string into a document whose scripts do not run.
 pub fn parse_document(input: &str) -> Result<Document, HtmlError> {
-    let mut parser = HtmlParser::new();
+    parse(HtmlParser::new(), input)
+}
+
+/// Like [`parse_document`], but for a document whose scripts run. `<noscript>`
+/// holds only text there, so that nothing in it has an effect.
+pub fn parse_document_with_scripts(input: &str) -> Result<Document, HtmlError> {
+    let builder = TreeBuilder::new(ParserLimits::default(), true);
+    parse(HtmlParser::with_builder(builder), input)
+}
+
+fn parse(mut parser: HtmlParser, input: &str) -> Result<Document, HtmlError> {
     parser.feed(input)?;
     parser.finish()?;
     Ok(parser.into_document())

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{CachePartitionKey, Origin, RequestId, Site, StoragePartitionKey, UnixMillis};
+use crate::{
+    CachePartitionKey, Origin, RequestId, Site, SiteSettings, StoragePartitionKey, UnixMillis,
+};
 
 /// The kind of resource being requested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,6 +70,8 @@ pub struct RequestContext {
     pub is_third_party: bool,
     pub method: RequestMethod,
     pub is_user_initiated: bool,
+    /// What the user chose for the top-level site.
+    pub settings: SiteSettings,
 }
 
 /// Why a request was blocked.
