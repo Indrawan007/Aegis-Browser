@@ -11,7 +11,8 @@ use super::controls::LinePlace;
 use super::floats::FloatingBox;
 use super::white_space::{Piece, expand_item_tabs, pieces};
 use super::{
-    Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, resolve_edges,
+    Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, is_inline_display,
+    resolve_edges,
 };
 use crate::error::LayoutError;
 use crate::text::TextMetrics;
@@ -79,6 +80,12 @@ enum InlineFrag {
         place: LinePlace,
     },
     Space(Space),
+    /// An element that was left out, by its index.
+    LeftOut {
+        index: usize,
+        /// From the place on the line to the place in the content of the parent.
+        distance: Point,
+    },
     Open {
         inline: InlineElement,
         /// False if the element continues from the line above.
@@ -113,6 +120,8 @@ struct InlineRun<'a> {
     available: f32,
     /// Floating boxes that wait for the end of the line.
     floats: Vec<FloatingBox>,
+    /// Blocks that were left out and would start below the line, by their index.
+    blocks: Vec<usize>,
     base_height: f32,
     base_ascent: f32,
     line: InlineLine,
@@ -278,6 +287,8 @@ enum LeafContent {
     },
     /// A box that was laid out at zero.
     Atomic(LayoutBoxId, LinePlace),
+    /// The index of an element that was left out, and [`InlineFrag::LeftOut::distance`].
+    LeftOut(usize, Point),
     /// White space, or the place of an element without content.
     Blank,
 }
@@ -345,6 +356,10 @@ impl LineContent {
                     place,
                 } => (LeafContent::Atomic(box_id, place), level, width),
                 InlineFrag::Space(Space { width, level }) => (LeafContent::Blank, level, width),
+                InlineFrag::LeftOut { index, distance } => {
+                    let level = content.next_level(rtl);
+                    (LeafContent::LeftOut(index, distance), level, 0.0)
+                }
                 InlineFrag::Open { inline, first } => {
                     content.separate(&inline, parent);
                     open.push((content.elements.len(), content.leaves.len()));
@@ -400,13 +415,29 @@ impl LineContent {
         if self.leaves.len() > leaves_before {
             return;
         }
-        let base = if rtl { Level::rtl() } else { Level::ltr() };
         self.leaves.push(LineLeaf {
             content: LeafContent::Blank,
-            level: self.leaves.last().map_or(base, |leaf| leaf.level),
+            level: self.next_level(rtl),
             width: 0.0,
             parent: Some(element),
         });
+    }
+
+    /// The level of a leaf without text, which stays next to the one before it.
+    fn next_level(&self, rtl: bool) -> Level {
+        let base = if rtl { Level::rtl() } else { Level::ltr() };
+        self.leaves.last().map_or(base, |leaf| leaf.level)
+    }
+}
+
+/// The share of the free space on a line that is left of its content.
+pub(super) fn line_alignment(style: &ComputedStyle, rtl: bool) -> f32 {
+    match style.text_align {
+        TextAlign::Center | TextAlign::LegacyCenter => 0.5,
+        TextAlign::Right | TextAlign::LegacyRight => 1.0,
+        TextAlign::Left | TextAlign::LegacyLeft => 0.0,
+        TextAlign::Start | TextAlign::Justify => f32::from(u8::from(rtl)),
+        TextAlign::End => f32::from(u8::from(!rtl)),
     }
 }
 
@@ -435,6 +466,7 @@ impl Builder<'_> {
             left: content.rect.x,
             available: content.rect.width.max(0.0),
             floats: Vec::new(),
+            blocks: Vec::new(),
             base_height: base_metrics
                 .line_height
                 .max(parent_style.font_size.max(0.0)),
@@ -526,6 +558,23 @@ impl Builder<'_> {
                         self.fit_line(&mut run);
                     } else {
                         run.floats.push(float);
+                    }
+                }
+                FlowItem::OutOfFlow { element } => {
+                    let y = run.line.y;
+                    let left_out = self.leave_out(parent, *element, content, parent_style, y)?;
+                    if is_inline_display(self.element_style(*element)?.display) {
+                        let before = run.width_before();
+                        let before = if bidi.rtl { -before } else { before };
+                        run.line.frags.push(InlineFrag::LeftOut {
+                            index: left_out,
+                            distance: Point {
+                                x: before - content.rect.x,
+                                y: -content.rect.y,
+                            },
+                        });
+                    } else if run.line.has_items || run.line.force {
+                        run.blocks.push(left_out);
                     }
                 }
                 FlowItem::InlineStart { element, .. } => {
@@ -694,7 +743,7 @@ impl Builder<'_> {
                         breaks.add_text(last, wraps);
                     }
                 }
-                FlowItem::Float { .. } => {}
+                FlowItem::Float { .. } | FlowItem::OutOfFlow { .. } => {}
                 FlowItem::Atomic { .. }
                 | FlowItem::Element { .. }
                 | FlowItem::Break
@@ -865,13 +914,7 @@ impl Builder<'_> {
         }
 
         let rtl = run.bidi.rtl;
-        let to_right = match run.parent_style.text_align {
-            TextAlign::Center | TextAlign::LegacyCenter => 0.5,
-            TextAlign::Right | TextAlign::LegacyRight => 1.0,
-            TextAlign::Left | TextAlign::LegacyLeft => 0.0,
-            TextAlign::Start | TextAlign::Justify => f32::from(u8::from(rtl)),
-            TextAlign::End => f32::from(u8::from(!rtl)),
-        };
+        let to_right = line_alignment(run.parent_style, rtl);
         // Content that is too wide sticks out at the end of the line.
         let left_over = run.available - line.used;
         let offset = if left_over >= 0.0 {
@@ -898,6 +941,9 @@ impl Builder<'_> {
         self.box_mut(run.parent)?.children.push(line_id);
 
         run.line.y = line.y + line_height;
+        for index in run.blocks.drain(..) {
+            self.set_static_point(index, None, run.line.y - run.content.rect.y);
+        }
         for float in std::mem::take(&mut run.floats) {
             self.place_float(run.parent, run.content, run.parent_style, run.line.y, float)?;
         }
@@ -1009,6 +1055,11 @@ impl Builder<'_> {
                     };
                     self.translate_box(box_id, left + x, top)?;
                     Some(box_id)
+                }
+                LeafContent::LeftOut(index, distance) => {
+                    let place = left + x + distance.x;
+                    self.set_static_point(index, Some(place), line.y + distance.y);
+                    None
                 }
                 LeafContent::Blank => None,
             };

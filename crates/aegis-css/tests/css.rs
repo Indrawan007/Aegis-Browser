@@ -268,7 +268,10 @@ fn media_queries_evaluate_types_ranges_and_preferences() {
         ..MediaContext::default()
     }));
 
-    for text in ["(max-width: calc(1120px - 1px))", "(width <= min(1119px, 100em))"] {
+    for text in [
+        "(max-width: calc(1120px - 1px))",
+        "(width <= min(1119px, 100em))",
+    ] {
         let query = MediaQueryList::parse_str(text).expect("query");
         let matches = |width| {
             query.matches(&MediaContext {

@@ -1613,3 +1613,73 @@ fn widths_can_depend_on_the_content() {
     assert_close(height("limit"), height("max"));
     assert_close(height("min"), 2.0 * height("max"));
 }
+
+#[test]
+fn positioned_elements_without_offsets_stay_where_they_were() {
+    let css = "body, p { margin: 0; font-size: 10px } #box { position: relative; padding: 7px }
+        #field { height: 30px; margin-bottom: 4px } i { position: absolute; width: 20px; height: 6px }
+        .block { display: block } .right { text-align: right } .center { text-align: center }";
+    let place = |content: &str, style: &str| {
+        let html = format!("<!doctype html><body><div id=box style='{style}'>{content}</div>");
+        let (document, _, tree) = layout(&html, css);
+        let rect = rect_for(&document, &tree, "a");
+        (rect.x, rect.y)
+    };
+    let assert_place = |content: &str, style: &str, (x, y): (f32, f32)| {
+        let place = place(content, style);
+        assert!(
+            (place.0 - x).abs() <= 0.05 && (place.1 - y).abs() <= 0.05,
+            "{content} {style}: {place:?}"
+        );
+    };
+
+    // A menu below a field, also if the box around it moves.
+    let field = "<div id=field></div><i id=a class=block></i><div id=field></div>";
+    assert_place(field, "", (7.0, 41.0));
+    assert_place(field, "margin-top: 10px; top: 5px; left: 3px", (10.0, 56.0));
+    assert_place("<div id=field></div><p><i id=a></i></p>", "", (7.0, 41.0));
+    // One offset does not affect the other direction, and margins still count.
+    let menu = "<div id=field></div><i id=a class=block style='left: 0; margin: 2px'></i>";
+    assert_place(menu, "", (2.0, 43.0));
+
+    // On a line, and below it for a block.
+    let (x, y) = place("<span id=t>one</span><i id=a></i> two", "");
+    let (document, _, tree) = layout(
+        "<!doctype html><body><div id=box><span id=a>one</span> two</div>",
+        css,
+    );
+    let text = rect_for(&document, &tree, "a");
+    assert_close(x, text.right());
+    assert!(x > 8.0 && (y - 7.0).abs() <= 0.05);
+    let (x, y) = place("one<i id=a class=block></i> two", "");
+    assert_close(x, 7.0);
+    assert!(y >= 17.0);
+    assert_place("<i id=a></i>", "text-align: center", (400.0, 7.0));
+    assert_place("<i id=a class=block></i>", "direction: rtl", (773.0, 7.0));
+
+    // A flex or grid container aligns it as its only item.
+    let two = "<i id=a></i><p style='height: 26px; width: 30px'></p>";
+    assert_place(two, "display: flex", (7.0, 7.0));
+    let center = "display: flex; align-items: center; justify-content: center";
+    assert_place(two, center, (390.0, 17.0));
+    let end = "display: flex; flex-direction: row-reverse; align-items: flex-end";
+    assert_place(two, end, (773.0, 27.0));
+    assert_place(two, "display: grid; align-items: center", (7.0, 17.0));
+
+    // Table cells move their content.
+    let cell = "<table cellspacing=0 cellpadding=0><tr><td height=46><i id=a class=block></i>\
+        <p style='height: 6px'></p></table>";
+    assert_place(cell, "", (7.0, 27.0));
+}
+
+#[test]
+fn positioned_elements_keep_their_longest_word() {
+    let (document, _, tree) = layout(
+        "<!doctype html><body><div id=box><i id=a>one three</i></div><b id=word>three</b>",
+        "body { margin: 0 } #box { position: relative; width: 10px } #word { float: left }
+         #a { position: absolute; font-weight: bold }",
+    );
+    let width = |id| rect_for(&document, &tree, id).width;
+    assert!(width("word") > 10.0);
+    assert_close(width("a"), width("word"));
+}

@@ -103,6 +103,8 @@ struct PlacedCell {
     min_height: f32,
     baseline: f32,
     align: VerticalAlign,
+    /// Number of elements that were left out of the flow before the cell.
+    first_left_out: usize,
 }
 
 impl Table {
@@ -790,6 +792,9 @@ impl Builder<'_> {
             for child in self.box_ref(placed.id)?.children.clone() {
                 self.translate_box(child, 0.0, top + shift)?;
             }
+            if shift > 0.0 {
+                self.shift_static_points(placed.first_left_out, placed.id, shift);
+            }
             let rect = Rect::new(column_starts[cell.column], top, placed.width, height);
             let PlacedCell { edges, .. } = placed;
             let cell_box = self.box_mut(placed.id)?;
@@ -886,6 +891,7 @@ impl Builder<'_> {
             ),
             None,
         );
+        let first_left_out = self.pending_out_of_flow.len();
         let (id, height, min_height, align) = match &cell.content {
             CellContent::Element(node) => {
                 let style = self.element_style(*node)?;
@@ -920,6 +926,7 @@ impl Builder<'_> {
             min_height: finite_extent(min_height),
             baseline,
             align,
+            first_left_out,
         })
     }
 

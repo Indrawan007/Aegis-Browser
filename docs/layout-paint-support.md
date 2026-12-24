@@ -139,8 +139,11 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
   terhadap viewport dan menjadi root terpisah sehingga tidak ikut tergeser
   scroll viewport. `left`/`right`/`top`/`bottom` dengan `px`/persen
   didukung, termasuk `width`/`height: auto` saat kedua sisi ditentukan.
-  Inset `auto` memakai origin containing block sebagai aproksimasi static
-  position.
+  Jika kedua sisi `auto`, elemen berada di tempat yang akan ia dapat tanpa
+  `position` (static position): di bawah isi sebelumnya untuk block, di dalam
+  baris untuk elemen inline, dan menurut perataan container untuk anak flex/grid.
+  Builder hanya mencatat tempat itu; box-nya disusun paling akhir
+  (`builder/out_of_flow.rs`).
 - `transform` dan `translate` menggeser box beserta subtree setelah layout, dengan
   persentase terhadap ukuran box itu sendiri. Elemen itu juga menjadi containing block
   untuk isi `absolute` dan `fixed`. Putaran, skala, dan `skew` tidak berpengaruh.
@@ -368,8 +371,8 @@ mengklaim konformansi penuh CSS/HTML atau menggantikan pengujian WPT.
 - Belum ada `object-fit`, `tab-size`, `overflow-wrap`, `text-overflow`,
   `vertical-align` untuk teks dan dengan panjang, putaran dan skala `transform`,
   pseudo-element, atau animasi/transition.
-- Static position untuk absolute/fixed dengan inset `auto` belum menghitung
-  posisi flow asli; nilainya memakai origin containing block.
+- Static position untuk `fixed` dihitung terhadap dokumen tanpa scroll, dan tidak
+  mengikuti pergeseran `position: relative` pada elemen inline di sekitarnya.
 - Margin persen yang di-collapse melalui parent dihitung terhadap lebar container
   luar, bukan parent itu sendiri.
 - Gambar hanya PNG, JPEG, dan SVG: belum ada GIF, WebP, `srcset`,
