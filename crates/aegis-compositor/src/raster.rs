@@ -24,6 +24,25 @@ pub struct RasterImage {
 }
 
 impl RasterImage {
+    /// Undo [`Self::to_rgba8`]. Returns `None` if the size does not fit.
+    #[must_use]
+    pub fn from_rgba8(width: u32, height: u32, bytes: &[u8]) -> Option<Self> {
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels.checked_mul(4) != Some(bytes.len() as u64) {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            pixels: bytes
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&[r, g, b, a]| Rgba::new(r, g, b, a))
+                .collect(),
+        })
+    }
+
     #[must_use]
     pub fn width(&self) -> u32 {
         self.width

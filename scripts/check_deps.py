@@ -19,7 +19,7 @@ ALLOWED_AEGIS_DEPENDENCIES = {
     "aegis-core": set(),
     "aegis-ipc": {"aegis-core"},
     "aegis-security": {"aegis-core"},
-    # Application that wires the whole engine together in one process.
+    # Application that wires the whole engine together in two processes.
     "aegis-snapshot": {
         "aegis-browser",
         "aegis-compositor",
@@ -27,6 +27,7 @@ ALLOWED_AEGIS_DEPENDENCIES = {
         "aegis-css",
         "aegis-dom",
         "aegis-html",
+        "aegis-ipc",
         "aegis-layout",
         "aegis-network",
         "aegis-privacy",

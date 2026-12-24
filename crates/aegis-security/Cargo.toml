@@ -8,6 +8,9 @@ description = "Capabilities, resource limits, and sandbox contracts for Aegis"
 
 [dependencies]
 aegis-core.workspace = true
+libc.workspace = true
+rustix.workspace = true
+seccompiler.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

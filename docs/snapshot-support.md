@@ -23,9 +23,19 @@ ber-policy, JavaScript, dan renderer.
 
 ## Keamanan dan privasi
 
-- Semua berjalan dalam **satu proses tanpa sandbox OS**. Sesuai
-  `docs/security-policy.md`, program gagal tertutup. Hanya build debug yang
+- Program memakai **dua proses**. Proses utama memegang jaringan, cookie, policy, dan
+  file PNG. Proses halaman mengurai HTML dan CSS, menjalankan skrip, men-decode gambar, dan
+  menggambar. Ia hanya bisa meminta ke proses utama, yang memeriksa setiap permintaan.
+- Proses halaman berada di **sandbox Linux** (`no_new_privs`, seccomp, rlimit) sebelum
+  menerima isi halaman. Membuka file, memakai jaringan, menjalankan program, mengirim sinyal ke proses
+  lain, dan membuat memori yang dapat dieksekusi ditolak. Memorinya paling banyak 4 GiB, dan
+  variabel lingkungan tidak diteruskan.
+- Jika sandbox tidak dapat dipasang, tidak ada yang dimuat. Hanya build debug yang
   menerima `--no-sandbox`, dan program menampilkan peringatan.
+- Yang belum ada: namespace dan cgroup, batas waktu untuk proses halaman, dan proses
+  terpisah untuk setiap situs. Halaman yang berhasil mengambil alih prosesnya dapat membaca
+  file situs lain yang dimuat ke halaman itu (tanpa cookie situs tersebut), termasuk dari
+  jaringan lokal, walaupun CORS melarang skrip biasa membacanya.
 - Setiap request, termasuk skrip, stylesheet, dan gambar, melewati `aegis-privacy`.
 - Pelacak umum diblokir di situs milik pihak lain, sebelum ada koneksi. Daftarnya ada
   di `crates/aegis-privacy/src/trackers.txt`; tambah lewat `--block`, kecualikan lewat

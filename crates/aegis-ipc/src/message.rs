@@ -23,6 +23,13 @@ pub enum IpcError {
     #[error("codec error: {0}")]
     Codec(#[from] postcard::Error),
 
+    #[error("payload exceeds maximum size: {actual} > {max}")]
+    PayloadTooLarge { actual: u64, max: u64 },
+
+    /// The other process ended or closed its side.
+    #[error("connection lost: {0}")]
+    Closed(#[from] std::io::Error),
+
     #[error("invalid protocol hello: {reason}")]
     InvalidHello { reason: &'static str },
 }

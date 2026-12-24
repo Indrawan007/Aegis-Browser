@@ -14,8 +14,8 @@ Status saat ini: **Phase 4 library selesai; Phase 5 (M5) storage foundation
 dimulai**. `aegis-js`, `aegis-webapi`, dan `aegis-network` sudah berupa library
 dengan test. `aegis-storage` menambahkan SQLite storage terpartisi
 (cookie/localStorage/permission/privacy event) sebagai library; belum ada
-service proses/browser broker end-to-end, browser desktop, sandboxed process,
-GPU/wgpu backend, atau policy engine penuh.
+browser desktop, proses terpisah per situs, GPU/wgpu backend, atau policy engine penuh.
+`aegis-snapshot` sudah merender halaman di proses terpisah dalam sandbox Linux.
 Cakupan parser didokumentasikan di `docs/html-support.md`; CSS/style di
 `docs/css-support.md`; layout/paint/renderer di
 `docs/layout-paint-support.md`; JS/Web API subset di
@@ -25,8 +25,8 @@ storage subset di `docs/storage-support.md`.
 Crate workspace:
 
 - `crates/aegis-core` — ID, geometry, origin/site, policy DTO.
-- `crates/aegis-ipc` — pesan IPC bertipe dan codec frame berbatas.
-- `crates/aegis-security` — capability, resource limit, trait sandbox.
+- `crates/aegis-ipc` — pesan IPC bertipe, codec frame berbatas, dan channel antarproses.
+- `crates/aegis-security` — capability, resource limit, dan sandbox Linux (seccomp) untuk renderer.
 - `crates/aegis-dom` — arena DOM generasional, mutasi, event target dasar.
 - `crates/aegis-html` — tokenizer dan tree builder HTML inkremental.
 - `crates/aegis-css` — tokenizer, parser, selector/media AST, tipe nilai CSS.
@@ -53,15 +53,16 @@ Crate workspace:
 ## Mencoba: URL menjadi PNG
 
 ```sh
-cargo run -p aegis-snapshot -- --no-sandbox https://example.com halaman.png
+cargo run -p aegis-snapshot -- https://example.com halaman.png
 ```
 
 Pelacak umum diblokir secara bawaan. Opsi: `--width`, `--height`, `--full-page`,
 `--block <domain>` untuk memblokir domain lain beserta subdomainnya, dan
 `--allow <domain>` untuk pengecualian. Lihat `docs/snapshot-support.md`.
 
-**Belum ada sandbox OS.** Karena itu program menolak berjalan kecuali pada build
-debug dengan `--no-sandbox`. Gunakan hanya untuk halaman yang Anda percaya.
+Isi halaman diproses di proses terpisah dalam **sandbox Linux**: tanpa akses ke file,
+jaringan, atau program lain. Jika sandbox tidak dapat dipasang, program menolak
+berjalan. `--no-sandbox` hanya ada di build debug. Ini masih eksperimental dan belum diaudit.
 
 ## Verifikasi
 
@@ -69,6 +70,7 @@ debug dengan `--no-sandbox`. Gunakan hanya untuk halaman yang Anda percaya.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test --release -p aegis-security -p aegis-snapshot
 python3 scripts/check_deps.py
 ```
 

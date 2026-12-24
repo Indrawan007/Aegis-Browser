@@ -13,6 +13,7 @@ aegis-core.workspace = true
 aegis-css.workspace = true
 aegis-dom.workspace = true
 aegis-html.workspace = true
+aegis-ipc.workspace = true
 aegis-layout.workspace = true
 aegis-network.workspace = true
 aegis-privacy.workspace = true

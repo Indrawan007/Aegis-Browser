@@ -46,8 +46,11 @@ aegis-storage = { path = "crates/aegis-storage" }
 aegis-style = { path = "crates/aegis-style" }
 aegis-text = { path = "crates/aegis-text" }
 aegis-webapi = { path = "crates/aegis-webapi" }
+libc = "0.2"
 postcard = { version = "1.1", features = ["alloc"] }
 psl = "2.1"
+rustix = { version = "1.1", features = ["process"] }
+seccompiler = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 unicode-bidi = "0.3.18"

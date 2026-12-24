@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use aegis_core::Url;
-use aegis_security::{SandboxProfile, UnsupportedSandbox, fail_closed_if_unavailable};
-use aegis_snapshot::{SnapshotOptions, encode_png, snapshot};
+use aegis_snapshot::{
+    NO_SANDBOX_ARG, PAGE_PROCESS_ARG, SnapshotOptions, encode_png, run_page_process, snapshot,
+};
 
 const USAGE: &str = "\
 Usage: aegis-snapshot [OPTIONS] <URL> <OUTPUT.png>
@@ -21,20 +22,23 @@ Options:
   --no-sandbox       Debug builds only: run page content without an OS sandbox
   -h, --help         Show this help";
 
-/// Deeply nested pages recurse through layout and script execution, which can
-/// exceed the main thread's stack on some platforms.
-const STACK_BYTES: usize = 64 * 1024 * 1024;
-
 #[derive(Debug)]
 struct Args {
     url: Url,
     output: PathBuf,
     options: SnapshotOptions,
-    no_sandbox: bool,
 }
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().is_some_and(|arg| arg == PAGE_PROCESS_ARG) {
+        let sandbox = raw.get(1).is_none_or(|arg| arg != NO_SANDBOX_ARG);
+        return if run_page_process(sandbox) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if raw.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
@@ -46,15 +50,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let worker = std::thread::Builder::new()
-        .stack_size(STACK_BYTES)
-        .spawn(move || run(&args));
-    let result = match worker.map(std::thread::JoinHandle::join) {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("rendering failed unexpectedly".to_owned()),
-        Err(error) => Err(format!("could not start the render thread: {error}")),
-    };
-    match result {
+    match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {}", printable(&message));
@@ -64,7 +60,9 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), String> {
-    require_sandbox(args.no_sandbox)?;
+    if !args.options.sandbox && cfg!(debug_assertions) {
+        eprintln!("warning: page content runs WITHOUT a sandbox; use trusted pages only");
+    }
     let page = snapshot(&args.url, &args.options).map_err(|error| error.to_string())?;
     for line in &page.console {
         eprintln!("console: {}", printable(line));
@@ -85,26 +83,9 @@ fn run(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse to load web content without a sandbox, as `docs/security-policy.md`
-/// requires. Only debug builds can opt out, and they say so.
-fn require_sandbox(no_sandbox: bool) -> Result<(), String> {
-    match fail_closed_if_unavailable(&UnsupportedSandbox, SandboxProfile::Renderer) {
-        Ok(()) => Ok(()),
-        Err(_) if cfg!(debug_assertions) && no_sandbox => {
-            eprintln!("warning: page content runs WITHOUT a sandbox; use trusted pages only");
-            Ok(())
-        }
-        Err(error) if cfg!(debug_assertions) => Err(format!(
-            "{error}; pass --no-sandbox to run trusted pages anyway"
-        )),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 fn parse_args(raw: Vec<String>) -> Result<Args, String> {
     let mut options = SnapshotOptions::default();
     let mut positional = Vec::new();
-    let mut no_sandbox = false;
     let mut raw = raw.into_iter();
     while let Some(arg) = raw.next() {
         let mut value = || raw.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -114,7 +95,7 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
             "--block" => options.blocked_domains.push(value()?),
             "--allow" => options.allowed_domains.push(value()?),
             "--full-page" => options.full_page = true,
-            "--no-sandbox" => no_sandbox = true,
+            NO_SANDBOX_ARG => options.sandbox = false,
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
             _ => positional.push(arg),
         }
@@ -125,7 +106,6 @@ fn parse_args(raw: Vec<String>) -> Result<Args, String> {
         url: Url::parse(&url).map_err(|error| format!("invalid URL `{url}`: {error}"))?,
         output: PathBuf::from(output),
         options,
-        no_sandbox,
     })
 }
 
@@ -174,7 +154,7 @@ mod tests {
         assert_eq!(args.options.blocked_domains, ["a.example", "b.example"]);
         assert_eq!(args.options.allowed_domains, ["c.example"]);
         assert!(args.options.full_page);
-        assert!(!args.no_sandbox);
+        assert!(args.options.sandbox);
     }
 
     #[test]
