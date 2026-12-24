@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{StdinLock, StdoutLock};
 use std::rc::Rc;
 
-use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
+use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage, RasterPart};
 use aegis_core::{FetchRequest, FetchResponse, Url};
 use aegis_dom::{Document, DomError, NodeId, NodeKind};
 use aegis_html::{HtmlError, parse_document, parse_document_with_scripts};
@@ -89,7 +89,7 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
     let result = OpenPage::render(&page, &html, &browser);
     let mut page = match result.and_then(|page| Ok((page.picture()?, page))) {
         Ok((image, mut page)) => {
-            page.answer(Some(&image))?;
+            page.answer(&Picture::Whole(image))?;
             page
         }
         Err(error) => return browser.borrow_mut().fail(&error),
@@ -117,7 +117,7 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
                     browser.is_fresh.clear();
                 }
                 match page.act(action, elapsed_ms.into()) {
-                    Ok(image) => page.answer(image.as_ref())?,
+                    Ok(picture) => page.answer(&picture)?,
                     Err(error) => return browser.borrow_mut().fail(&error),
                 }
             }
@@ -132,6 +132,13 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
             _ => return Ok(()),
         }
     }
+}
+
+/// What the browser has to know about the look of a page.
+enum Picture {
+    Same,
+    Part(RasterPart),
+    Whole(RasterImage),
 }
 
 type BrowserChannel = Channel<StdinLock<'static>, StdoutLock<'static>>;
@@ -468,6 +475,7 @@ impl OpenPage {
         if page.full_page {
             open.grow(viewport)?;
         }
+        open.surface.animate();
         browser.borrow_mut().is_open = true;
         Ok(open)
     }
@@ -510,12 +518,12 @@ impl OpenPage {
         result
     }
 
-    /// Do what the user wants and what is due. Returns the image if it changed.
+    /// Do what the user wants and what is due. Returns what changed.
     fn act(
         &mut self,
         action: Action,
         elapsed_ms: u64,
-    ) -> Result<Option<RasterImage>, RenderFailure> {
+    ) -> Result<Picture, RenderFailure> {
         self.surface.allow_layouts();
         self.surface.pass_time(elapsed_ms);
         // The time passed before the action, so that scripts measure right.
@@ -547,11 +555,15 @@ impl OpenPage {
         self.with_scripts(|context| context.run_due_timers(MAX_TIMER_CALLBACKS_PER_STEP))?;
         self.finish_fetches();
         let has_changed = self.update()?;
-        Ok(if has_changed {
-            Some(self.picture()?)
-        } else {
-            None
-        })
+        let moved = self.surface.animate();
+        if has_changed {
+            return Ok(Picture::Whole(self.picture()?));
+        }
+        let Some(area) = moved else {
+            return Ok(Picture::Same);
+        };
+        let part = self.surface.renderer.rasterize_part(area)?;
+        Ok(Picture::Part(part))
     }
 
     fn picture(&self) -> Result<RasterImage, RenderFailure> {
@@ -670,7 +682,7 @@ impl OpenPage {
     }
 
     /// Tell the browser that everything is done.
-    fn answer(&mut self, image: Option<&RasterImage>) -> Result<(), IpcError> {
+    fn answer(&mut self, picture: &Picture) -> Result<(), IpcError> {
         let timer = self.context.next_timer_ms();
         let continue_ms = if self.has_work() { Some(0) } else { timer };
         self.navigations.extend(self.context.take_navigations());
@@ -704,8 +716,19 @@ impl OpenPage {
         for line in &warnings {
             channel.send(&PageToBrowser::Warning(shorten(line)), &[])?;
         }
-        let Some(image) = image else {
-            return channel.send(&PageToBrowser::Unchanged(wishes), &[]);
+        let image = match picture {
+            Picture::Same => return channel.send(&PageToBrowser::Unchanged(wishes), &[]),
+            Picture::Part(RasterPart { left, top, image }) => {
+                let message = PageToBrowser::Moved {
+                    left: *left,
+                    top: *top,
+                    width: image.width(),
+                    height: image.height(),
+                    wishes,
+                };
+                return channel.send(&message, &image.to_rgba8());
+            }
+            Picture::Whole(image) => image,
         };
         let message = PageToBrowser::Rendered {
             width: image.width(),

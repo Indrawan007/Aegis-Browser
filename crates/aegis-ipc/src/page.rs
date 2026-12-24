@@ -363,6 +363,15 @@ pub enum PageToBrowser {
         view: PageView,
         wishes: PageWishes,
     },
+    /// The answer to `Continue` if only these pixels are other ones, because an image
+    /// moves. The payload is like that of `Rendered`.
+    Moved {
+        left: u32,
+        top: u32,
+        width: u32,
+        height: u32,
+        wishes: PageWishes,
+    },
     /// The answer to `Continue` if the page still looks the same.
     Unchanged(PageWishes),
     /// The answer to `FindLink`. The address can have any scheme.

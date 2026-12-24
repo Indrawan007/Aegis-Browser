@@ -88,6 +88,34 @@ fn open_pages_cannot_choose_their_size() {
 }
 
 #[test]
+fn open_pages_cannot_paint_outside_of_the_picture() {
+    let moved = |left, top, width, height| PageToBrowser::Moved {
+        left,
+        top,
+        width,
+        height,
+        wishes: PageWishes::default(),
+    };
+    let mut page = open("moved", &[(moved(0, 0, 1, 1), &[7; 4])]);
+    assert!(page.run().unwrap());
+    assert_eq!(page.image.to_rgba8(), [7; 4]);
+    for (index, (message, pixels)) in [
+        (moved(1, 0, 1, 1), &[0; 4][..]),
+        (moved(0, u32::MAX, 1, 1), &[0; 4]),
+        (moved(0, 0, 2, 1), &[0; 8]),
+        (moved(0, 0, 0, 0), &[]),
+        (moved(0, 0, 1, 1), &[0; 8]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut page = open(&format!("moved{index}"), &[(message, pixels)]);
+        let result = page.run();
+        assert!(matches!(result, Err(PageError::Protocol)), "{result:?}");
+    }
+}
+
+#[test]
 fn open_pages_cannot_pretend_to_be_others() {
     let answer = |url: &str| {
         let url = Url::parse(url).unwrap();

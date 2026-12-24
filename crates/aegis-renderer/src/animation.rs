@@ -144,7 +144,10 @@ fn open(file: &Arc<[u8]>, format: ImageFormat) -> ImageResult<Option<Opened>> {
         ImageFormat::WebP => {
             let mut decoder = WebPDecoder::new(reader)?;
             // The picture that is there already is turned. Nobody makes such files.
-            let is_turned = !matches!(decoder.orientation(), Ok(Orientation::NoTransforms) | Err(_));
+            let is_turned = !matches!(
+                decoder.orientation(),
+                Ok(Orientation::NoTransforms) | Err(_)
+            );
             let pixels = pixels_of(&decoder);
             let Some(pixels) = pixels.filter(|_| decoder.has_animation() && !is_turned) else {
                 return Ok(None);

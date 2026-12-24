@@ -87,10 +87,7 @@ pub fn load_image(bytes: &[u8], max_pixels: u64) -> Result<LoadedImage, ImageErr
 pub fn decode_image(bytes: &[u8], max_pixels: u64) -> Result<ImageBitmap, ImageError> {
     let format = match image::guess_format(bytes) {
         Ok(
-            format @ (ImageFormat::Png
-            | ImageFormat::Jpeg
-            | ImageFormat::WebP
-            | ImageFormat::Gif),
+            format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif),
         ) => format,
         _ => return Err(ImageError::UnsupportedFormat),
     };

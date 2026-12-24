@@ -2,12 +2,13 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use aegis_compositor::{DisplayItem, ImageBitmap, Rgba, decode_frame, encode_frame};
+use aegis_core::Rect;
 use aegis_dom::{Document, Focus, TextSelection};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, Viewport};
 use aegis_renderer::{
-    Animation, CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer, decode_image,
-    load_image, render_html,
+    Animation, CursorMove, ImageError, LinkedStylesheet, LoadedImage, RenderError, Renderer,
+    decode_image, load_image, render_html,
 };
 use aegis_text::{FontFamily, Typeface};
 use image::{ImageFormat, RgbImage};
@@ -664,25 +665,61 @@ fn only_visible_bitmaps_move() {
         20.0,
         50.0,
     );
-    let color = |value| Arc::new(ImageBitmap::from_rgba8(1, 1, &value).expect("bitmap"));
+    let color = |value: [u8; 4]| Arc::new(ImageBitmap::from_rgba8(1, 1, &value).expect("bitmap"));
     let (old, new) = (color([255, 0, 0, 255]), color([0, 255, 0, 255]));
     let document = renderer.document().expect("document");
     let [first, second] = ["a", "b"].map(|id| document.get_element_by_id(id).expect("image"));
     renderer.set_image(first, Arc::clone(&old));
     renderer.set_image(second, Arc::clone(&new));
     renderer.render().expect("render");
-    let visible: Vec<_> = renderer.visible_bitmaps().cloned().collect();
-    assert!(visible.len() == 1 && Arc::ptr_eq(&visible[0], &old));
+    let visible: Vec<_> = renderer.visible_bitmaps().collect();
+    assert!(visible.len() == 1 && Arc::ptr_eq(visible[0].0, &old));
 
-    renderer.replace_bitmap(&old, &color([0, 0, 255, 255]));
+    let area = visible[0].1;
+    drop(visible);
+    let blue = color([0, 0, 255, 255]);
+    renderer.replace_bitmap(&old, &blue);
     assert!(!renderer.needs_render());
     let image = renderer.rasterize().expect("raster");
     assert_eq!(image.pixel(5, 5), Some(Rgba::new(0, 0, 255, 255)));
+    let mut before = image.clone();
+    renderer.replace_bitmap(&blue, &old);
+    let part = renderer.rasterize_part(area).expect("raster");
+    assert_eq!((part.left, part.top), (0, 0));
+    assert!((10..13).contains(&part.image.width()) && (10..13).contains(&part.image.height()));
+    assert!(before.replace(&part));
+    assert_eq!(before, renderer.rasterize().expect("raster"));
 
     renderer.scroll_viewport_to(0.0, 100.0);
     renderer.render().expect("render");
     let visible: Vec<_> = renderer.visible_bitmaps().collect();
-    assert!(visible.len() == 1 && Arc::ptr_eq(visible[0], &new));
+    assert!(visible.len() == 1 && Arc::ptr_eq(visible[0].0, &new));
+}
+
+#[test]
+fn parts_look_like_the_whole_picture() {
+    let page = renderer(
+        "<!doctype html><h1>Some <u>text</u></h1><div id=a>in a <b>group</b></div>\
+         <svg width=20 height=20><circle cx=10 cy=10 r=9 fill=red /></svg>",
+        "* { margin: 3.3px } #a { opacity: 0.5; background: lime; overflow: hidden }",
+        120.0,
+        110.0,
+    );
+    let whole = page.rasterize().expect("raster");
+    for (x, y, width, height) in [
+        (0.0, 0.0, 120.0, 110.0),
+        (17.5, 11.2, 40.1, 60.0),
+        (100.0, 90.0, 50.0, 50.0),
+        (31.0, 49.0, 1.0, 1.0),
+    ] {
+        let part = page.rasterize_part(Rect::new(x, y, width, height));
+        let part = part.expect("raster");
+        let mut both = whole.clone();
+        assert!(both.replace(&part));
+        assert_eq!(both, whole, "{x} {y}");
+    }
+    let outside = page.rasterize_part(Rect::new(120.0, 0.0, 5.0, 5.0));
+    assert!(outside.is_err());
 }
 
 #[test]

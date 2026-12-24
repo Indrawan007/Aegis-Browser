@@ -34,8 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use aegis_compositor::{
-    CompositorFrame, ImageBitmap, ImageStore, RasterImage, Rgba, SoftwareRasterizer,
-    visible_images,
+    CompositorFrame, ImageBitmap, ImageStore, RasterImage, RasterPart, Rgba, SoftwareRasterizer, visible_images,
 };
 use aegis_core::{Point, Rect};
 use aegis_css::MediaContext;
@@ -243,10 +242,13 @@ impl Renderer {
         }
     }
 
-    /// The bitmaps that can be seen in the last frame.
-    pub fn visible_bitmaps(&self) -> impl Iterator<Item = &Arc<ImageBitmap>> {
+    /// The bitmaps that can be seen in the last frame, and where. One can be in several
+    /// places.
+    pub fn visible_bitmaps(&self) -> impl Iterator<Item = (&Arc<ImageBitmap>, Rect)> {
         let visible = self.frame.as_ref().map(visible_images).unwrap_or_default();
-        visible.into_iter().filter_map(|id| self.images.get(&id))
+        visible
+            .into_iter()
+            .filter_map(|(id, area)| Some((self.images.get(&id)?, area)))
     }
 
     /// Show `new` in all places where `old` is. It must have the same size, so that
@@ -544,6 +546,12 @@ impl Renderer {
     pub fn rasterize(&self) -> Result<RasterImage, RenderError> {
         let frame = self.frame.as_ref().ok_or(RenderError::NoFrame)?;
         Ok(SoftwareRasterizer::new().rasterize_with_images(frame, &self.images)?)
+    }
+
+    /// Rasterize only the pixels that `area` touches.
+    pub fn rasterize_part(&self, area: Rect) -> Result<RasterPart, RenderError> {
+        let frame = self.frame.as_ref().ok_or(RenderError::NoFrame)?;
+        Ok(SoftwareRasterizer::new().rasterize_part(frame, &self.images, area)?)
     }
 
     /// Scroll a scroll container identified by its DOM element. Returns false

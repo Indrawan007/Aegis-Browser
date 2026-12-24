@@ -8,7 +8,7 @@ t() { echo "$1: $(xdotool getactivewindow getwindowname 2>&1)"; import -window r
 k() { xdotool key --delay 60 "$@"; sleep 0.5; }
 c() { xdotool mousemove $1 $2; sleep 0.3; xdotool click 1; sleep 1.2; }
 max() { sleep 4; wmctrl -r :ACTIVE: -b add,maximized_vert,maximized_horz; sleep 2; }
-cpu() { ps -eo pid,args | grep '[a]egis-desktop' | awk '{print $1}' > p; a=$(cat $(sed 's|.*|/proc/&/stat|' p) | awk '{s+=$14+$15} END{print s}'); sleep 5; b=$(cat $(sed 's|.*|/proc/&/stat|' p) | awk '{s+=$14+$15} END{print s}'); echo "$1: $(( (b-a)/5 ))% of a core, $(cat $(sed 's|.*|/proc/&/status|' p) | awk '/VmRSS/{printf "%d MB ",$2/1024}')"; }
+cpu() { ps -eo pid,args | grep '[a]egis-desktop' | awk '{print $1}' > p; a=$(cat $(sed 's|.*|/proc/&/stat|' p) | awk '{s+=$14+$15} END{print s}'); sleep 5; b=$(cat $(sed 's|.*|/proc/&/stat|' p) | awk '{s+=$14+$15} END{print s}'); echo "$1: $(( (b-a)/5 ))% of a core; $(top -b -H -d 3 -n 2 -w 200 | awk '/^top/{n++} n==2 && /aegis|llvmpipe/ && $9>0.5{print $NF, $9}' | sort | head -8 | tr '\n' ' '), $(cat $(sed 's|.*|/proc/&/status|' p) | awk '/VmRSS/{printf "%d MB ",$2/1024}')"; }
 $B --profile /tmp/p1 localhost:8000/moving.html > win.log 2>&1 &
 P=$!
 max; t 1; sleep 0.4; t 2; cpu "moving page"; k End; sleep 1; cpu "scrolled away"; k Home; sleep 1; cpu "back"; k ctrl+t; sleep 1; cpu "in a hidden tab"

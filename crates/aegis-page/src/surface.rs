@@ -130,6 +130,12 @@ impl Surface {
         self.clock_ms += elapsed_ms;
     }
 
+    /// Let the visible images show the frames that are due. Returns where they are.
+    /// Nothing else of the picture changes.
+    pub(crate) fn animate(&mut self) -> Option<Rect> {
+        self.images.animate(self.clock_ms, &mut self.renderer)
+    }
+
     /// Time until a visible image shows its next frame.
     pub(crate) fn next_frame_ms(&self) -> Option<u64> {
         let due = self.images.next_frame()?;
@@ -339,7 +345,6 @@ impl Surface {
             }
         }
         has_changed |= self.renderer.render()?.did_work();
-        has_changed |= self.images.animate(self.clock_ms, &mut self.renderer);
         Ok(has_changed)
     }
 }
@@ -486,7 +491,7 @@ impl Motion {
         if due <= now {
             due = now + self.wait.unwrap_or_default();
         }
-        self.due = Some(due).filter(|_| !self.is_over);
+        self.due = (!self.is_over).then_some(due);
         frame?.into_bitmap()
     }
 
@@ -537,12 +542,10 @@ impl ImageCache {
         if let Some(known) = self.loaded.get(&url) {
             return known.image.clone();
         }
-        let image = browser
-            .image(url.clone())
-            .and_then(|bytes| {
-                let image = load_image(&bytes, self.pixels_left).map_err(LoadError::new)?;
-                Ok((image, bytes))
-            });
+        let image = browser.image(url.clone()).and_then(|bytes| {
+            let image = load_image(&bytes, self.pixels_left).map_err(LoadError::new)?;
+            Ok((image, bytes))
+        });
         let (image, file) = match image {
             Ok((image, file)) => (Ok(image), file),
             Err(error) => (Err(error), Vec::new()),
@@ -597,34 +600,38 @@ impl ImageCache {
         }
     }
 
-    /// Let the visible images show the frames that are due. Returns whether one did.
-    fn animate(&mut self, now: u64, renderer: &mut Renderer) -> bool {
+    /// See [`Surface::animate`].
+    fn animate(&mut self, now: u64, renderer: &mut Renderer) -> Option<Rect> {
         if self.loaded.values().all(|cached| cached.motion.is_none()) {
-            return false;
+            return None;
         }
-        let visible: HashSet<_> = renderer.visible_bitmaps().map(Arc::as_ptr).collect();
-        let mut has_changed = false;
+        let mut visible = HashMap::new();
+        for (bitmap, area) in renderer.visible_bitmaps() {
+            let all = visible.entry(Arc::as_ptr(bitmap)).or_insert(area);
+            *all = around(*all, area);
+        }
+        let mut changed: Option<Rect> = None;
         for cached in self.loaded.values_mut() {
             let (Some(LoadedImage::Bitmap(bitmap)), Some(motion)) =
                 (&mut cached.image, &mut cached.motion)
             else {
                 continue;
             };
-            if !visible.contains(&Arc::as_ptr(bitmap)) {
+            let Some(&area) = visible.get(&Arc::as_ptr(bitmap)) else {
                 motion.due = None;
                 continue;
-            }
+            };
             if let Some(next) = motion.advance(now) {
                 let next = Arc::new(next);
                 renderer.replace_bitmap(bitmap, &next);
                 *bitmap = next;
-                has_changed = true;
+                changed = Some(changed.map_or(area, |all| around(all, area)));
             }
             if motion.is_over {
                 cached.motion = None;
             }
         }
-        has_changed
+        changed
     }
 
     /// When a visible image shows its next frame.
@@ -645,6 +652,13 @@ impl ImageCache {
         let pixels: u64 = self.loaded.values().map(|image| image.pixels).sum();
         self.pixels_left = MAX_IMAGE_PIXELS.saturating_sub(pixels);
     }
+}
+
+/// The smallest rectangle with both others inside.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let (right, bottom) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 fn image_source(document: &Document, node: NodeId) -> Option<&str> {

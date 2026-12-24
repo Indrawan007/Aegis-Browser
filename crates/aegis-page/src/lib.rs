@@ -39,7 +39,7 @@ use aegis_privacy::PrivacyConfig;
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
 use aegis_storage::{StorageConfig, StorageService};
 
-use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
+use browser::{Answer, Output, PageLoader, PageProcess, Picture, serve_page};
 pub use browser::{BlockedTrackers, Stopper};
 pub use process::run_page_process;
 pub use site_data::TabStorage;
@@ -335,9 +335,11 @@ impl Session {
         process
             .channel
             .send(&BrowserToPage::Render(page), &response.body)?;
-        let mut answer = serve_page(&mut process.channel, &mut loader, &mut output)?;
+        let answer = serve_page(&mut process.channel, &mut loader, &mut output)?;
         loader.set_open();
-        let (image, view) = answer.picture.take().ok_or(PageError::Protocol)?;
+        let Picture::Whole(image, view) = answer.picture else {
+            return Err(PageError::Protocol);
+        };
         let now = Instant::now();
         let mut page = Page {
             process,
@@ -543,9 +545,15 @@ impl Page {
         let channel = &mut self.process.channel;
         channel.send(&message, &[])?;
         let Answer { picture, wishes } = serve_page(channel, &mut self.loader, &mut self.output)?;
-        let has_changed = picture.is_some();
-        if let Some((image, view)) = picture {
-            (self.image, self.view) = (image, view);
+        let has_changed = !matches!(picture, Picture::Same);
+        match picture {
+            Picture::Same => {}
+            Picture::Part(part) => {
+                if !self.image.replace(&part) {
+                    return Err(PageError::Protocol);
+                }
+            }
+            Picture::Whole(image, view) => (self.image, self.view) = (image, view),
         }
         self.check_image()?;
         if wishes.copied.is_some() && !is_copy {
