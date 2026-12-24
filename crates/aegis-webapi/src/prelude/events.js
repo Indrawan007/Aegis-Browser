@@ -127,7 +127,7 @@ const MouseEvent = defineEvent('MouseEvent', UIEvent, {
   ...modifiers, button: 0, buttons: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0, offsetX: 0,
   offsetY: 0, screenX: 0, screenY: 0, movementX: 0, movementY: 0, relatedTarget: null,
 });
-defineEvent('PointerEvent', MouseEvent, { pointerId: 0, pointerType: '', isPrimary: false });
+const PointerEvent = defineEvent('PointerEvent', MouseEvent, { pointerId: 0, pointerType: '', isPrimary: false });
 defineEvent('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 defineEvent('KeyboardEvent', UIEvent, {
   ...modifiers, key: '', code: '', location: 0, repeat: false, isComposing: false, keyCode: 0,
@@ -137,10 +137,11 @@ defineEvent('InputEvent', UIEvent, { data: null, inputType: '', isComposing: fal
 defineEvent('MessageEvent', Event, { data: null, origin: '', source: null });
 defineEvent('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
 defineEvent('HashChangeEvent', Event, { oldURL: '', newURL: '' });
-defineEvent('PopStateEvent', Event, { state: null });
+const PopStateEvent = defineEvent('PopStateEvent', Event, { state: null });
 defineEvent('StorageEvent', Event, {
   key: null, oldValue: null, newValue: null, url: '', storageArea: null,
 });
+const MediaQueryListEvent = defineEvent('MediaQueryListEvent', Event, { media: '', matches: false });
 const PageTransitionEvent = defineEvent('PageTransitionEvent', Event, { persisted: false });
 defineEvent('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '' });
 defineEvent('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '' });
@@ -192,6 +193,9 @@ class EventTarget {
 
   dispatchEvent(event) {
     if (!(event instanceof Event)) throw new TypeError('dispatchEvent expects an Event');
+    if (this instanceof Element && event.type === 'click' && event instanceof MouseEvent) {
+      return clickOn(this, event);
+    }
     return dispatch(this ?? globalThis, event);
   }
 }
@@ -242,12 +246,16 @@ const dispatch = (target, event) => {
   return !state.prevented;
 };
 
-/** Send an event that comes from the browser. */
-const fire = (target, type, init, EventClass = Event) => {
+/** Create an event that comes from the browser. */
+const createTrusted = (type, init, EventClass = Event) => {
   const event = new EventClass(type, init);
   stateOf(event).trusted = true;
-  return dispatch(target, event);
+  return event;
 };
+
+const fire = (target, type, init, EventClass) => (
+  dispatch(target, createTrusted(type, init, EventClass))
+);
 
 /** Event target -> event type -> `{ handler }` for `onclick` and the like. */
 const handlers = new WeakMap();

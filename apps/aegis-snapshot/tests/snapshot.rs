@@ -5,11 +5,13 @@ use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aegis_compositor::Rgba;
 use aegis_core::Url;
-use aegis_page::{Page, PageError, PageSize, Session, SessionOptions, Stopper, ViewChange};
+use aegis_page::{
+    Navigation, Page, PageError, PageSize, Session, SessionOptions, Stopper, ViewChange,
+};
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
 
 const RED: Rgba = Rgba::new(255, 0, 0, 255);
@@ -774,4 +776,155 @@ fn pages_of_a_session_share_cookies() {
     assert_eq!(title(&shared), "new");
     assert_eq!(title(&shared), "again");
     assert_eq!(title(&session()), "new");
+}
+
+/// Let a page run until something is true.
+fn run_until(page: &mut Page, mut is_done: impl FnMut(&Page) -> bool) {
+    let start = Instant::now();
+    while !is_done(page) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{:?} {:?}",
+            page.console(),
+            page.warnings()
+        );
+        let wait = page.next_run().expect("something to wait for");
+        std::thread::sleep(wait);
+        page.run().expect("page");
+    }
+}
+
+#[test]
+fn open_pages_stay_alive() {
+    let server = Server::start(vec![
+        (
+            "/",
+            "text/html",
+            "<html><head><style>body { margin: 0 } div, img { display: block; height: 20px }
+             .on { background: #00ff00 }</style></head>
+             <body><div id=timer></div><div id=fetch></div><div id=file></div><div id=late></div>
+             <script>
+             const turn = (id) => { document.getElementById(id).className = 'on'; };
+             const start = performance.now();
+             setTimeout(() => {
+               turn('timer');
+               console.log(performance.now() - start >= 1400 ? 'on time' : 'early');
+               fetch('data').then((response) => response.text()).then(turn);
+               const style = document.createElement('link');
+               style.rel = 'stylesheet';
+               style.href = 'late.css';
+               style.onload = () => console.log('style');
+               const script = document.createElement('script');
+               script.src = 'late.js';
+               script.onload = () => console.log('script');
+               document.head.append(style, script);
+               const image = document.createElement('img');
+               image.src = 'late.svg';
+               image.onload = () => console.log('image', image.naturalWidth);
+               document.body.append(image);
+             }, 1400);
+             </script></body></html>"
+                .to_owned(),
+        ),
+        ("/data", "text/plain", "fetch".to_owned()),
+        (
+            "/late.css",
+            "text/css",
+            "#late { background: #0000ff }".to_owned(),
+        ),
+        ("/late.js", "text/javascript", "turn('file')".to_owned()),
+        (
+            "/late.svg",
+            "image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'>\
+             <rect width='30' height='20' fill='#ff0000'/></svg>"
+                .to_owned(),
+        ),
+    ]);
+    let mut page = open(&server);
+    assert_eq!(page.image.pixel(5, 5), Some(Rgba::WHITE));
+    assert_eq!(server.requests(), ["/"]);
+    let colors = |page: &Page| [5, 25, 45, 65, 85].map(|y| page.image.pixel(5, y).unwrap());
+    run_until(&mut page, |page| {
+        colors(page) == [GREEN, GREEN, GREEN, BLUE, RED] && page.console().len() == 4
+    });
+    let mut console = page.console().to_vec();
+    console.sort();
+    assert_eq!(
+        console,
+        ["Log: image 30", "Log: on time", "Log: script", "Log: style"]
+    );
+    assert!(page.warnings().is_empty(), "{:?}", page.warnings());
+    // Nothing is left to do.
+    assert!(!page.run().expect("page"));
+    assert_eq!(page.next_run(), None);
+}
+
+#[test]
+fn clicks_change_open_pages() {
+    let server = Server::page(
+        "<html><head><style>body { margin: 0 } div, p, a, summary { height: 20px; margin: 0 }
+         #menu { display: none; background: #ff0000 } #menu.open { display: block }
+         a { display: block } details p { background: #0000ff } #far { margin-top: 900px }
+         </style></head><body>
+         <div onclick='document.getElementById(`menu`).classList.toggle(`open`)'></div>
+         <div id=menu></div>
+         <details><summary></summary><p></p></details>
+         <a href='#far'></a><a href='/next' id=next></a>
+         <p id=far></p></body></html>",
+    );
+    let mut page = open(&server);
+    let color = |page: &Page, y| page.image.pixel(5, y).unwrap();
+    assert_eq!(color(&page, 25), Rgba::WHITE);
+    assert!(page.click(5, 5).expect("click"));
+    assert_eq!(color(&page, 25), RED);
+    assert!(page.click(5, 5).expect("click"));
+    assert_eq!(color(&page, 25), Rgba::WHITE);
+    // Nothing happens there.
+    assert!(!page.click(5, 85).expect("click"));
+
+    assert!(page.click(5, 25).expect("click"));
+    assert_eq!(color(&page, 45), BLUE);
+    assert!(page.take_navigations().is_empty());
+    page.click(5, 85).expect("click");
+    let url = |path: &str| server.url().join(path).unwrap();
+    let open = Navigation::Open {
+        url: url("next"),
+        replace: false,
+    };
+    assert_eq!(page.take_navigations(), [open]);
+    page.click(5, 65).expect("click");
+    let show = Navigation::Show {
+        url: url("#far"),
+        replace: false,
+    };
+    assert_eq!(page.take_navigations(), [show]);
+    let bottom = page.view.scroll_y;
+    assert!(bottom > 800, "{bottom}");
+    let (x, y) = (0, 10);
+    page.change_view(ViewChange::Return { url: url(""), x, y })
+        .expect("back");
+    assert_eq!(page.view.scroll_y, 10);
+}
+
+#[test]
+fn scripts_can_react_to_the_view() {
+    let server = Server::page(
+        "<html><head><style>body { margin: 0; height: 2000px } #bar { height: 50px }
+         #bar.small { background: #00ff00 }</style></head>
+         <body><div id=bar></div><script>
+         addEventListener('scroll', () => bar.classList.toggle('small', scrollY > 0));
+         addEventListener('resize', () => { if (innerWidth < 80) scrollTo(0, 0); });
+         const bar = document.getElementById('bar');
+         </script></body></html>",
+    );
+    let mut page = open(&server);
+    page.change_view(ViewChange::ScrollTo { x: 0, y: 10 })
+        .expect("scroll");
+    assert_eq!(page.image.pixel(5, 5), Some(GREEN));
+    let (width, height) = (60, 100);
+    page.change_view(ViewChange::Resize { width, height })
+        .expect("resize");
+    assert_eq!(page.view.scroll_y, 0);
+    assert_eq!(page.image.pixel(5, 5), Some(Rgba::WHITE));
 }

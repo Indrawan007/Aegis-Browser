@@ -1005,12 +1005,16 @@ fn page_backgrounds_scroll_with_the_page() {
 
 #[test]
 fn only_images_that_can_show_are_requested() {
-    let html = "<style id=s>#a { background: url(a) } #b { mask: url(b) }</style>
+    let html = "<link id=s>
         <p id=a>1<p id=b>2<p style='display: none; background: url(c)'>3
         <p style='visibility: hidden; background: url(d)'>4<p style='background: url(a)'>5";
     let mut page = renderer(html, "", 100.0, 100.0);
-    let style = page.document().and_then(|it| it.get_element_by_id("s"));
-    page.set_stylesheet_url(style.expect("style"), "http://x.test/y.css");
+    let link = page.document().and_then(|it| it.get_element_by_id("s"));
+    let sheet = LinkedStylesheet {
+        css: "#a { background: url(a) } #b { mask: url(b) }".into(),
+        url: "http://x.test/y.css".into(),
+    };
+    page.set_linked_stylesheets([(link.expect("link"), sheet.into())].into());
     page.render().expect("render");
     let urls: Vec<_> = page
         .missing_style_images()

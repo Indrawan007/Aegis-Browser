@@ -44,16 +44,6 @@ pub fn is_insecure(url: &Url) -> bool {
     url.scheme() != "https" && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }
 
-/// Whether both addresses are places in the same document.
-pub fn is_same_document(a: &Url, b: &Url) -> bool {
-    let whole = |url: &Url| {
-        let mut url = url.clone();
-        url.set_fragment(None);
-        url
-    };
-    whole(a) == whole(b)
-}
-
 /// Text of a page in one line without control characters, and not too long.
 pub fn short_text(text: &str, max_chars: usize) -> String {
     let mut chars = text
@@ -94,13 +84,6 @@ mod tests {
         ] {
             assert!(parse_address(text).is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn places_in_one_document_are_recognized() {
-        let same = |a, b| is_same_document(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
-        assert!(same("https://a.example/x#1", "https://a.example/x"));
-        assert!(!same("https://a.example/x?1", "https://a.example/x"));
     }
 
     #[test]

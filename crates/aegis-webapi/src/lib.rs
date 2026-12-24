@@ -26,7 +26,7 @@ mod state;
 
 pub use aegis_js::ModuleSource;
 pub use error::WebError;
-pub use state::FetchId;
+pub use state::{FetchId, ScrollRequest};
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
@@ -34,6 +34,7 @@ use std::rc::Rc;
 use aegis_core::{FetchRequest, FetchResponse, ResponseKind};
 use aegis_dom::{Document, NodeId};
 use aegis_ipc::ConsoleMessage;
+use aegis_ipc::page::Navigation;
 use aegis_js::{HostValue, JsEvaluation, JsLimits, JsRuntime};
 use url::Url;
 
@@ -296,6 +297,91 @@ impl WebContext {
         Ok(prevented.as_bool() == Some(true))
     }
 
+    /// The user clicked on an element at a point of the viewport. Scripts get the
+    /// events, and then the element does what it is for.
+    pub fn click(&mut self, target: NodeId, x: f32, y: f32) {
+        let args = [
+            self.handle(target),
+            f64::from(x).into(),
+            f64::from(y).into(),
+        ];
+        self.call_hook(Hook::Click, &args, "event listener");
+    }
+
+    /// Tell scripts that the viewport has another size.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        {
+            let media = &mut self.state.borrow_mut().media;
+            media.width = width;
+            media.height = height;
+        }
+        self.call_hook(Hook::Resize, &[], "event listener");
+    }
+
+    /// Tell scripts which part of the page is visible. Fires `scroll` if they did
+    /// not know it. Returns whether that happened.
+    pub fn set_scroll(&mut self, x: f32, y: f32) -> bool {
+        let before = std::mem::replace(&mut self.state.borrow_mut().scroll, (x, y));
+        let is_new = before != (x, y);
+        if is_new {
+            self.call_hook(Hook::Scroll, &[], "event listener");
+        }
+        is_new
+    }
+
+    /// The user went back or forward to an address that this page had before, or
+    /// will have again.
+    pub fn return_to(&mut self, url: &Url) {
+        self.call_hook(Hook::ReturnTo, &[url.as_str().into()], "event listener");
+    }
+
+    /// Tell scripts that an image is there, or without a size that it failed.
+    pub fn finish_image(&mut self, node: NodeId, size: Option<(u32, u32)>) {
+        {
+            let sizes = &mut self.state.borrow_mut().image_sizes;
+            sizes.insert(node, size.unwrap_or_default());
+        }
+        self.tell_loaded(node, size.is_some());
+    }
+
+    /// Fire `load` or `error` at an element whose file was requested.
+    pub fn tell_loaded(&mut self, node: NodeId, is_ok: bool) {
+        let event = if is_ok { "load" } else { "error" };
+        let args = [self.handle(node), event.into(), false.into(), false.into()];
+        self.call_hook(Hook::DispatchEvent, &args, "event listener");
+    }
+
+    /// The image of an element is not there anymore, or not yet.
+    pub fn forget_image(&mut self, node: NodeId) {
+        self.state.borrow_mut().image_sizes.remove(&node);
+    }
+
+    /// Remove and return where scripts want to go.
+    #[must_use]
+    pub fn take_navigations(&mut self) -> Vec<Navigation> {
+        std::mem::take(&mut self.state.borrow_mut().navigations)
+    }
+
+    /// Remove and return what scripts want to show. Afterwards, the host calls
+    /// [`Self::set_scroll`].
+    #[must_use]
+    pub fn take_scroll_request(&mut self) -> Option<ScrollRequest> {
+        self.state.borrow_mut().scroll_request.take()
+    }
+
+    #[must_use]
+    pub fn has_scroll_request(&self) -> bool {
+        self.state.borrow().scroll_request.is_some()
+    }
+
+    /// Time until the next timer is due. `None` without timers.
+    #[must_use]
+    pub fn next_timer_ms(&self) -> Option<u64> {
+        let state = self.state.borrow();
+        let due = state.timers.iter().map(|timer| timer.due_ms).min()?;
+        Some(due.saturating_sub(state.now_ms))
+    }
+
     /// Current logical event-loop time in milliseconds.
     #[must_use]
     pub fn now_ms(&self) -> u64 {
@@ -308,11 +394,14 @@ impl WebContext {
     /// orchestration can call this from its frame scheduler using elapsed real
     /// time.
     pub fn advance_time(&mut self, delta_ms: u64, max_callbacks: usize) -> Result<usize, WebError> {
-        {
-            let mut state = self.state.borrow_mut();
-            state.now_ms = state.now_ms.saturating_add(delta_ms);
-        }
+        self.skip_time(delta_ms);
         self.run_due_timers(max_callbacks)
+    }
+
+    /// Advance the logical clock without running anything.
+    pub fn skip_time(&mut self, delta_ms: u64) {
+        let mut state = self.state.borrow_mut();
+        state.now_ms = state.now_ms.saturating_add(delta_ms);
     }
 
     /// Run timers whose due time is at most the current logical time.
@@ -371,6 +460,12 @@ impl WebContext {
         self.state.borrow().console.clone()
     }
 
+    /// Remove and return the console messages since the last time.
+    #[must_use]
+    pub fn take_console_messages(&mut self) -> Vec<ConsoleMessage> {
+        std::mem::take(&mut self.state.borrow_mut().console)
+    }
+
     /// Whether a script inserted a script that waits for
     /// [`Self::run_document_scripts`].
     #[must_use]
@@ -407,9 +502,8 @@ impl WebContext {
                 ResponseKind::OpaqueRedirect => "opaqueredirect",
             };
             let body = {
-                let bodies = &mut self.state.borrow_mut().bodies;
-                bodies.push(response.body);
-                (bodies.len() - 1) as f64
+                let id = self.state.borrow_mut().add_body(response.body);
+                f64::from(id)
             };
             args.extend([
                 body.into(),
@@ -433,30 +527,12 @@ impl WebContext {
     /// values are skipped. Errors are recorded per script and in the context
     /// error log; one failing script does not abort later scripts.
     pub fn run_document_scripts(&mut self) -> Result<Vec<ScriptReport>, WebError> {
-        let mut scripts: Vec<(NodeId, bool)> = {
-            let mut state = self.state.borrow_mut();
-            state.has_new_scripts = false;
-            let document = &state.document;
-            let has = |node, name| document.attribute(node, name).is_ok_and(|it| it.is_some());
-            document
-                .descendants(document.root())?
-                .filter_map(|node| {
-                    let can_wait = match state.script_kind(node)? {
-                        ScriptKind::Classic => {
-                            has(node, "src") && (has(node, "defer") || has(node, "async"))
-                        }
-                        ScriptKind::Module => true,
-                        ScriptKind::ImportMap => false,
-                    };
-                    Some((node, can_wait))
-                })
-                .collect()
-        };
-        scripts.sort_by_key(|&(_, can_wait)| can_wait);
-        self.prepare_scripts(scripts.iter().map(|&(node, _)| node));
+        self.state.borrow_mut().has_new_scripts = false;
+        let scripts = self.waiting_scripts()?;
+        self.prepare_scripts(&scripts);
 
         let mut reports = Vec::new();
-        for (node, _) in scripts {
+        for node in scripts {
             // An earlier script may have run or changed this one.
             let kind = self.state.borrow().script_kind(node);
             let Some(kind) = kind else {
@@ -491,13 +567,43 @@ impl WebContext {
         Ok(reports)
     }
 
+    /// Tell the loader what [`Self::run_document_scripts`] would run.
+    pub fn prepare_document_scripts(&self) -> Result<(), WebError> {
+        self.prepare_scripts(&self.waiting_scripts()?);
+        Ok(())
+    }
+
+    /// Scripts that did not run yet, in the order in which they have to.
+    fn waiting_scripts(&self) -> Result<Vec<NodeId>, WebError> {
+        let mut scripts: Vec<(NodeId, bool)> = {
+            let state = self.state.borrow();
+            let document = &state.document;
+            let has = |node, name| document.attribute(node, name).is_ok_and(|it| it.is_some());
+            document
+                .descendants(document.root())?
+                .filter_map(|node| {
+                    let can_wait = match state.script_kind(node)? {
+                        ScriptKind::Classic => {
+                            has(node, "src") && (has(node, "defer") || has(node, "async"))
+                        }
+                        ScriptKind::Module => true,
+                        ScriptKind::ImportMap => false,
+                    };
+                    Some((node, can_wait))
+                })
+                .collect()
+        };
+        scripts.sort_by_key(|&(_, can_wait)| can_wait);
+        Ok(scripts.into_iter().map(|(node, _)| node).collect())
+    }
+
     /// Tell the loader what these elements need.
-    fn prepare_scripts(&self, scripts: impl Iterator<Item = NodeId>) {
+    fn prepare_scripts(&self, scripts: &[NodeId]) {
         let Some(loader) = &self.loader else {
             return;
         };
         let state = self.state.borrow();
-        for node in scripts {
+        for &node in scripts {
             let kind = match state.script_kind(node) {
                 Some(ScriptKind::Classic) => ScriptFile::Classic,
                 Some(ScriptKind::Module) => ScriptFile::Module,
@@ -566,8 +672,7 @@ impl WebContext {
                 }
             }
         };
-        let args = [self.handle(node), event.into(), false.into(), false.into()];
-        self.call_hook(Hook::DispatchEvent, &args, "event listener");
+        self.tell_loaded(node, event == "load");
         ScriptReport::new(node, Some(url), result)
     }
 

@@ -4,12 +4,15 @@ use aegis_core::FetchRequest;
 use aegis_css::MediaContext;
 use aegis_dom::{Document, DomError, NodeId};
 use aegis_ipc::ConsoleMessage;
+use aegis_ipc::page::Navigation;
 use aegis_js::{FunctionId, JsError};
 use url::Url;
 
 use crate::modules::ImportMap;
 
 const MAX_ERRORS: usize = 4_096;
+/// Bytes of responses that scripts can still read.
+const MAX_BODY_BYTES: usize = 128 * 1024 * 1024;
 
 /// Per-document state owned by the scripting layer.
 ///
@@ -45,7 +48,26 @@ pub(crate) struct WebState {
     pub(crate) fetches: Vec<(FetchId, FetchRequest)>,
     pub(crate) next_fetch_id: u32,
     /// The content of responses. Scripts know them by their position.
-    pub(crate) bodies: Vec<Vec<u8>>,
+    bodies: HashMap<u32, Vec<u8>>,
+    body_bytes: usize,
+    oldest_body: u32,
+    next_body: u32,
+    /// Where scripts want to go since the host last asked.
+    pub(crate) navigations: Vec<Navigation>,
+    /// The part of the page that is visible, as far as scripts know.
+    pub(crate) scroll: (f32, f32),
+    pub(crate) scroll_request: Option<ScrollRequest>,
+    /// Sizes of the images that are there. Those that failed have none.
+    pub(crate) image_sizes: HashMap<NodeId, (u32, u32)>,
+}
+
+/// What scripts want to show of the page.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScrollRequest {
+    To(f32, f32),
+    Node(NodeId),
+    /// The element that the part of an address after `#` names.
+    Fragment(String),
 }
 
 /// Stands for a request of a script until the host has the response.
@@ -74,6 +96,10 @@ pub(crate) enum Hook {
     SetCurrentScript,
     SetReadyState,
     FinishFetch,
+    Click,
+    Resize,
+    Scroll,
+    ReturnTo,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,7 +132,14 @@ impl WebState {
             has_new_scripts: false,
             fetches: Vec::new(),
             next_fetch_id: 0,
-            bodies: Vec::new(),
+            bodies: HashMap::new(),
+            body_bytes: 0,
+            oldest_body: 0,
+            next_body: 0,
+            navigations: Vec::new(),
+            scroll: (0.0, 0.0),
+            scroll_request: None,
+            image_sizes: HashMap::new(),
         }
     }
 
@@ -166,6 +199,26 @@ impl WebState {
             }
         }
         Ok(())
+    }
+
+    /// Keep the content of a response. A page that is open for long gets many, so
+    /// the oldest ones are forgotten.
+    pub(crate) fn add_body(&mut self, body: Vec<u8>) -> u32 {
+        self.body_bytes += body.len();
+        let id = self.next_body;
+        self.next_body = id.wrapping_add(1);
+        self.bodies.insert(id, body);
+        while self.body_bytes > MAX_BODY_BYTES && self.oldest_body != id {
+            if let Some(old) = self.bodies.remove(&self.oldest_body) {
+                self.body_bytes -= old.len();
+            }
+            self.oldest_body = self.oldest_body.wrapping_add(1);
+        }
+        id
+    }
+
+    pub(crate) fn body(&self, id: f64) -> Option<&[u8]> {
+        self.bodies.get(&(id as u32)).map(Vec::as_slice)
     }
 
     pub(crate) fn record_error(&mut self, message: String) {

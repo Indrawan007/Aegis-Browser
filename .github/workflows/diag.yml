@@ -1,0 +1,44 @@
+name: diag (temporary)
+on: push
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: diff
+        run: |
+          cargo metadata --format-version 1 > /dev/null || true
+          git diff | gzip -9 | base64 -w0 > lock.b; python3 .github/emit.py lock lock.b; cargo --version
+      - name: lockb
+        if: always()
+        run: python3 .github/emit.py lockb lock.b 1
+      - name: lockc
+        if: always()
+        run: python3 .github/emit.py lockc lock.b 2
+      - name: lockd
+        if: always()
+        run: python3 .github/emit.py lockd lock.b 3
+      - name: fmt
+        if: always()
+        run: |
+          git stash -q || true
+          cargo fmt --all || true
+          git diff -- '*.rs' | gzip -9 | base64 -w0 > fmt.b; python3 .github/emit.py fmt fmt.b
+      - name: clippy
+        if: always()
+        run: |
+          cargo clippy --color never --workspace --all-targets --keep-going -- -D warnings 2>&1 | grep -vE '^ *(Compiling|Checking|Downloaded|Downloading|Adding|Locking|Updating) |unused dependency|manifest' > o.txt || true
+          (python3 scripts/check_deps.py | head -3) >> o.txt 2>&1 || true
+          cargo check --color never --manifest-path fuzz/Cargo.toml --bins 2>&1 | grep -E -A12 '^(error|warning)' >> o.txt || true
+          python3 .github/emit.py clippy o.txt
+      - name: test
+        if: always()
+        run: |
+          cargo test --color never --workspace --no-fail-fast > o.txt 2>&1 || true
+          grep -E -A8 '^error|FAILED|panicked' o.txt > k.txt || true; grep -E 'test result' o.txt | awk '{p+=$4;f+=$6} END{print "passed",p,"failed",f}' >> k.txt; python3 .github/emit.py test k.txt

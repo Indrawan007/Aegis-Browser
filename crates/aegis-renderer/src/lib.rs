@@ -34,7 +34,7 @@ use aegis_compositor::{
 };
 use aegis_core::Point;
 use aegis_css::MediaContext;
-use aegis_dom::{DirtyFlags, Document, NodeId, NodeKind};
+use aegis_dom::{DirtyFlags, Document, NodeId};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, ImageSizes, LayoutEngine, LayoutTree, Viewport};
 use aegis_style::{Overflow, StyleEngine, StyledDocument};
@@ -79,8 +79,10 @@ pub struct Renderer {
     drawings: HashMap<NodeId, Arc<SvgImage>>,
     /// What the drawings in `images` were rasterized from.
     rasterized: HashMap<NodeId, Drawing>,
-    /// Addresses of the stylesheets in `<style>` elements that were loaded.
-    stylesheet_urls: HashMap<NodeId, String>,
+    /// The files that `<link>` elements stand for.
+    linked_stylesheets: HashMap<NodeId, Arc<LinkedStylesheet>>,
+    /// All stylesheets of the last time, parsed.
+    style_engine: Option<(Vec<StyleSource>, StyleEngine)>,
     /// Images that stylesheets refer to.
     style_images: StyleImages,
     /// Rasterized drawings among them.
@@ -106,7 +108,8 @@ impl Renderer {
             image_sizes: ImageSizes::new(),
             drawings: HashMap::new(),
             rasterized: HashMap::new(),
-            stylesheet_urls: HashMap::new(),
+            linked_stylesheets: HashMap::new(),
+            style_engine: None,
             style_images: StyleImages::new(),
             style_drawings: HashMap::new(),
             tile_ids: Vec::new(),
@@ -184,7 +187,7 @@ impl Renderer {
         self.image_sizes.clear();
         self.drawings.clear();
         self.rasterized.clear();
-        self.stylesheet_urls.clear();
+        self.linked_stylesheets.clear();
         self.style_images.clear();
         self.style_drawings.clear();
         self.tile_ids.clear();
@@ -221,11 +224,32 @@ impl Renderer {
         self.pending_dirty = self.pending_dirty.union(DirtyFlags::LAYOUT);
     }
 
-    /// Tell that the content of a `<style>` element of the loaded document came
-    /// from `url`, which relative addresses in it refer to.
-    pub fn set_stylesheet_url(&mut self, style: NodeId, url: impl Into<String>) {
-        self.stylesheet_urls.insert(style, url.into());
-        self.pending_dirty = self.pending_dirty.union(DirtyFlags::ALL);
+    /// Go back to the state before [`Self::set_image`].
+    pub fn remove_image(&mut self, node: NodeId) {
+        if self.image_sizes.remove(&node).is_some() {
+            self.images.remove(&paint::image_id(node));
+            self.drawings.remove(&node);
+            self.rasterized.remove(&node);
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::LAYOUT);
+        }
+    }
+
+    /// Apply these stylesheets where the `<link>` elements of the loaded document
+    /// are, and no others.
+    pub fn set_linked_stylesheets(&mut self, sheets: HashMap<NodeId, Arc<LinkedStylesheet>>) {
+        if self.linked_stylesheets != sheets {
+            self.linked_stylesheets = sheets;
+            self.pending_dirty = self.pending_dirty.union(DirtyFlags::ALL);
+        }
+    }
+
+    /// Whether [`Self::render`] has something to do.
+    #[must_use]
+    pub fn needs_render(&self) -> bool {
+        let document_dirty = self.document.as_ref().map(Document::dirty);
+        self.frame.is_none()
+            || !self.pending_dirty.is_empty()
+            || document_dirty.is_some_and(|dirty| !dirty.is_empty())
     }
 
     /// Images that stylesheets refer to and that the last layout has a use for,
@@ -302,11 +326,7 @@ impl Renderer {
         let mut update = RenderUpdate::default();
 
         if self.styles.is_none() || dirty.contains(DirtyFlags::STYLE) {
-            let styles = {
-                let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
-                self.compute_styles(document)?
-            };
-            self.styles = Some(styles);
+            self.styles = Some(self.compute_styles()?);
             update.restyled = true;
         }
 
@@ -567,24 +587,50 @@ impl Renderer {
         self.scroll_viewport_by(dx, dy);
     }
 
-    fn compute_styles(&self, document: &Document) -> Result<StyledDocument, RenderError> {
-        let media = MediaContext {
+    fn compute_styles(&mut self) -> Result<StyledDocument, RenderError> {
+        let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
+        let author_css = self.author_css.iter().cloned().map(StyleSource::Embedded);
+        let sources: Vec<StyleSource> = author_css
+            .chain(document_styles(document, &self.linked_stylesheets))
+            .collect();
+        // Scripts often change a page, but rarely its stylesheets.
+        let (_, engine) = match &mut self.style_engine {
+            Some(known) if known.0 == sources => known,
+            place => {
+                let mut engine = StyleEngine::new();
+                for source in &sources {
+                    match source {
+                        StyleSource::Embedded(css) => engine.add_author_css(css),
+                        StyleSource::Linked(sheet) => {
+                            engine.add_author_css_from(&sheet.css, &sheet.url);
+                        }
+                    }
+                }
+                place.insert((sources, engine))
+            }
+        };
+        engine.set_media(MediaContext {
             width: self.viewport.width,
             height: self.viewport.height,
             ..MediaContext::default()
-        };
-        let mut engine = StyleEngine::with_media(media);
-        for css in &self.author_css {
-            engine.add_author_css(css);
-        }
-        for (node, css) in extract_document_styles(document) {
-            match self.stylesheet_urls.get(&node) {
-                Some(url) => engine.add_author_css_from(&css, url),
-                None => engine.add_author_css(&css),
-            }
-        }
+        });
         Ok(engine.compute_styles(document)?)
     }
+}
+
+/// The content of a stylesheet that has a file of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedStylesheet {
+    pub css: String,
+    /// What relative addresses in it refer to.
+    pub url: String,
+}
+
+/// A stylesheet of a page.
+#[derive(PartialEq)]
+enum StyleSource {
+    Embedded(String),
+    Linked(Arc<LinkedStylesheet>),
 }
 
 /// Everything that determines the pixels of a drawing.
@@ -621,29 +667,22 @@ pub fn render_html(html: &str, css: &str, viewport: Viewport) -> Result<Renderer
     Ok(renderer)
 }
 
-fn extract_document_styles(document: &Document) -> Vec<(NodeId, String)> {
-    let mut sheets = Vec::new();
-    let root = document.root();
-    let Ok(descendants) = document.descendants(root) else {
-        return sheets;
-    };
-    for node in descendants {
-        let Ok(node_ref) = document.node(node) else {
-            continue;
-        };
-        let NodeKind::Element(data) = node_ref.kind() else {
-            continue;
-        };
-        if data.name() != "style" {
-            continue;
-        }
-        if let Ok(css) = document.text_content(node) {
-            if !css.is_empty() {
-                sheets.push((node, css));
+/// The stylesheets of a document in the order of their elements.
+fn document_styles(
+    document: &Document,
+    linked: &HashMap<NodeId, Arc<LinkedStylesheet>>,
+) -> Vec<StyleSource> {
+    let nodes = document.descendants(document.root()).into_iter().flatten();
+    nodes
+        .filter_map(|node| match document.tag_name(node).ok()? {
+            "style" => {
+                let css = document.text_content(node).ok()?;
+                (!css.is_empty()).then_some(StyleSource::Embedded(css))
             }
-        }
-    }
-    sheets
+            "link" => Some(StyleSource::Linked(Arc::clone(linked.get(&node)?))),
+            _ => None,
+        })
+        .collect()
 }
 
 fn restore_scroll(

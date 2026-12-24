@@ -1,20 +1,26 @@
 //! A page with a thread of its own, so that the window never waits for it.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
 use aegis_core::Url;
-use aegis_page::{Page, PageError, PageSize, PageView, Session, Stopper, ViewChange};
+use aegis_page::{
+    Navigation, Page, PageError, PageSize, PageView, Session, Stopper, ViewChange,
+};
 
 /// What the window wants from a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     View(ViewChange),
-    /// Find the link at a point of the viewport. `follow` comes back with it.
+    /// Click at a point of the viewport.
+    Click {
+        x: u32,
+        y: u32,
+    },
+    /// Find the link at a point of the viewport.
     FindLink {
         x: u32,
         y: u32,
-        follow: bool,
     },
 }
 
@@ -33,10 +39,9 @@ pub enum Event {
     /// The page is there. The address is the one after redirects.
     Opened(Url),
     Shown(Picture),
-    Link {
-        url: Option<Url>,
-        follow: bool,
-    },
+    /// Where the page wants to go, or went already. This comes before the picture.
+    Navigate(Vec<Navigation>),
+    Link(Option<Url>),
     /// The last event.
     Failed(String),
 }
@@ -131,31 +136,56 @@ fn run(
         address.set_fragment(url.fragment());
     }
     match (start, address.fragment()) {
-        (Start::At(x, y), _) => page.change_view(ViewChange::ScrollTo { x, y })?,
+        (Start::At(x, y), _) => {
+            page.change_view(ViewChange::ScrollTo { x, y })?;
+        }
         (Start::Address, Some(fragment)) => {
             page.change_view(ViewChange::ScrollToFragment(fragment.to_owned()))?;
         }
         (Start::Address, None) => {}
     }
     send(Event::Opened(address));
-    send(Event::Shown(picture(&page)));
-    while let Ok(command) = commands.recv() {
+    show(&mut page, true, send);
+    loop {
+        let command = match page.next_run() {
+            Some(wait) => commands.recv_timeout(wait),
+            // Only the user can change something.
+            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let command = match command {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                let has_changed = page.run()?;
+                show(&mut page, has_changed, send);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
         let mut waiting = vec![command];
         waiting.extend(commands.try_iter());
         for command in merge(waiting) {
-            match command {
-                Command::View(change) => {
-                    page.change_view(change)?;
-                    send(Event::Shown(picture(&page)));
+            let has_changed = match command {
+                Command::View(change) => page.change_view(change)?,
+                Command::Click { x, y } => page.click(x, y)?,
+                Command::FindLink { x, y } => {
+                    send(Event::Link(page.link_at(x, y)?));
+                    continue;
                 }
-                Command::FindLink { x, y, follow } => {
-                    let url = page.link_at(x, y)?;
-                    send(Event::Link { url, follow });
-                }
-            }
+            };
+            show(&mut page, has_changed, send);
         }
     }
-    Ok(())
+}
+
+/// Tell the window what happened to a page.
+fn show(page: &mut Page, has_changed: bool, send: &mut impl FnMut(Event)) {
+    let navigations = page.take_navigations();
+    if !navigations.is_empty() {
+        send(Event::Navigate(navigations));
+    }
+    if has_changed {
+        send(Event::Shown(picture(page)));
+    }
 }
 
 fn picture(page: &Page) -> Picture {
@@ -199,7 +229,7 @@ fn merge(commands: Vec<Command>) -> Vec<Command> {
                 command @ Command::View(ViewChange::ScrollTo { .. }),
             )
             | (
-                last @ Command::FindLink { follow: false, .. },
+                last @ Command::FindLink { .. },
                 command @ Command::FindLink { .. },
             ) => {
                 *last = command;
@@ -218,7 +248,8 @@ mod tests {
     fn waiting_commands_are_merged() {
         let scroll = |x, dy| Command::View(ViewChange::ScrollAt { x, y: 0, dx: 0, dy });
         let resize = |width| Command::View(ViewChange::Resize { width, height: 9 });
-        let find = |x, follow| Command::FindLink { x, y: 0, follow };
+        let find = |x| Command::FindLink { x, y: 0 };
+        let click = |x| Command::Click { x, y: 0 };
         assert_eq!(merge(vec![scroll(1, 5), scroll(2, 7)]), [scroll(2, 12)]);
         assert_eq!(merge(vec![resize(1), resize(2)]), [resize(2)]);
         assert_eq!(
@@ -227,8 +258,8 @@ mod tests {
         );
         // A click is never lost.
         assert_eq!(
-            merge(vec![find(1, false), find(2, true), find(3, false)]),
-            [find(2, true), find(3, false)]
+            merge(vec![find(1), find(2), click(2), click(2), find(3)]),
+            [find(2), click(2), click(2), find(3)]
         );
     }
 }

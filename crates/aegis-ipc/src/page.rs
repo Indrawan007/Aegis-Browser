@@ -5,8 +5,9 @@
 //! everything that it says: after an attack, it is the page that talks.
 //!
 //! The browser only talks when the page waits, so that neither of them writes
-//! while nobody reads. A page that is rendered waits for the browser to change the
-//! view or to ask what is at a point of it.
+//! while nobody reads. A page that is rendered waits for the browser to say what the
+//! user did, that time passed, or that files arrived. It cannot say anything by
+//! itself, but its answers tell when it wants to continue.
 
 use std::fmt;
 
@@ -49,6 +50,45 @@ pub enum ViewChange {
     },
     /// Show the element that the part of an address after `#` names.
     ScrollToFragment(String),
+    /// The user went back or forward to an address that the same document had.
+    Return {
+        url: Url,
+        x: u32,
+        y: u32,
+    },
+}
+
+/// What a page that is rendered has to do, besides everything that is due.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    /// Nothing else.
+    None,
+    View(ViewChange),
+    /// The user clicked at a point of the viewport.
+    Click {
+        x: u32,
+        y: u32,
+    },
+}
+
+/// Where scripts or links of a page lead. The page can name any address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Navigation {
+    /// Open an address, `replace` instead of adding it to the history.
+    Open { url: Url, replace: bool },
+    /// The page has another address now, which has the same origin.
+    Show { url: Url, replace: bool },
+    Reload,
+    /// Go this many steps through the history.
+    Go(i32),
+}
+
+/// What a page wants after it did what it had to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageWishes {
+    /// When to continue, if nothing happens before. `None` means never.
+    pub continue_ms: Option<u32>,
+    pub navigations: Vec<Navigation>,
 }
 
 /// The state of a page that is shown together with its pixels.
@@ -103,8 +143,15 @@ impl fmt::Display for LoadError {
 pub enum BrowserToPage {
     /// The first message. The payload is the document.
     Render(RenderPage),
-    /// Change what a rendered page shows, and draw it again.
-    View(ViewChange),
+    /// Let a rendered page continue.
+    Continue {
+        action: Action,
+        /// Time that passed since the last answer.
+        elapsed_ms: u32,
+        /// Requests that ended since then. The page can wait for them now, without
+        /// losing time.
+        finished: Vec<u32>,
+    },
     /// Ask a rendered page where the link at a point of the viewport leads.
     FindLink {
         x: u32,
@@ -138,15 +185,18 @@ pub enum PageToBrowser {
     Console(String),
     /// A problem that did not prevent rendering.
     Warning(String),
-    /// The answer to `Render` and `View`. The payload are the pixels, four bytes
-    /// (RGBA) each.
+    /// The answer to `Render` and `Continue`. The payload are the pixels, four
+    /// bytes (RGBA) each.
     Rendered {
         width: u32,
         height: u32,
         view: PageView,
+        wishes: PageWishes,
     },
+    /// The answer to `Continue` if the page still looks the same.
+    Unchanged(PageWishes),
     /// The answer to `FindLink`. The address can have any scheme.
     Link(Option<Url>),
-    /// Instead of `Rendered`.
+    /// Instead of `Rendered`. The page is of no use anymore.
     Failed(String),
 }

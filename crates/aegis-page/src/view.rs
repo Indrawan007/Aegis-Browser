@@ -70,6 +70,14 @@ pub(crate) fn scroll_to_fragment(renderer: &mut Renderer, fragment: &str) {
     }
 }
 
+/// Show the upper edge of an element.
+pub(crate) fn scroll_to_node(renderer: &mut Renderer, node: NodeId) {
+    let document = renderer.document();
+    if let Some(y) = document.and_then(|document| position_of(renderer, document, node)) {
+        renderer.scroll_viewport_to(0.0, y);
+    }
+}
+
 fn find_target(document: &Document, name: &str) -> Option<NodeId> {
     if name.is_empty() {
         return None;

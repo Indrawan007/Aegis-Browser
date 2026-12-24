@@ -379,6 +379,7 @@ fn attributes_are_normalized_and_updated_in_place() {
     let mut document = Document::new();
     let div = element(&mut document, "div");
     let text = document.create_text("x");
+    document.append_child(document.root(), div).expect("append");
     document.mark_clean();
 
     document
@@ -482,6 +483,35 @@ fn text_content_merges_and_replaces_children() {
         document.set_text_content(document.root(), "x"),
         Err(DomError::WrongNodeType { .. })
     ));
+}
+
+#[test]
+fn only_visible_changes_make_a_document_dirty() {
+    let mut document = Document::new();
+    let root = document.root();
+    let list = element(&mut document, "ul");
+    let item = element(&mut document, "li");
+    document.append_child(list, item).expect("append");
+    document.set_attribute(item, "id", "a").expect("set");
+    document.set_text_content(item, "text").expect("text");
+    // Nothing of that belongs to the page yet.
+    assert!(document.dirty().is_empty());
+
+    let mut is_dirty = |change: &dyn Fn(&mut Document)| {
+        document.mark_clean();
+        change(&mut document);
+        !document.dirty().is_empty()
+    };
+    assert!(is_dirty(&|it| drop(it.append_child(root, list))));
+    assert!(!is_dirty(&|it| drop(it.set_attribute(item, "id", "a"))));
+    assert!(is_dirty(&|it| drop(it.set_attribute(item, "id", "b"))));
+    assert!(!is_dirty(&|it| drop(it.remove_attribute(item, "class"))));
+    assert!(is_dirty(&|it| drop(it.remove_attribute(item, "id"))));
+    assert!(is_dirty(&|it| drop(it.set_text_content(item, ""))));
+    assert!(!is_dirty(&|it| drop(it.set_text_content(item, ""))));
+    assert!(is_dirty(&|it| drop(it.remove_child(list, item))));
+    assert!(!is_dirty(&|it| drop(it.set_text_content(item, "text"))));
+    assert!(is_dirty(&|it| drop(it.destroy_subtree(list))));
 }
 
 #[test]

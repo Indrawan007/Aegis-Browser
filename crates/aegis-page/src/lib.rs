@@ -8,8 +8,9 @@
 //!   (`aegis-renderer`). It is in a sandbox (`aegis-security`) and can only ask the
 //!   browser (`aegis-ipc`).
 //!
-//! A [`Session`] holds what pages share, such as cookies. A [`Page`] can be
-//! scrolled and resized until it is dropped.
+//! A [`Session`] holds what pages share, such as cookies. A [`Page`] lives until it
+//! is dropped: whoever shows it passes on what the user does, and calls
+//! [`Page::run`] in between, so that its scripts can go on.
 
 mod browser;
 mod data_url;
@@ -18,20 +19,20 @@ mod view;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
-use aegis_core::{Site, Url};
+use aegis_core::{Origin, Site, Url};
 use aegis_ipc::IpcError;
-use aegis_ipc::page::{BrowserToPage, PageToBrowser, RenderPage};
-pub use aegis_ipc::page::{PageView, ViewChange};
+use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
+pub use aegis_ipc::page::{Navigation, PageView, ViewChange};
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 use aegis_storage::{StorageConfig, StorageError, StorageService};
 
 pub use browser::Stopper;
-use browser::{PageLoader, PageProcess, serve_page};
+use browser::{Answer, Output, PageLoader, PageProcess, serve_page};
 pub use process::run_page_process;
 
 /// First argument of the process that renders the page.
@@ -40,6 +41,13 @@ pub const PAGE_PROCESS_ARG: &str = "--page-process";
 pub const NO_SANDBOX_ARG: &str = "--no-sandbox";
 /// Largest width and height of a viewport.
 pub const MAX_VIEWPORT_SIDE: u32 = MAX_RASTER_DIMENSION;
+
+/// How often to look whether a file arrived.
+const FILE_CHECK_TIME: Duration = Duration::from_millis(15);
+/// A page rests as long as it worked, within these limits. So one that always
+/// changes takes half of a processor at most, and does not delay what the user does.
+const MIN_REST: Duration = Duration::from_millis(4);
+const MAX_REST: Duration = Duration::from_secs(1);
 
 /// How pages are loaded, and under which limits.
 #[derive(Clone, Debug)]
@@ -159,11 +167,12 @@ impl Session {
         let mut process = PageProcess::start(&self.options, stopper)?;
         let mut loader = PageLoader::new(self, url, stopper)?;
         let response = loader.navigate(url)?;
-        let mut warnings = Vec::new();
+        let mut output = Output::default();
+        let warnings = &mut output.warnings;
         if !(200..300).contains(&response.status) {
             warnings.push(format!("the server answered with HTTP {}", response.status));
         }
-        check_content_type(&response, &mut warnings)?;
+        check_content_type(&response, warnings)?;
 
         let page = RenderPage {
             url: response.url.clone(),
@@ -174,23 +183,29 @@ impl Session {
         process
             .channel
             .send(&BrowserToPage::Render(page), &response.body)?;
-        let rendered = serve_page(&mut process.channel, &mut loader)?;
-        warnings.extend(rendered.warnings);
-        let page = Page {
+        let mut answer = serve_page(&mut process.channel, &mut loader, &mut output)?;
+        loader.set_open();
+        let (image, view) = answer.picture.take().ok_or(PageError::Protocol)?;
+        let now = Instant::now();
+        let mut page = Page {
             process,
             loader,
             width: size.width,
             height: size.height,
             url: response.url,
             status: response.status,
-            console: rendered.console,
-            warnings,
-            image: rendered.image,
-            view: rendered.view,
+            output,
+            image,
+            view,
+            navigations: Vec::new(),
+            continue_ms: None,
+            clock: now,
+            rest_end: now,
         };
         if !size.full_page {
             page.check_image()?;
         }
+        page.take_wishes(answer.wishes)?;
         Ok(page)
     }
 }
@@ -204,31 +219,120 @@ pub struct Page {
     /// Address of the document after redirects.
     pub url: Url,
     pub status: u16,
-    /// Console output of the page. Untrusted text.
-    pub console: Vec<String>,
-    /// Problems that did not prevent rendering. May contain untrusted text.
-    pub warnings: Vec<String>,
+    output: Output,
     /// What the page looks like now.
     pub image: RasterImage,
     /// The state of the page now. All of it is untrusted.
     pub view: PageView,
+    navigations: Vec<Navigation>,
+    /// When the page wants to continue, counted from `clock`.
+    continue_ms: Option<u32>,
+    /// The time that the page knows.
+    clock: Instant,
+    rest_end: Instant,
 }
 
 impl Page {
-    /// Change what the page shows, and update its image. After an error, the page
-    /// is of no use anymore.
-    pub fn change_view(&mut self, change: ViewChange) -> Result<(), PageError> {
+    /// Console output of the page. Untrusted text.
+    #[must_use]
+    pub fn console(&self) -> &[String] {
+        &self.output.console
+    }
+
+    /// Problems that did not prevent rendering. May contain untrusted text.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.output.warnings
+    }
+
+    /// Change what the page shows. Returns whether the image changed. After an
+    /// error, the page is of no use anymore, which is so for all of these methods.
+    pub fn change_view(&mut self, change: ViewChange) -> Result<bool, PageError> {
         if let ViewChange::Resize { width, height } = change {
             check_viewport(width, height)?;
             (self.width, self.height) = (width, height);
         }
-        self.process
-            .channel
-            .send(&BrowserToPage::View(change), &[])?;
-        let rendered = serve_page(&mut self.process.channel, &mut self.loader)?;
-        self.image = rendered.image;
-        self.view = rendered.view;
-        self.check_image()
+        self.act(Action::View(change))
+    }
+
+    /// Click at a point of the viewport. Returns whether the image changed.
+    pub fn click(&mut self, x: u32, y: u32) -> Result<bool, PageError> {
+        self.act(Action::Click { x, y })
+    }
+
+    /// Let the page do what is due, such as timers and files that arrived. Returns
+    /// whether the image changed.
+    pub fn run(&mut self) -> Result<bool, PageError> {
+        self.act(Action::None)
+    }
+
+    /// Time until [`Self::run`] has something to do. `None` if that does not happen
+    /// before the user does something.
+    #[must_use]
+    pub fn next_run(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let timer = self.continue_ms.map(|wait| {
+            let due = self.clock + Duration::from_millis(wait.into());
+            due.saturating_duration_since(now)
+        });
+        let file = self.loader.has_finished().map(|has_finished| {
+            if has_finished {
+                Duration::ZERO
+            } else {
+                FILE_CHECK_TIME
+            }
+        });
+        let wait = timer.into_iter().chain(file).min()?;
+        Some(wait.max(self.rest_end.saturating_duration_since(now)))
+    }
+
+    /// Remove and return where the page wants to go. It can name any address, also
+    /// one that is not for the web, and as often as it wants.
+    #[must_use]
+    pub fn take_navigations(&mut self) -> Vec<Navigation> {
+        std::mem::take(&mut self.navigations)
+    }
+
+    fn act(&mut self, action: Action) -> Result<bool, PageError> {
+        let start = Instant::now();
+        let elapsed = start.saturating_duration_since(self.clock).as_millis();
+        let elapsed_ms = u32::try_from(elapsed).unwrap_or(u32::MAX);
+        // Parts of a millisecond count the next time.
+        self.clock += Duration::from_millis(elapsed_ms.into());
+        let message = BrowserToPage::Continue {
+            action,
+            elapsed_ms,
+            finished: self.loader.take_finished(),
+        };
+        let channel = &mut self.process.channel;
+        channel.send(&message, &[])?;
+        let Answer { picture, wishes } = serve_page(channel, &mut self.loader, &mut self.output)?;
+        let has_changed = picture.is_some();
+        if let Some((image, view)) = picture {
+            (self.image, self.view) = (image, view);
+        }
+        self.check_image()?;
+        self.take_wishes(wishes)?;
+        let now = Instant::now();
+        self.rest_end = now + (now - start).clamp(MIN_REST, MAX_REST);
+        Ok(has_changed)
+    }
+
+    fn take_wishes(&mut self, wishes: PageWishes) -> Result<(), PageError> {
+        let origin = Origin::from_url(&self.url);
+        for navigation in &wishes.navigations {
+            // Otherwise a page could pretend to be another one.
+            if let Navigation::Show { url, .. } = navigation
+                && (Origin::from_url(url) != origin
+                    || url.username() != self.url.username()
+                    || url.password() != self.url.password())
+            {
+                return Err(PageError::Protocol);
+            }
+        }
+        self.navigations.extend(wishes.navigations);
+        self.continue_ms = wishes.continue_ms;
+        Ok(())
     }
 
     /// Where the link at a point of the viewport leads. The page can name any
