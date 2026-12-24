@@ -13,6 +13,7 @@ use aegis_js::{HostFn, HostValue, JsError};
 use url::{Url, form_urlencoded, quirks};
 
 use crate::layout::rect_value;
+use crate::site_data::{StorageArea, StorageChange};
 use crate::state::{FetchId, RootKind, ScriptKind, ScrollRequest, TimerEntry, WebState};
 use crate::{markup, query};
 
@@ -86,7 +87,7 @@ pub(crate) fn functions(state: &Rc<RefCell<WebState>>) -> Vec<(&'static str, Hos
         let call: HostFn = Rc::new(move |args| function(&mut state.borrow_mut(), Args(args)));
         (*name, call)
     };
-    [NODES, ELEMENTS, LAYOUT, FORMS, PAGE, VIEW, FETCH]
+    [NODES, ELEMENTS, LAYOUT, FORMS, PAGE, VIEW, FETCH, SITE]
         .iter()
         .flat_map(|functions| functions.iter())
         .map(bind)
@@ -711,6 +712,57 @@ const FETCH: &[(&str, Function)] = &[
         Ok(decode_text(&to_bytes(args.text(0)?)?).into())
     }),
 ];
+
+/// Cookies and stored data. Without a host for them, nothing happens and the
+/// answer is `undefined`.
+const SITE: &[(&str, Function)] = &[
+    ("cookies", |state, _| {
+        let site_data = state.site_data.as_ref();
+        let cookies = site_data.map(|site_data| site_data.borrow_mut().cookies());
+        Ok(cookies.map_or(HostValue::Undefined, HostValue::from))
+    }),
+    ("setCookie", |state, args| {
+        let text = args.text(0)?.to_owned();
+        if let Some(site_data) = &state.site_data {
+            site_data.borrow_mut().set_cookie(text);
+        }
+        Ok(HostValue::Undefined)
+    }),
+    ("stored", |state, args| {
+        let area = storage_area(args);
+        let site_data = state.site_data.as_ref();
+        let items = site_data.and_then(|site_data| site_data.borrow_mut().stored(area));
+        Ok(items.map_or(HostValue::Undefined, |items| {
+            let texts = items.into_iter().flat_map(|(key, value)| [key, value]);
+            HostValue::List(texts.map(HostValue::from).collect())
+        }))
+    }),
+    ("changeStorage", |state, args| {
+        let change = match (args.is_null(1), args.is_null(2)) {
+            (true, _) => StorageChange::Clear,
+            (false, true) => StorageChange::Remove {
+                key: args.text(1)?.to_owned(),
+            },
+            (false, false) => StorageChange::Set {
+                key: args.text(1)?.to_owned(),
+                value: args.text(2)?.to_owned(),
+            },
+        };
+        if let Some(site_data) = &state.site_data {
+            let area = storage_area(args);
+            site_data.borrow_mut().change_storage(area, change);
+        }
+        Ok(HostValue::Undefined)
+    }),
+];
+
+fn storage_area(args: Args<'_>) -> StorageArea {
+    if args.flag(0) {
+        StorageArea::Local
+    } else {
+        StorageArea::Session
+    }
+}
 
 fn body<'a>(state: &'a WebState, args: Args<'_>) -> Result<&'a [u8], JsError> {
     state

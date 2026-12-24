@@ -18,7 +18,8 @@ use aegis_core::{
     RequestMethod, ResourceType, Site, Url,
 };
 use aegis_ipc::page::{
-    BrowserToPage, FileKind, LoadError, MAX_UPLOAD_BYTES, PageToBrowser, PageView, PageWishes,
+    BrowserToPage, FileKind, LoadError, MAX_COOKIE_TEXT_BYTES, MAX_STORAGE_CHANGE_BYTES,
+    MAX_UPLOAD_BYTES, PageToBrowser, PageView, PageWishes,
 };
 use aegis_ipc::{Channel, IpcError, PROTOCOL_VERSION};
 use aegis_network::NetworkResponse;
@@ -26,9 +27,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at};
 
-use crate::{
-    FormData, NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, site_of,
-};
+use crate::site_data::{PageData, TabStorage};
+use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, Visit, site_of};
 
 /// A page that is open gets the following budgets again after this time, so that it
 /// can load as long as somebody looks at it, but not without a limit.
@@ -235,6 +235,16 @@ pub(crate) fn serve_page<R: Read, W: Write>(
                 loader.fetch(id, FetchRequest { body, ..request })?;
             }
             PageToBrowser::Wait(id) => send_answer(channel, loader.wait(id)?)?,
+            PageToBrowser::ReadCookies => {
+                let cookies = loader.data.cookies();
+                channel.send(&BrowserToPage::Cookies, cookies.as_bytes())?;
+            }
+            PageToBrowser::WriteCookie => loader.data.set_cookie(&payload),
+            PageToBrowser::ReadStorage { area, version } => {
+                let (message, items) = loader.data.read(area, version)?;
+                channel.send(&message, &items)?;
+            }
+            PageToBrowser::ChangeStorage(area) => loader.data.change(area, &payload)?,
             PageToBrowser::Console(line) => {
                 if output.has_place(&line) {
                     output.console.push(line);
@@ -295,6 +305,8 @@ fn max_payload(message: &PageToBrowser) -> u64 {
     match message {
         PageToBrowser::Rendered { .. } => 4 * u64::from(MAX_RASTER_DIMENSION).pow(2),
         PageToBrowser::Fetch { .. } => MAX_UPLOAD_BYTES,
+        PageToBrowser::WriteCookie => MAX_COOKIE_TEXT_BYTES,
+        PageToBrowser::ChangeStorage(_) => MAX_STORAGE_CHANGE_BYTES,
         _ => 0,
     }
 }
@@ -453,6 +465,7 @@ pub(crate) struct PageLoader {
     runtime: Arc<tokio::runtime::Runtime>,
     stopper: Stopper,
     page: PageNetwork,
+    data: PageData,
     /// For all requests until the page is open. Afterwards, each one has its own.
     deadline: Option<Instant>,
     pending: HashMap<u32, Pending>,
@@ -477,15 +490,22 @@ impl Drop for PageLoader {
 }
 
 impl PageLoader {
-    pub(crate) fn new(session: &Session, url: &Url, stopper: &Stopper) -> Result<Self, PageError> {
+    pub(crate) fn new(
+        session: &Session,
+        url: &Url,
+        tab: &TabStorage,
+        stopper: &Stopper,
+    ) -> Result<Self, PageError> {
+        let site = site_of(url)?;
         Ok(Self {
             runtime: Arc::clone(&session.runtime),
             stopper: stopper.clone(),
             page: PageNetwork {
                 network: Arc::clone(&session.network),
-                top_level_site: site_of(url)?,
+                top_level_site: site.clone(),
                 origin: Origin::from_url(url),
             },
+            data: PageData::new(&session.storage, tab, url, site),
             deadline: Some(Instant::now() + session.options.network_budget),
             pending: HashMap::new(),
             unreported: HashSet::new(),
@@ -536,17 +556,19 @@ impl PageLoader {
     /// Load the document and make its final address the page's first party.
     pub(crate) fn navigate(
         &mut self,
-        url: &Url,
-        form: Option<&FormData>,
+        session: &Session,
+        visit: &Visit,
     ) -> Result<NetworkResponse, PageError> {
         let site = self.page.top_level_site.clone();
-        let request = match form {
-            Some(form) => {
+        let url = &visit.url;
+        let request = match (&visit.form, &visit.source) {
+            (Some(form), _) => {
                 let body = form.body.clone().into_bytes();
                 let content_type = &form.content_type;
                 BrowserRequest::document_post(site, url.clone(), &form.source, content_type, body)
             }
-            None => BrowserRequest::document_get(site, url.clone()),
+            (None, Some(source)) => BrowserRequest::document_from(site, url.clone(), source),
+            (None, None) => BrowserRequest::document_get(site, url.clone()),
         };
         let deadline = self.deadline().into();
         let response = self
@@ -555,8 +577,10 @@ impl PageLoader {
                 timeout_at(deadline, self.page.network.fetch(request)).await
             }))?
             .map_err(|_| PageError::Timeout)??;
-        self.page.top_level_site = site_of(&response.url)?;
+        let site = site_of(&response.url)?;
+        self.page.top_level_site = site.clone();
         self.page.origin = Origin::from_url(&response.url);
+        self.data = PageData::new(&session.storage, &visit.tab, &response.url, site);
         Ok(response)
     }
 
@@ -731,7 +755,8 @@ mod tests {
         }
         let url = Url::parse("https://page.example/").unwrap();
         let session = Session::new(SessionOptions::default()).unwrap();
-        let mut loader = PageLoader::new(&session, &url, &Stopper::default()).unwrap();
+        let mut loader =
+            PageLoader::new(&session, &url, &TabStorage::default(), &Stopper::default()).unwrap();
         let mut received = Vec::new();
         let mut output = Output::default();
         let mut channel = Channel::new(&sent[..], &mut received);

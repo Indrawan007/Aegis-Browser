@@ -1,16 +1,26 @@
-use aegis_core::UnixMillis;
-use url::Url;
+use aegis_core::{UnixMillis, is_public_suffix};
+use url::{Host, Url};
 
+use crate::date::parse_date;
 use crate::error::StorageError;
+
+/// Longest time that a cookie lasts, in seconds: 400 days.
+const MAX_AGE: u64 = 400 * 24 * 60 * 60;
+/// The same for cookies of scripts: 7 days. Many of them belong to trackers that
+/// run on the page itself.
+pub(crate) const MAX_SCRIPT_AGE: u64 = 7 * 24 * 60 * 60;
+/// Longest name and value together, and longest path.
+const MAX_COOKIE_BYTES: usize = 4096;
+const MAX_PATH_BYTES: usize = 1024;
 
 /// Context for SameSite cookie decisions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CookieRequestContext {
-    /// True for top-level navigations the user initiated/clicked through.
     pub is_top_level_navigation: bool,
-    /// False for a top-level navigation that another site started with a method
-    /// such as POST. Lax does not allow these.
+    /// False for methods such as POST, which can change something.
     pub is_safe_method: bool,
+    /// Whether another site started the request or passed it on.
+    pub is_from_other_site: bool,
 }
 
 impl CookieRequestContext {
@@ -19,6 +29,7 @@ impl CookieRequestContext {
         Self {
             is_top_level_navigation: false,
             is_safe_method: true,
+            is_from_other_site: false,
         }
     }
 
@@ -27,6 +38,7 @@ impl CookieRequestContext {
         Self {
             is_top_level_navigation: true,
             is_safe_method: true,
+            is_from_other_site: true,
         }
     }
 
@@ -35,6 +47,7 @@ impl CookieRequestContext {
         Self {
             is_top_level_navigation: false,
             is_safe_method: true,
+            is_from_other_site: true,
         }
     }
 }
@@ -74,6 +87,7 @@ impl SameSite {
 pub struct StoredCookie {
     pub name: String,
     pub value: String,
+    /// The host that gets the cookie. With a dot in front, those below it too.
     pub domain: String,
     pub path: String,
     pub expires_at: Option<UnixMillis>,
@@ -113,7 +127,7 @@ impl CookieInput {
         if name.is_empty() {
             return Err(StorageError::InvalidCookie("name cannot be empty".into()));
         }
-        if name.len() + value.len() + 1 > 4096 {
+        if name.len() + value.len() + 1 > MAX_COOKIE_BYTES {
             return Err(StorageError::InvalidCookie("cookie too large".into()));
         }
 
@@ -141,37 +155,34 @@ impl CookieInput {
                         domain = Some(v.trim_start_matches('.').to_ascii_lowercase());
                     }
                 }
-                "path" => {
-                    if let Some(v) = attr_value.filter(|v| !v.is_empty()) {
-                        path = Some(v.to_owned());
-                    }
-                }
+                // Others stand for the path of the request.
+                "path" => path = attr_value.filter(|v| v.starts_with('/')).map(str::to_owned),
                 "secure" => secure = true,
                 "httponly" => http_only = true,
                 "samesite" => {
-                    let v = attr_value.unwrap_or("Lax");
-                    same_site = SameSite::parse(v)?;
+                    let v = attr_value.unwrap_or_default();
+                    same_site = SameSite::parse(v).unwrap_or(SameSite::Lax);
                 }
                 "max-age" => {
                     if let Some(v) = attr_value {
                         if let Ok(seconds) = v.parse::<i64>() {
                             max_age_seen = true;
-                            if seconds <= 0 {
-                                expires_at = Some(UnixMillis(0));
-                            } else {
-                                expires_at = Some(now.saturating_add_secs(seconds as u64));
-                            }
+                            expires_at = Some(match u64::try_from(seconds) {
+                                Ok(seconds @ 1..) => now.saturating_add_secs(seconds),
+                                _ => UnixMillis(0),
+                            });
                         }
                     }
                 }
                 "expires" if !max_age_seen => {
-                    // Minimal support: no RFC-date parser yet.
-                    let _ = attr_value;
+                    expires_at = attr_value.and_then(parse_date).or(expires_at);
                 }
                 _ => {}
             }
         }
 
+        let latest = now.saturating_add_secs(MAX_AGE);
+        let expires_at = expires_at.map(|time: UnixMillis| time.min(latest));
         let input = Self {
             name: name.to_owned(),
             value: value.to_owned(),
@@ -205,7 +216,8 @@ impl CookieInput {
             ));
         }
         if let Some(path) = &self.path {
-            if !path.starts_with('/') || path.chars().any(char::is_control) {
+            let is_long = path.len() > MAX_PATH_BYTES;
+            if is_long || !path.starts_with('/') || path.chars().any(char::is_control) {
                 return Err(StorageError::InvalidCookie("invalid path".into()));
             }
         }
@@ -214,19 +226,42 @@ impl CookieInput {
                 "SameSite=None requires Secure".into(),
             ));
         }
+        // Servers trust these names.
+        let starts_with = |prefix: &str| {
+            let start = self.name.get(..prefix.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        };
+        let is_for_host = self.domain.is_none() && self.path.as_deref() == Some("/");
+        if (starts_with("__Secure-") && !self.secure)
+            || (starts_with("__Host-") && !(self.secure && is_for_host))
+        {
+            return Err(StorageError::InvalidCookie(
+                "the name promises more than the attributes".into(),
+            ));
+        }
         Ok(())
     }
 }
 
-/// Returns true when `request_host` matches the cookie domain (exact or suffix).
+/// Whether a host gets cookies of a domain, as [`normalize_domain`] returns it.
 #[must_use]
 pub fn domain_matches(request_host: &str, cookie_domain: &str) -> bool {
-    let req = request_host.to_ascii_lowercase();
-    let dom = cookie_domain.trim_start_matches('.').to_ascii_lowercase();
-    if req == dom {
-        return true;
+    match cookie_domain.strip_prefix('.') {
+        Some(domain) => request_host == domain || request_host.ends_with(cookie_domain),
+        None => request_host == cookie_domain,
     }
-    req.ends_with(&format!(".{dom}"))
+}
+
+/// Whether nobody on the way to the server can read or change something.
+#[must_use]
+pub fn is_trustworthy(url: &Url) -> bool {
+    url.scheme() == "https"
+        || match url.host() {
+            Some(Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
 }
 
 /// Returns true when a request path matches a cookie path per RFC-like prefix rules.
@@ -269,7 +304,8 @@ pub fn default_path(url: &Url) -> String {
     }
 }
 
-/// Normalize domain for storage: prefer explicit domain when valid for host, else host.
+/// The domain of a cookie as it is stored: the host of the URL if only that gets
+/// the cookie, and otherwise `requested` with a dot in front.
 pub fn normalize_domain(url: &Url, requested: Option<&str>) -> Result<String, StorageError> {
     let host = url
         .host_str()
@@ -279,15 +315,18 @@ pub fn normalize_domain(url: &Url, requested: Option<&str>) -> Result<String, St
         return Ok(host);
     };
     let requested = requested.trim_start_matches('.').to_ascii_lowercase();
-    if requested.is_empty() {
-        return Err(StorageError::InvalidCookie("domain cannot be empty".into()));
+    let is_name = matches!(url.host(), Some(Host::Domain(_)));
+    if requested.is_empty() || (requested == host && (!is_name || is_public_suffix(&host))) {
+        return Ok(host);
     }
-    if !domain_matches(&host, &requested) {
+    let domain = format!(".{requested}");
+    // Otherwise a site could set cookies for all others below `com`.
+    if !is_name || is_public_suffix(&requested) || !domain_matches(&host, &domain) {
         return Err(StorageError::InvalidCookie(
             "cookie domain does not match request host".into(),
         ));
     }
-    Ok(requested)
+    Ok(domain)
 }
 
 #[must_use]
@@ -311,9 +350,71 @@ mod tests {
 
     #[test]
     fn domain_match_rules() {
-        assert!(domain_matches("www.example.com", "example.com"));
+        assert!(domain_matches("www.example.com", ".example.com"));
+        assert!(domain_matches("example.com", ".example.com"));
+        assert!(!domain_matches("badexample.com", ".example.com"));
         assert!(domain_matches("example.com", "example.com"));
-        assert!(!domain_matches("badexample.com", "example.com"));
+        assert!(!domain_matches("www.example.com", "example.com"));
+    }
+
+    #[test]
+    fn domains_reach_no_further_than_the_site() {
+        for (url, requested, expected) in [
+            ("https://a.example.com/", None, Some("a.example.com")),
+            (
+                "https://a.example.com/",
+                Some("example.com"),
+                Some(".example.com"),
+            ),
+            (
+                "https://a.example.com/",
+                Some(".A.Example.com"),
+                Some(".a.example.com"),
+            ),
+            ("https://a.example.com/", Some("b.example.com"), None),
+            ("https://a.example.com/", Some("com"), None),
+            ("https://a.example.co.uk/", Some("co.uk"), None),
+            ("https://user.github.io/", Some("github.io"), None),
+            ("http://localhost/", Some("localhost"), Some("localhost")),
+            ("http://127.0.0.1/", Some("127.0.0.1"), Some("127.0.0.1")),
+            ("http://127.0.0.1/", Some("0.0.1"), None),
+        ] {
+            let url = Url::parse(url).unwrap();
+            let domain = normalize_domain(&url, requested).ok();
+            assert_eq!(domain.as_deref(), expected, "{url} {requested:?}");
+        }
+    }
+
+    #[test]
+    fn unusual_attributes() {
+        let now = UnixMillis(1_000_000_000_000);
+        let parse = |header: &str| CookieInput::parse_set_cookie(header, now);
+        let end = |header: &str| parse(header).unwrap().expires_at;
+        let date = "Expires=Mon, 10 Sep 2001 01:46:40 GMT";
+        let next_day = Some(now.saturating_add_secs(86_400));
+        assert_eq!(end("a=1"), None);
+        assert_eq!(end("a=1; Expires=soon"), None);
+        assert_eq!(end(&format!("a=1; {date}")), next_day);
+        // `Max-Age` counts, wherever it is.
+        let soon = Some(now.saturating_add_secs(60));
+        assert_eq!(end(&format!("a=1; {date}; Max-Age=60")), soon);
+        assert_eq!(end(&format!("a=1; Max-Age=60; {date}")), soon);
+        let latest = Some(now.saturating_add_secs(MAX_AGE));
+        assert_eq!(end("a=1; Max-Age=99999999999"), latest);
+        assert_eq!(end("a=1; Expires=Fri, 31 Dec 9999 23:59:59 GMT"), latest);
+
+        let cookie = parse("a=1; Path=app; SameSite=Whatever").unwrap();
+        assert_eq!((cookie.path, cookie.same_site), (None, SameSite::Lax));
+        for header in [
+            "__Secure-a=1",
+            "__Host-a=1; Secure",
+            "__host-a=1; Secure; Path=/; Domain=example.com",
+            "a=1; SameSite=None",
+        ] {
+            assert!(parse(header).is_err(), "{header}");
+        }
+        assert!(parse("__Secure-a=1; Secure").is_ok());
+        assert!(parse("__Host-a=1; Secure; Path=/").is_ok());
     }
 
     #[test]

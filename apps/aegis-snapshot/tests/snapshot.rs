@@ -11,7 +11,7 @@ use aegis_compositor::Rgba;
 use aegis_core::{Origin, Url};
 use aegis_page::{
     ClickKind, FormData, Key, KeyPress, Navigation, Page, PageError, PageSize, Session,
-    SessionOptions, Stopper, ViewChange,
+    SessionOptions, Stopper, TabStorage, ViewChange, Visit,
 };
 use aegis_snapshot::{Snapshot, SnapshotError, SnapshotOptions, encode_png, snapshot};
 
@@ -787,6 +787,73 @@ fn pages_of_a_session_share_cookies() {
     assert_eq!(title(&session()), "new");
 }
 
+/// Writes its cookies and what is stored to the console, and then adds to it.
+const NOTES: &str = "<script>
+    const count = (area) => {
+      const old = area.getItem('n') ?? 0;
+      area.setItem('n', Number(old) + 1);
+      return `${old}>${area.n}`;
+    };
+    const cookies = document.cookie;
+    document.cookie = 'mine=1; Max-Age=600';
+    document.cookie = 'visited=stolen';
+    document.cookie = 'short=1';
+    console.log([count(localStorage), count(sessionStorage), cookies, document.cookie].join(' | '));
+    addEventListener('click', () => console.log(localStorage.n, localStorage.length));
+    </script>";
+
+#[test]
+fn data_of_sites_stays_in_the_profile() {
+    let server = Server::page(NOTES);
+    let directory = tempfile::tempdir().expect("tempdir");
+    let session = || {
+        Session::new(SessionOptions {
+            page_program: options().page_program,
+            profile: Some(directory.path().join("profile")),
+            ..SessionOptions::default()
+        })
+        .expect("session")
+    };
+    let last = |page: &Page| {
+        let line = page.console().last().cloned().unwrap_or_default();
+        line.trim_start_matches("Log: ").to_owned()
+    };
+    let open = |session: &Session, tab: &TabStorage| {
+        let visit = Visit {
+            tab: tab.clone(),
+            ..Visit::new(server.url())
+        };
+        let page = session.visit(&visit, SIZE, &Stopper::default());
+        page.expect("page")
+    };
+    let cookies = "mine=1; visited=stolen; short=1";
+    let first = session();
+    let tab = TabStorage::default();
+    let mut page = open(&first, &tab);
+    assert_eq!(last(&page), format!("0>1 | 0>1 |  | {cookies}"));
+    let others = [tab, TabStorage::default()].map(|tab| open(&first, &tab));
+    let counts = [&others[0], &others[1]].map(last);
+    assert_eq!(counts[0], format!("1>2 | 1>2 | {cookies} | {cookies}"));
+    assert_eq!(counts[1], format!("2>3 | 0>1 | {cookies} | {cookies}"));
+    // The first page sees what the others did.
+    page.click(5, 5).expect("page");
+    assert_eq!(last(&page), "3 1");
+    // Pages keep the profile open too.
+    drop((page, others, first));
+
+    let second = session();
+    let page = open(&second, &TabStorage::default());
+    assert_eq!(last(&page), format!("3>4 | 0>1 | mine=1 | {cookies}"));
+    let sites = second.sites().unwrap();
+    assert_eq!((sites.len(), sites[0].cookies, sites[0].bytes), (1, 3, 2));
+    second.delete_site(&sites[0].site).unwrap();
+    let mut page = open(&second, &TabStorage::default());
+    assert_eq!(last(&page), format!("0>1 | 0>1 |  | {cookies}"));
+    second.delete_everything().unwrap();
+    page.click(5, 5).expect("page");
+    assert_eq!(last(&page), "undefined 0");
+}
+
 /// Let a page run until something is true.
 fn run_until(page: &mut Page, mut is_done: impl FnMut(&Page) -> bool) {
     let start = Instant::now();
@@ -1080,8 +1147,12 @@ fn answers_to_forms_are_pages() {
         height: 20,
         full_page: false,
     };
+    let visit = Visit {
+        form: Some(form),
+        ..Visit::new(url.clone())
+    };
     let page = session()
-        .open_with(url, Some(&form), size, &Stopper::default())
+        .visit(&visit, size, &Stopper::default())
         .expect("answer");
     assert_eq!(page.image.pixel(5, 5), Some(GREEN));
     assert_eq!(server.requests(), ["/", "/loginuser=me"]);

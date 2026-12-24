@@ -93,6 +93,13 @@ impl<'de> Deserialize<'de> for Site {
     }
 }
 
+/// Whether anybody can get a name below this domain, as with `com` or `co.uk`.
+/// Sites below it have nothing to do with each other.
+#[must_use]
+pub fn is_public_suffix(domain: &str) -> bool {
+    psl::domain_str(domain).is_none()
+}
+
 fn canonical_host(url: &Url) -> Option<String> {
     match url.host()? {
         Host::Domain(domain) => Some(domain.trim_end_matches('.').to_ascii_lowercase()),
@@ -124,6 +131,20 @@ mod tests {
             site("http://a.b.example.com").as_str(),
             "http://example.com"
         );
+    }
+
+    #[test]
+    fn knows_public_suffixes() {
+        for (domain, expected) in [
+            ("com", true),
+            ("co.uk", true),
+            ("github.io", true),
+            ("localhost", true),
+            ("example.com", false),
+            ("www.example.co.uk", false),
+        ] {
+            assert_eq!(is_public_suffix(domain), expected, "{domain}");
+        }
     }
 
     #[test]

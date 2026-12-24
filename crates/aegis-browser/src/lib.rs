@@ -59,24 +59,18 @@ impl CookieStore for StorageCookieStore {
         &self,
         partition: &aegis_core::StoragePartitionKey,
         url: &Url,
-        is_top_level_navigation: bool,
-        is_safe_method: bool,
-        include_http_only: bool,
+        mode: CookieRequestMode,
         now: UnixMillis,
     ) -> Option<String> {
-        // SameSite is evaluated by storage using both partition (cross-site?) and
-        // this request context. For first-party requests the result is always allow.
-        let context = if is_top_level_navigation {
-            CookieRequestContext {
-                is_top_level_navigation: true,
-                is_safe_method,
-            }
-        } else {
-            CookieRequestContext::cross_site_subresource()
+        // Storage also finds out from the partition whether another site is involved.
+        let context = CookieRequestContext {
+            is_top_level_navigation: mode.is_top_level_navigation,
+            is_safe_method: mode.is_safe_method,
+            is_from_other_site: mode.is_from_other_site,
         };
         let storage = self.storage.lock().ok()?;
         storage
-            .cookie_header_for_url(partition, url, include_http_only, now, context)
+            .cookie_header_for_url(partition, url, mode.include_http_only, now, context)
             .ok()
             .flatten()
     }
@@ -111,7 +105,7 @@ pub struct BrowserRequest {
     pub resource_type: ResourceType,
     pub is_user_initiated: bool,
     pub is_top_level_navigation: bool,
-    /// Whether a navigation went through another site, or started there.
+    /// Whether the request went through another site, or a navigation started there.
     pub is_from_other_site: bool,
     /// The most that may be attached. The policy can still attach less.
     pub credentials: CredentialMode,
@@ -139,6 +133,15 @@ impl BrowserRequest {
         }
     }
 
+    /// Open an address that a page with the origin `source` leads to.
+    #[must_use]
+    pub fn document_from(top_level_site: Site, url: Url, source: &Origin) -> Self {
+        Self {
+            is_from_other_site: Site::from_url(&url) != Site::from_origin(source),
+            ..Self::document_get(top_level_site, url)
+        }
+    }
+
     /// Send a form of a page with the origin `source`, and open the answer.
     #[must_use]
     pub fn document_post(
@@ -150,13 +153,12 @@ impl BrowserRequest {
     ) -> Self {
         Self {
             method: RequestMethod::Post,
-            is_from_other_site: Site::from_url(&url) != Site::from_origin(source),
             headers: vec![
                 ("origin".into(), source.ascii_serialization()),
                 ("content-type".into(), content_type.into()),
             ],
             body,
-            ..Self::document_get(top_level_site, url)
+            ..Self::document_from(top_level_site, url, source)
         }
     }
 }
@@ -319,7 +321,8 @@ impl BrowserNetwork {
                     is_safe_method: matches!(
                         request.method,
                         RequestMethod::Get | RequestMethod::Head
-                    ) || !request.is_from_other_site,
+                    ),
+                    is_from_other_site: request.is_from_other_site,
                     include_http_only: true,
                 },
             })

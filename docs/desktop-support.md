@@ -6,8 +6,9 @@
 cargo run --release -p aegis-desktop -- [OPSI] [ALAMAT]...
 ```
 
-Setiap alamat dibuka di tab sendiri. Opsi: `--block <domain>` dan `--allow <domain>` seperti di `aegis-snapshot`, dan
-`--no-sandbox` yang hanya ada di build debug. Program membutuhkan Rust 1.95 atau lebih baru
+Setiap alamat dibuka di tab sendiri. Opsi: `--private` untuk jendela privat, `--profile <direktori>` untuk
+menyimpan data di tempat lain, `--block <domain>` dan `--allow <domain>` seperti di
+`aegis-snapshot`, dan `--no-sandbox` yang hanya ada di build debug. Program membutuhkan Rust 1.95 atau lebih baru
 untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 
 ## Yang bisa dilakukan
@@ -39,6 +40,13 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 - Gulir dengan roda mouse, keyboard, atau bilah gulir. Roda juga menggulir kotak di dalam
   halaman.
 - Mengubah ukuran jendela menata ulang halaman.
+- Cookie dan `localStorage` tetap ada setelah jendela ditutup, jadi login di situs sederhana bisa bertahan.
+- Riwayat halaman yang dikunjungi (`Ctrl+H`): cari menurut judul atau alamat, buka lagi, atau
+  hapus satu per satu.
+- Data situs (`Ctrl+Shift+Delete`): lihat situs mana yang menyimpan sesuatu, lalu hapus satu
+  situs atau semuanya. Yang dihapus: riwayat, cookie, dan data situs.
+- Jendela privat (`Ctrl+Shift+N`): tidak menulis apa pun ke disk dan tidak melihat data jendela
+  biasa. Situs yang dikunjungi dan penyedia internet tetap bisa melihat kunjungannya.
 - Label "Not secure" untuk halaman `http`.
 - Halaman kesalahan dengan tombol "Try again".
 
@@ -50,6 +58,9 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 | `Ctrl+Tab`, `Ctrl+PageDown` | Tab berikutnya |
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | Tab sebelumnya |
 | `Ctrl+1` sampai `Ctrl+8`, `Ctrl+9` | Tab ke-1 sampai ke-8, tab terakhir |
+| `Ctrl+H` | Riwayat |
+| `Ctrl+Shift+Delete` | Data situs |
+| `Ctrl+Shift+N` | Jendela privat baru |
 | `Ctrl+L`, `Alt+D` | Ke bilah alamat |
 | `Alt+←`, `Alt+→`, tombol samping mouse | Kembali, maju |
 | `F5`, `Ctrl+R` | Muat ulang |
@@ -87,11 +98,28 @@ untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 - Formulir POST di halaman `https` tidak dikirim ke alamat `http`. Muat ulang tidak mengirim
   formulir lagi, tetapi membuka alamat hasilnya dengan GET.
 - Tautan selain `http` dan `https` tidak dibuka, dan tidak diteruskan ke program lain.
-- Cookie berlaku untuk semua halaman sampai jendela ditutup. Tidak ada yang disimpan ke
-  disk: cookie, riwayat, dan `localStorage` hilang bersama jendelanya. `localStorage` bahkan hanya
-  berlaku selama satu halaman terbuka.
 
 Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-support.md`.
+
+## Data yang disimpan
+
+- Tempatnya `$XDG_DATA_HOME/aegis`, biasanya `~/.local/share/aegis`. Hanya akun Linux pemiliknya yang
+  bisa membacanya, tetapi isinya **tidak dienkripsi**: program lain di akun yang sama bisa
+  membacanya juga.
+- Setiap alamat hanya sekali ada di riwayat, dengan waktu kunjungan terakhir. Yang lebih tua dari
+  90 hari dihapus saat browser dibuka atau ditutup, dan paling banyak ada 20.000 alamat.
+- Cookie tanpa masa berlaku hilang saat jendela ditutup, yang lain paling lama 400 hari, dan yang
+  dibuat skrip paling lama 7 hari. `sessionStorage` berlaku selama tabnya terbuka.
+- Data situs lain yang dimuat di dalam sebuah halaman terpisah dari datanya sendiri, jadi tidak
+  bisa dipakai untuk mengikuti pengguna antar situs.
+- Halaman tidak pernah membuka berkasnya. Ia meminta lewat program utama, yang menentukan sendiri
+  data milik situs mana yang boleh dijangkau. Cookie `HttpOnly` tidak pernah sampai ke skrip.
+- Data yang dihapus ditimpa di dalam berkasnya. Pada SSD, sisa lama di perangkatnya tidak bisa
+  dijamin hilang.
+- Halaman yang masih terbuka saat datanya dihapus bisa menyimpan data lagi.
+- Hanya satu jendela biasa bisa memakai profil. Jendela privat boleh berapa saja.
+- Berkas yang rusak disisihkan dan browser mulai tanpa data, dengan pemberitahuan. Berkas itu
+  ikut terhapus oleh "Delete everything".
 
 ## Belum didukung
 
@@ -104,6 +132,7 @@ Aturan sandbox, pelacak, dan batas sumber daya sama dengan `docs/snapshot-suppor
 - Memindahkan tab ke jendela lain, menyematkan tab, ikon situs, dan membuka lagi tab setelah
   browser ditutup. Skrip tidak bisa tahu bahwa tabnya sedang tidak terlihat.
 - Formulir POST dengan `target` tetap terbuka di tab yang sama.
+- Enkripsi data, mengubah masa simpan riwayat, dan menghapus data menurut waktu.
 - Bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat
   seperti detik.com butuh lebih dari 20 detik.

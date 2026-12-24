@@ -17,6 +17,11 @@ use serde::{Deserialize, Serialize};
 /// Most bytes that a script can send with one request.
 pub const MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Most bytes of a cookie with its attributes that a script can write.
+pub const MAX_COOKIE_TEXT_BYTES: u64 = 16 * 1024;
+/// Most bytes of a [`StorageChange`].
+pub const MAX_STORAGE_CHANGE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// What the process of the page has to do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderPage {
@@ -224,6 +229,22 @@ pub struct PageView {
     pub height: u32,
 }
 
+/// Where scripts store data by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StorageArea {
+    /// `localStorage`: all pages of an origin share it.
+    Local,
+    /// `sessionStorage`: the same, but only within a tab, as long as that is open.
+    Session,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StorageChange {
+    Set { key: String, value: String },
+    Remove { key: String },
+    Clear,
+}
+
 /// What a page wants to do with a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileKind {
@@ -284,6 +305,13 @@ pub enum BrowserToPage {
     },
     /// The payload is the body; the one in the response is empty.
     Fetched(FetchResponse),
+    /// The payload is the text for `document.cookie`.
+    Cookies,
+    /// The payload are the names and values, as pairs. There is none if the page
+    /// has this version already.
+    Stored {
+        version: u64,
+    },
     Failed(LoadError),
 }
 
@@ -302,6 +330,18 @@ pub enum PageToBrowser {
     /// The browser answers with the result of the request with this number.
     /// The number is free again afterwards.
     Wait(u32),
+    /// Ask for the cookies that scripts can read.
+    ReadCookies,
+    /// The payload is a cookie that a script wrote. There is no answer.
+    WriteCookie,
+    /// Ask for everything in an area, unless `version` is the current one.
+    ReadStorage {
+        area: StorageArea,
+        version: Option<u64>,
+    },
+    /// The payload is a [`StorageChange`]. There is no answer. Each change adds one
+    /// to the version.
+    ChangeStorage(StorageArea),
     /// Output of scripts.
     Console(String),
     /// A problem that did not prevent rendering.

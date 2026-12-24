@@ -31,6 +31,8 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - Semua pesan memakai tipe dari `aegis-ipc`. Byte mentah (body, pixel) hanya boleh mengikuti pesan bertipe
   lewat `Channel`, dengan batas ukuran per jenis pesan.
 - Browser memeriksa ulang setiap permintaan renderer: policy, CORS, cookie, header, dan batas jumlah.
+- Halaman tidak menyebut situsnya saat meminta cookie atau `localStorage`. Browser memakai alamat dokumen
+  yang ia muat sendiri.
 - Frame memiliki batas ukuran (`MAX_FRAME_BYTES`) dan panjang divalidasi sebelum decode.
 - Identitas pengirim diambil dari channel, bukan dari field pesan; handshake memeriksa versi dan `renderer_id`/`site_instance`.
 - Payload tidak boleh berisi path, pointer, atau file descriptor mentah.

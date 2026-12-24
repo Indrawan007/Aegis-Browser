@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aegis_core::{Origin, Url};
 use aegis_page::{
-    Choices, FormData, KeyPress, Navigation, PageView, Session, TextField, ViewChange,
+    Choices, FormData, KeyPress, Navigation, PageView, Session, TabStorage, TextField, ViewChange,
 };
 use eframe::egui::{ColorImage, Context, Id, Key, Modifiers, TextureHandle, TextureOptions, Vec2};
 
@@ -92,6 +92,8 @@ impl OpenList {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WantedTab {
     pub url: Url,
+    /// The page that opens it.
+    pub source: Option<Origin>,
     /// Whether the user still looks at the page before.
     pub is_behind: bool,
 }
@@ -99,6 +101,7 @@ pub struct WantedTab {
 pub struct Tab {
     pub id: u64,
     pub history: History,
+    pub storage: TabStorage,
     /// What is in the address bar. The user can be changing it.
     pub address: String,
     pub shown: Option<Shown>,
@@ -112,6 +115,8 @@ pub struct Tab {
     /// What is left of small movements of the mouse wheel.
     pub scroll_rest: Vec2,
     pub wanted_tab: Option<WantedTab>,
+    /// The address of the page in the list of visited pages.
+    visited: Option<Url>,
     is_visible: bool,
     /// Whether the last click asks for a tab that is not shown at once.
     opens_behind: bool,
@@ -133,12 +138,13 @@ pub fn page_id(tab: u64) -> Id {
 impl Tab {
     /// A tab that is not visible yet. Pages of `history` load when the user goes to
     /// them.
-    pub fn new(id: u64, history: History) -> Self {
+    pub fn new(id: u64, history: History, storage: TabStorage) -> Self {
         Self {
             id,
             // Documents of a tab that opens again must not look like the old ones.
             last_document: history.last_document(),
             history,
+            storage,
             address: String::new(),
             shown: None,
             loading: None,
@@ -148,6 +154,7 @@ impl Tab {
             pointer: None,
             scroll_rest: Vec2::ZERO,
             wanted_tab: None,
+            visited: None,
             is_visible: false,
             opens_behind: false,
             has_clicked: false,
@@ -194,9 +201,13 @@ impl Tab {
     }
 
     /// Open an address in place of what is there, for example from another tab.
-    pub fn open_first(&mut self, shared: &Shared, url: Url) {
+    pub fn open_first(&mut self, shared: &Shared, url: Url, source: Option<Origin>) {
         self.address = url.to_string();
-        self.open(shared, Step::New, Target::new(url));
+        let target = Target {
+            source,
+            ..Target::new(url)
+        };
+        self.open(shared, Step::New, target);
     }
 
     /// Go to what the user typed.
@@ -216,6 +227,11 @@ impl Tab {
         self.history.current().map(|entry| &entry.url)
     }
 
+    /// Changes when the tab starts to load a page or goes to another address.
+    pub fn place(&self) -> (u64, Option<Url>) {
+        (self.last_document, self.current_url().cloned())
+    }
+
     /// Start to load a page.
     pub fn open(&mut self, shared: &Shared, step: Step, target: Target) {
         self.notice = None;
@@ -224,9 +240,17 @@ impl Tab {
         self.last_document += 1;
         let wake = shared.context.clone();
         let session = Arc::clone(&shared.session);
-        let page = OpenPage::start(session, target, shared.size, self.is_visible, move || {
-            wake.request_repaint();
-        });
+        let (storage, is_visible) = (self.storage.clone(), self.is_visible);
+        let page = OpenPage::start(
+            session,
+            target,
+            storage,
+            shared.size,
+            is_visible,
+            move || {
+                wake.request_repaint();
+            },
+        );
         // This ends the page that was loading until now.
         self.loading = Some(Loading {
             page,
@@ -282,7 +306,11 @@ impl Tab {
             Navigation::Open { url, replace } => {
                 let replaces = replace || !is_wanted;
                 let step = if replaces { Step::RELOAD } else { Step::New };
-                self.open(shared, step, Target::new(url));
+                let target = Target {
+                    source: self.current_url().map(Origin::from_url),
+                    ..Target::new(url)
+                };
+                self.open(shared, step, target);
             }
             Navigation::Submit {
                 url,
@@ -323,7 +351,12 @@ impl Tab {
             self.notice = Some("The page was kept from opening another tab".into());
         } else if is_web(&url) {
             let is_behind = self.opens_behind;
-            self.wanted_tab = Some(WantedTab { url, is_behind });
+            let source = self.current_url().map(Origin::from_url);
+            self.wanted_tab = Some(WantedTab {
+                url,
+                source,
+                is_behind,
+            });
         } else {
             self.refuse_scheme(&url);
         }
@@ -346,6 +379,12 @@ impl Tab {
             self.address = url.to_string();
         }
         let step = if replaces { Step::RELOAD } else { Step::New };
+        // Pages could fill the list of visited pages with addresses of their own.
+        if !replaces {
+            shared.session.record_visit(&url);
+            shared.session.name_visit(&url, &self.title());
+            self.visited = Some(url.clone());
+        }
         self.history.take(step, url, document);
     }
 
@@ -438,6 +477,9 @@ impl Tab {
         {
             self.address = url.to_string();
         }
+        // Its title comes with the first picture.
+        shared.session.record_visit(&url);
+        self.visited = Some(url.clone());
         self.history.take(loading.step, url, loading.document);
         self.has_clicked = false;
         self.error = None;
@@ -482,7 +524,12 @@ impl Tab {
             // It would be in the wrong place.
             self.list = None;
         }
+        let has_title = shown.view.title != picture.view.title;
         shown.view = picture.view;
+        if has_title && let Some(url) = &self.visited {
+            let title = short_text(&shown.view.title, MAX_TITLE_CHARS);
+            shared.session.name_visit(url, &title);
+        }
         // Something else can be below the pointer now.
         if let Some((x, y)) = self.pointer {
             shown.page.send(Command::FindLink { x, y });
@@ -587,7 +634,7 @@ mod tests {
     fn tab(url: &str) -> Tab {
         let mut history = History::default();
         history.take(Step::New, Url::parse(url).unwrap(), 7);
-        Tab::new(1, history)
+        Tab::new(1, history, TabStorage::default())
     }
 
     #[test]
@@ -606,6 +653,8 @@ mod tests {
         tab.navigate(&shared, both);
         let wanted = tab.wanted_tab.take().unwrap();
         assert_eq!(wanted.url.as_str(), "https://b.example/");
+        let source = Origin::parse("https://a.example").unwrap();
+        assert_eq!(wanted.source, Some(source));
         assert!(wanted.is_behind);
         assert!(tab.notice.take().is_some());
         tab.navigate(&shared, vec![open_tab("https://b.example/")]);
@@ -624,8 +673,9 @@ mod tests {
 
     #[test]
     fn tabs_have_a_title() {
-        assert_eq!(Tab::new(1, History::default()).title(), "");
-        assert!(Tab::new(1, History::default()).is_empty());
+        let empty = Tab::new(1, History::default(), TabStorage::default());
+        assert_eq!(empty.title(), "");
+        assert!(empty.is_empty());
         let tab = tab("https://a.example/page");
         assert_eq!(tab.title(), "a.example");
         assert!(!tab.is_empty());

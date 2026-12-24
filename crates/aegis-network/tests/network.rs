@@ -9,8 +9,9 @@ use aegis_core::{
     RequestId, Site, StoragePartitionKey, UnixMillis, Url,
 };
 use aegis_network::{
-    CookieStore, DohConfig, HttpVersion, InterceptAction, InterceptResponse, InterceptedRequest,
-    NetworkClient, NetworkConfig, NetworkError, NetworkRequest, RequestInterceptor, TlsTrust,
+    CookieRequestMode, CookieStore, DohConfig, HttpVersion, InterceptAction, InterceptResponse,
+    InterceptedRequest, NetworkClient, NetworkConfig, NetworkError, NetworkRequest,
+    RequestInterceptor, TlsTrust,
 };
 use bytes::Bytes;
 use flate2::Compression;
@@ -472,9 +473,7 @@ impl CookieStore for TestCookieStore {
         &self,
         _partition: &aegis_core::StoragePartitionKey,
         _url: &Url,
-        _is_top_level_navigation: bool,
-        _is_safe_method: bool,
-        _include_http_only: bool,
+        _mode: CookieRequestMode,
         _now: UnixMillis,
     ) -> Option<String> {
         self.cookie.lock().unwrap().clone()

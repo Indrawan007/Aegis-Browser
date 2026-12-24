@@ -1,0 +1,401 @@
+//! What the browser remembers: visited pages, and the data of sites. The user can
+//! search it and delete it.
+
+use aegis_core::{Site, UnixMillis, Url};
+use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
+use eframe::egui::{
+    Align, Color32, Key, Label, Layout, Modifiers, PointerButton, RichText, ScrollArea, Sense,
+    TextEdit, Ui, vec2,
+};
+
+use crate::address::short_text;
+
+/// Entries that the list has at first, and how many more the user gets each time.
+const ENTRIES: usize = 200;
+const MAX_CHARS: usize = 160;
+const MAX_HOST_CHARS: usize = 40;
+const ROW_HEIGHT: f32 = 30.0;
+const MAX_WIDTH: f32 = 860.0;
+
+const GRAY: Color32 = Color32::from_gray(95);
+const RED: Color32 = Color32::from_rgb(176, 32, 32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    History,
+    Sites,
+}
+
+/// What the window has to do for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryAction {
+    Close,
+    Open {
+        url: Url,
+        in_new_tab: bool,
+    },
+    /// The data of a site is gone, or that of all sites. What the tabs know of it
+    /// has to go too.
+    Deleted(Option<Site>),
+}
+
+/// What the user wants to delete, once that is confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Deletion {
+    Site(Site),
+    Everything,
+}
+
+pub struct Library {
+    pub section: Section,
+    is_private: bool,
+    search: String,
+    limit: usize,
+    entries: Vec<HistoryEntry>,
+    sites: Vec<SiteUsage>,
+    /// Whether the lists have to be read again.
+    is_old: bool,
+    /// The deletion that the user has to confirm.
+    asks: Option<Deletion>,
+    message: Option<String>,
+    has_focus: bool,
+}
+
+impl Library {
+    pub fn new(section: Section, is_private: bool) -> Self {
+        Self {
+            section,
+            is_private,
+            search: String::new(),
+            limit: ENTRIES,
+            entries: Vec::new(),
+            sites: Vec::new(),
+            is_old: true,
+            asks: None,
+            message: None,
+            has_focus: false,
+        }
+    }
+
+    fn read(&mut self, session: &Session) -> Result<(), PageError> {
+        self.entries = session.history(&self.search, self.limit)?;
+        let words = self.search.to_lowercase();
+        self.sites = session.sites()?;
+        self.sites.retain(|usage| {
+            let host = usage.site.host();
+            words.split_whitespace().all(|word| host.contains(word))
+        });
+        Ok(())
+    }
+
+    fn delete(&mut self, session: &Session, deletion: Deletion) -> LibraryAction {
+        let (result, site) = match deletion {
+            Deletion::Site(site) => (session.delete_site(&site), Some(site)),
+            Deletion::Everything => (session.delete_everything(), None),
+        };
+        self.is_old = true;
+        self.message = Some(match result {
+            Ok(()) => "Deleted. Pages that are still open can store data again".into(),
+            Err(error) => format!("Not everything was deleted: {error}"),
+        });
+        LibraryAction::Deleted(site)
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, session: &Session) -> Option<LibraryAction> {
+        if std::mem::take(&mut self.is_old)
+            && let Err(error) = self.read(session)
+        {
+            self.message = Some(format!("The data could not be read: {error}"));
+        }
+        let mut action = None;
+        if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            // The first time, this only answers the question.
+            if self.asks.take().is_none() {
+                action = Some(LibraryAction::Close);
+            }
+        }
+        let margin = ((ui.available_width() - MAX_WIDTH) / 2.0).max(16.0);
+        let area = ui.max_rect().shrink2(vec2(margin, 16.0));
+        ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(area), |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            action = self.show_head(ui).or(action.take());
+            if let Some(deletion) = self.show_question(ui) {
+                action = Some(self.delete(session, deletion));
+            }
+            if let Some(message) = &self.message {
+                ui.label(message);
+            }
+            ui.separator();
+            let shown = match self.section {
+                Section::History => self.show_history(ui, session),
+                Section::Sites => {
+                    self.show_sites(ui);
+                    None
+                }
+            };
+            action = action.take().or(shown);
+        });
+        action
+    }
+
+    fn show_head(&mut self, ui: &mut Ui) -> Option<LibraryAction> {
+        let mut closes = false;
+        ui.horizontal(|ui| {
+            for (section, name) in [
+                (Section::History, "History"),
+                (Section::Sites, "Data of sites"),
+            ] {
+                let name = RichText::new(name).size(18.0).color(Color32::BLACK);
+                if ui.selectable_label(self.section == section, name).clicked() {
+                    self.section = section;
+                    self.asks = None;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                closes = ui.button("Close").clicked();
+                if ui.button("Delete everything…").clicked() {
+                    self.asks = Some(Deletion::Everything);
+                }
+            });
+        });
+        let search = TextEdit::singleline(&mut self.search)
+            .hint_text("Search")
+            .background_color(Color32::from_gray(243))
+            .desired_width(f32::INFINITY);
+        let response = ui.add(search);
+        if !std::mem::replace(&mut self.has_focus, true) {
+            response.request_focus();
+        }
+        if response.changed() {
+            self.limit = ENTRIES;
+            self.is_old = true;
+        }
+        let text = if self.is_private {
+            "This window is private: all of this is gone when it closes."
+        } else {
+            "Visited pages are kept for 90 days. Nobody else gets this list, but whoever can use \
+             your account on this computer can read it, and the data of sites too."
+        };
+        ui.label(RichText::new(text).color(GRAY));
+        closes.then_some(LibraryAction::Close)
+    }
+
+    /// Let the user confirm a deletion. Returns it if so.
+    fn show_question(&mut self, ui: &mut Ui) -> Option<Deletion> {
+        let question = match self.asks.as_ref()? {
+            Deletion::Everything => {
+                "Delete the history, all cookies, and all data of sites? This signs you out \
+                 everywhere."
+                    .to_owned()
+            }
+            Deletion::Site(site) => format!(
+                "Delete the cookies, data, and history of {}? This signs you out there.",
+                name_of(site)
+            ),
+        };
+        let mut answer = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(question).color(RED).strong());
+            if ui.button("Delete").clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+        let deletion = answer.and_then(|_| self.asks.take());
+        deletion.filter(|_| answer == Some(true))
+    }
+
+    fn show_history(&mut self, ui: &mut Ui, session: &Session) -> Option<LibraryAction> {
+        if self.entries.is_empty() {
+            self.show_nothing(ui, "No visited pages");
+            return None;
+        }
+        let now = UnixMillis::now();
+        let has_more = self.entries.len() >= self.limit;
+        let rows = self.entries.len() + usize::from(has_more);
+        let mut action = None;
+        let mut deleted = None;
+        let area = ScrollArea::vertical().auto_shrink(false);
+        area.show_rows(ui, ROW_HEIGHT, rows, |ui, range| {
+            for index in range {
+                let Some(entry) = self.entries.get(index) else {
+                    if ui.button("Show more").clicked() {
+                        self.limit += ENTRIES;
+                        self.is_old = true;
+                    }
+                    continue;
+                };
+                show_row(ui, |ui| {
+                    if ui.button("Delete").clicked() {
+                        deleted = Some(entry.id);
+                    }
+                    ui.label(RichText::new(age(entry.visited_at, now)).color(GRAY));
+                    let host = entry.url.host_str().unwrap_or_default();
+                    ui.label(RichText::new(short_text(host, MAX_HOST_CHARS)).color(GRAY));
+                    ui.add_space(8.0);
+                    let address = short_text(entry.url.as_str(), MAX_CHARS);
+                    let title = short_text(entry.title.trim(), MAX_CHARS);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let title = if title.is_empty() { &address } else { &title };
+                        let link = RichText::new(title).color(Color32::from_rgb(22, 74, 150));
+                        let link = Label::new(link).truncate().sense(Sense::click());
+                        let response = ui.add(link).on_hover_text(&address);
+                        let is_middle = response.clicked_by(PointerButton::Middle);
+                        if is_middle || response.clicked() {
+                            action = Some(LibraryAction::Open {
+                                url: entry.url.clone(),
+                                in_new_tab: is_middle || ui.input(|it| it.modifiers.ctrl),
+                            });
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(id) = deleted {
+            if let Err(error) = session.delete_visit(id) {
+                self.message = Some(format!("The page is still in the list: {error}"));
+            }
+            self.is_old = true;
+        }
+        action
+    }
+
+    fn show_sites(&mut self, ui: &mut Ui) {
+        if self.sites.is_empty() {
+            self.show_nothing(ui, "No data of sites");
+            return;
+        }
+        let area = ScrollArea::vertical().auto_shrink(false);
+        area.show_rows(ui, ROW_HEIGHT, self.sites.len(), |ui, range| {
+            for usage in &self.sites[range] {
+                show_row(ui, |ui| {
+                    if ui.button("Delete…").clicked() {
+                        self.asks = Some(Deletion::Site(usage.site.clone()));
+                    }
+                    ui.label(RichText::new(amounts(usage)).color(GRAY));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(Label::new(name_of(&usage.site)).truncate());
+                    });
+                });
+            }
+        });
+    }
+
+    fn show_nothing(&self, ui: &mut Ui, text: &str) {
+        let text = if self.search.trim().is_empty() {
+            text
+        } else {
+            "Nothing was found"
+        };
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| ui.label(RichText::new(text).color(GRAY).size(16.0)));
+    }
+}
+
+/// A row of a list. The contents start at the right side.
+fn show_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add_contents);
+}
+
+/// The host of a site. Most have a secure connection, so the others are marked.
+fn name_of(site: &Site) -> String {
+    let host = short_text(site.host(), MAX_CHARS);
+    if site.is_secure() {
+        host
+    } else {
+        format!("{host} (not secure)")
+    }
+}
+
+fn count(number: u64, one: &str, many: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+/// How long ago something was, in words.
+fn age(time: UnixMillis, now: UnixMillis) -> String {
+    let minutes = now.0.saturating_sub(time.0) / 60_000;
+    let (number, one, many) = match minutes {
+        0 => return "just now".to_owned(),
+        1..60 => (minutes, "minute ago", "minutes ago"),
+        60..1_440 => (minutes / 60, "hour ago", "hours ago"),
+        _ => (minutes / 1_440, "day ago", "days ago"),
+    };
+    count(number, one, many)
+}
+
+fn amounts(usage: &SiteUsage) -> String {
+    let mut parts = Vec::new();
+    if usage.visits > 0 {
+        parts.push(count(usage.visits, "page", "pages"));
+    }
+    if usage.cookies > 0 {
+        parts.push(count(usage.cookies, "cookie", "cookies"));
+    }
+    if usage.bytes > 0 {
+        let kilobytes = usage.bytes.div_ceil(1_000);
+        parts.push(if kilobytes < 1_000 {
+            format!("{kilobytes} KB stored")
+        } else {
+            format!("{:.1} MB stored", kilobytes as f64 / 1_000.0)
+        });
+    }
+    parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aegis_page::SessionOptions;
+
+    #[test]
+    fn amounts_and_times_are_words() {
+        let minute = 60_000;
+        let at = |minutes: u64| age(UnixMillis(0), UnixMillis(minutes * minute));
+        assert_eq!(at(0), "just now");
+        assert_eq!(at(1), "1 minute ago");
+        assert_eq!(at(119), "1 hour ago");
+        assert_eq!(at(3 * 1_440), "3 days ago");
+        // The clock was changed.
+        assert_eq!(age(UnixMillis(9), UnixMillis(0)), "just now");
+
+        let mut usage = SiteUsage {
+            site: Site::parse("https://a.example").unwrap(),
+            cookies: 1,
+            bytes: 1_001,
+            visits: 2,
+        };
+        assert_eq!(amounts(&usage), "2 pages, 1 cookie, 2 KB stored");
+        assert_eq!(name_of(&usage.site), "a.example");
+        (usage.visits, usage.cookies, usage.bytes) = (1, 0, 1_260_000);
+        assert_eq!(amounts(&usage), "1 page, 1.3 MB stored");
+        usage.site = Site::parse("http://a.example").unwrap();
+        assert_eq!(name_of(&usage.site), "a.example (not secure)");
+    }
+
+    #[test]
+    fn deletion_reads_the_lists_again() {
+        let session = Session::new(SessionOptions::default()).unwrap();
+        for url in ["https://a.example/", "https://b.example/"] {
+            session.record_visit(&Url::parse(url).unwrap());
+        }
+        let mut library = Library::new(Section::History, false);
+        library.search = "B.EX".into();
+        library.read(&session).unwrap();
+        assert_eq!((library.entries.len(), library.sites.len()), (1, 1));
+        let site = library.sites[0].site.clone();
+        library.is_old = false;
+        let action = library.delete(&session, Deletion::Site(site.clone()));
+        assert_eq!(action, LibraryAction::Deleted(Some(site)));
+        assert!(library.is_old);
+        library.search.clear();
+        library.read(&session).unwrap();
+        assert_eq!((library.entries.len(), library.sites.len()), (1, 1));
+        assert_eq!(library.entries[0].url.as_str(), "https://a.example/");
+        library.delete(&session, Deletion::Everything);
+        library.read(&session).unwrap();
+        assert!(library.entries.is_empty() && library.sites.is_empty());
+    }
+}
