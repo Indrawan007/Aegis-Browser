@@ -73,6 +73,10 @@ jobs:
           for f in glob.glob('wshot*.png'):
               Image.open(f).convert('RGB').resize((770,560)).quantize(64).save(f, optimize=True)"
           for i in 1 2 3 4 5 6; do base64 -w0 wshot$i.png > w$i.b || true; done
+      - if: always()
+        run: |
+          (time timeout 200 cargo run --release -p aegis-snapshot -- https://id.wikipedia.org/wiki/Makassar w.png --width 1100 --height 760) > o.txt 2>&1 || true
+          grep -v Compiling o.txt | cut -c1-200 > k.txt; python3 .github/emit.py wiki k.txt
       - run: python3 .github/emit.py shot1png w1.b 0
       - run: python3 .github/emit.py shot1bpng w1.b 1
       - run: python3 .github/emit.py shot1cpng w1.b 2

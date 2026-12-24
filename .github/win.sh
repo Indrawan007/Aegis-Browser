@@ -13,8 +13,8 @@ P=$!
 sleep 4; wmctrl -r :ACTIVE: -b add,maximized_vert,maximized_horz; sleep 2
 c() { xdotool mousemove $1 $2; sleep 0.3; xdotool click 1; sleep 1.2; }
 t 1
-xdotool mousemove 300 330; for i in 1 2 3; do xdotool click 5; sleep 0.4; done; c 220 140; t 2
-go "https://id.wikipedia.org/wiki/Makassar" 20; t 3
+xdotool mousemove 300 330; for i in 1 2 3; do xdotool click 5; sleep 0.4; done; c 240 171; t 2
+go "https://id.wikipedia.org/wiki/Makassar" 60; t 3
 c ${WX:-600} ${WY:-100}; sleep 4; t 4; w "Gowa"; sleep 4; t 5
 wmctrl -c :ACTIVE:; sleep 2; kill -0 $P 2>/dev/null && echo "had to kill" && kill $P; sleep 1
 echo "left $(ps aux | grep -c '[p]age-process')"; head -20 win.log

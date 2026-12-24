@@ -15,7 +15,7 @@ use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
     AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display,
     FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
-    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
+    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize,
     WhiteSpace,
 };
 
@@ -82,8 +82,8 @@ enum FlowItem {
     Element {
         element: NodeId,
     },
-    /// Start of an inline element that has a box of its own. `has_edges` tells
-    /// whether it takes up space without any content.
+    /// Start of an inline element. `has_edges` tells whether it takes up space
+    /// without any content.
     InlineStart {
         element: NodeId,
         has_edges: bool,
@@ -222,9 +222,6 @@ pub(crate) struct Builder<'a> {
     relative_applied: usize,
     text_fragments: usize,
     inline_items: usize,
-    /// The element that gets a frame because the user came there with the
-    /// keyboard.
-    keyboard_focus: Option<NodeId>,
 }
 
 impl<'a> Builder<'a> {
@@ -257,10 +254,6 @@ impl<'a> Builder<'a> {
             relative_applied: 0,
             text_fragments: 0,
             inline_items: 0,
-            keyboard_focus: document
-                .focus()
-                .filter(|focus| focus.by_keyboard)
-                .map(|focus| focus.node),
         }
     }
 
@@ -869,18 +862,12 @@ impl<'a> Builder<'a> {
                     match style.display {
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let is_marked = self.keyboard_focus == Some(child);
-                            let has_box = has_edges || is_marked || has_inline_box(&style);
-                            if has_box {
-                                out.push(FlowItem::InlineStart {
-                                    element: child,
-                                    has_edges,
-                                });
-                            }
+                            out.push(FlowItem::InlineStart {
+                                element: child,
+                                has_edges,
+                            });
                             out.extend(self.collect_inline_items(child, depth + 1)?);
-                            if has_box {
-                                out.push(FlowItem::InlineEnd { has_edges });
-                            }
+                            out.push(FlowItem::InlineEnd { has_edges });
                         }
                         Display::Contents => {
                             out.extend(self.collect_flow_items(child, depth + 1)?);
@@ -955,18 +942,12 @@ impl<'a> Builder<'a> {
                         }
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
-                            let is_marked = self.keyboard_focus == Some(child);
-                            let has_box = has_edges || is_marked || has_inline_box(&style);
-                            if has_box {
-                                out.push(FlowItem::InlineStart {
-                                    element: child,
-                                    has_edges,
-                                });
-                            }
+                            out.push(FlowItem::InlineStart {
+                                element: child,
+                                has_edges,
+                            });
                             out.extend(self.collect_inline_items(child, depth + 1)?);
-                            if has_box {
-                                out.push(FlowItem::InlineEnd { has_edges });
-                            }
+                            out.push(FlowItem::InlineEnd { has_edges });
                         }
                         _ => out.push(FlowItem::Atomic { element: child }),
                     }
@@ -2643,18 +2624,6 @@ fn is_blank_run(items: &[FlowItem]) -> bool {
         FlowItem::InlineStart { has_edges, .. } | FlowItem::InlineEnd { has_edges } => !has_edges,
         _ => false,
     })
-}
-
-/// Whether something of an inline element shows apart from its content, its
-/// content is painted as a group, or its text has a direction of its own.
-fn has_inline_box(style: &ComputedStyle) -> bool {
-    style.background_color.a > 0
-        || style.background.has_images()
-        || style.mask.has_images()
-        || style.border_top_width > 0.0
-        || style.border_bottom_width > 0.0
-        || style.opacity < 1.0
-        || style.unicode_bidi != UnicodeBidi::Normal
 }
 
 fn is_blank(text: &str) -> bool {

@@ -1227,7 +1227,12 @@ fn elements_tell_when_they_are_scrolled() {
     );
     let mut page = open(&server);
     let (x, y) = (5, 6);
-    let by = ViewChange::ScrollAt { x, y, dx: 0, dy: 10 };
+    let by = ViewChange::ScrollAt {
+        x,
+        y,
+        dx: 0,
+        dy: 10,
+    };
     page.change_view(by).expect("scroll");
     assert!(page.click(x, y).expect("click"));
     assert_eq!(page.image.pixel(5, 5), Some(GREEN));

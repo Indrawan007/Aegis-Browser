@@ -17,7 +17,7 @@ use crate::error::LayoutError;
 use crate::text::TextMetrics;
 use crate::tree::{BoxKind, LayoutBoxId};
 
-/// An inline element with a box of its own.
+/// An inline element.
 #[derive(Clone, Copy)]
 struct InlineElement {
     element: NodeId,
