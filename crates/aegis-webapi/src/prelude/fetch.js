@@ -99,6 +99,7 @@ const readBody = (data) => {
   if (data instanceof URLSearchParams) {
     return [String(data), 'application/x-www-form-urlencoded;charset=UTF-8'];
   }
+  if (data instanceof FormData) return multipartBody([...data]);
   if (data instanceof Blob) return [bytesOfBlob(data), data.type || null];
   // A copy, because the page can change the bytes.
   if (isBinary(data)) return [viewOf(data).slice(), null];

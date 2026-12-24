@@ -26,7 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at};
 
-use crate::{NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, site_of};
+use crate::{FormData, NO_SANDBOX_ARG, PAGE_PROCESS_ARG, PageError, Session, SessionOptions, site_of};
 
 /// A page that is open gets the following budgets again after this time, so that it
 /// can load as long as somebody looks at it, but not without a limit.
@@ -324,6 +324,7 @@ impl PageNetwork {
             resource_type,
             is_user_initiated: false,
             is_top_level_navigation: false,
+            is_from_other_site: false,
             credentials: CredentialMode::Include,
             headers: Vec::new(),
             body: Vec::new(),
@@ -531,8 +532,20 @@ impl PageLoader {
     }
 
     /// Load the document and make its final address the page's first party.
-    pub(crate) fn navigate(&mut self, url: &Url) -> Result<NetworkResponse, PageError> {
-        let request = BrowserRequest::document_get(self.page.top_level_site.clone(), url.clone());
+    pub(crate) fn navigate(
+        &mut self,
+        url: &Url,
+        form: Option<&FormData>,
+    ) -> Result<NetworkResponse, PageError> {
+        let site = self.page.top_level_site.clone();
+        let request = match form {
+            Some(form) => {
+                let body = form.body.clone().into_bytes();
+                let content_type = &form.content_type;
+                BrowserRequest::document_post(site, url.clone(), &form.source, content_type, body)
+            }
+            None => BrowserRequest::document_get(site, url.clone()),
+        };
         let deadline = self.deadline().into();
         let response = self
             .runtime

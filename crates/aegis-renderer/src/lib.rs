@@ -15,6 +15,7 @@
 
 mod decode;
 mod error;
+mod field;
 pub mod paint;
 mod svg;
 mod text;
@@ -22,6 +23,7 @@ mod text;
 pub use aegis_style::ImageUrl;
 pub use decode::{ImageError, LoadedImage, decode_image, load_image};
 pub use error::RenderError;
+pub use field::CursorMove;
 pub use paint::{build_display_list, build_frame};
 pub use svg::SvgImage;
 pub use text::FontShaper;
@@ -32,13 +34,14 @@ use std::sync::Arc;
 use aegis_compositor::{
     CompositorFrame, ImageBitmap, ImageStore, RasterImage, Rgba, SoftwareRasterizer,
 };
-use aegis_core::Point;
+use aegis_core::{Point, Rect};
 use aegis_css::MediaContext;
 use aegis_dom::{DirtyFlags, Document, NodeId};
 use aegis_html::parse_document;
 use aegis_layout::{BoxKind, ImageSizes, LayoutEngine, LayoutTree, Viewport};
 use aegis_style::{Overflow, StyleEngine, StyledDocument};
 
+use field::FieldText;
 use paint::{Hits, StyleImages, Tile, Tiles};
 
 /// Pixels of all rasterized drawings of a page together.
@@ -356,6 +359,7 @@ impl Renderer {
             || self.frame.is_none()
             || dirty.contains(DirtyFlags::PAINT)
         {
+            self.show_text_cursor();
             let (frame, tiles, hits) = {
                 let document = self.document.as_ref().ok_or(RenderError::NoDocument)?;
                 let styles = self.styles.as_ref().ok_or(RenderError::NoDocument)?;
@@ -553,6 +557,53 @@ impl Renderer {
     pub fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let list = &self.frame.as_ref()?.layers.first()?.display_list;
         self.hits.find(list, Point { x, y })
+    }
+
+    /// Where the first box of an element is in the viewport, as of the last frame.
+    #[must_use]
+    pub fn element_area(&self, node: NodeId) -> Option<Rect> {
+        let list = &self.frame.as_ref()?.layers.first()?.display_list;
+        let (transform, rect) = self.hits.place(list, node)?;
+        Some(transform.apply_rect(rect))
+    }
+
+    fn field(&self, node: NodeId) -> Option<FieldText> {
+        let document = self.document.as_ref()?;
+        document.control_kind(node).filter(|it| it.has_text())?;
+        let layout_box = self.layout.as_ref()?.box_for_node(node)?;
+        FieldText::new(document, self.styles.as_ref()?.get(node)?, layout_box, node)
+    }
+
+    /// The place in the text of a form control that is next to a point of the
+    /// viewport.
+    #[must_use]
+    pub fn text_place_at(&self, node: NodeId, x: f32, y: f32) -> Option<usize> {
+        let list = &self.frame.as_ref()?.layers.first()?.display_list;
+        let (transform, _) = self.hits.place(list, node)?;
+        let origin = transform.apply_rect(Rect::default());
+        let point = Point {
+            x: (x - origin.x) / transform.scale_x,
+            y: (y - origin.y) / transform.scale_y,
+        };
+        Some(self.field(node)?.place_at(point))
+    }
+
+    /// Where a key moves the text cursor of a form control from `place`.
+    #[must_use]
+    pub fn move_text_cursor(&self, node: NodeId, place: usize, step: CursorMove) -> Option<usize> {
+        Some(self.field(node)?.step(place, step))
+    }
+
+    /// Scroll the text of the focused form control to the text cursor.
+    fn show_text_cursor(&mut self) {
+        let focus = self.document.as_ref().and_then(Document::focus);
+        let Some(node) = focus.map(|focus| focus.node) else {
+            return;
+        };
+        let scroll = self.field(node).map(|field| field.scroll_to_cursor());
+        if let (Some(scroll), Some(document)) = (scroll, self.document.as_mut()) {
+            document.set_control_scroll(node, scroll);
+        }
     }
 
     /// Scroll what is at a point of the viewport: the innermost element there that

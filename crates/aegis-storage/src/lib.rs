@@ -302,7 +302,10 @@ impl StorageService {
                 continue;
             }
             let same_site = SameSite::parse(&row.same_site)?;
-            let is_cross_site = !partition.is_first_party();
+            // Navigations belong to the site where they lead, also those that
+            // another site started.
+            let is_foreign_form = context.is_top_level_navigation && !context.is_safe_method;
+            let is_cross_site = !partition.is_first_party() || is_foreign_form;
             if !cookie::same_site_allows(same_site, is_cross_site, context) {
                 continue;
             }

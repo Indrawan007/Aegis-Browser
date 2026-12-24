@@ -4,7 +4,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
 use aegis_core::Url;
-use aegis_page::{Navigation, Page, PageError, PageSize, PageView, Session, Stopper, ViewChange};
+use aegis_page::{
+    Choices, FormData, KeyPress, Navigation, Page, PageError, PageSize, PageView, Session, Stopper,
+    TextField, ViewChange,
+};
 
 /// What the window wants from a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +23,15 @@ pub enum Command {
         x: u32,
         y: u32,
     },
+    Press(Vec<KeyPress>),
+    Type(String),
+    Paste(String),
+    /// Copy the selected text, and with `cut` remove it.
+    Copy {
+        cut: bool,
+    },
+    /// Select an option of a list.
+    Choose(u32),
 }
 
 /// The pixels of a page, four bytes (RGBA) each.
@@ -40,6 +52,12 @@ pub enum Event {
     /// Where the page wants to go, or went already. This comes before the picture.
     Navigate(Vec<Navigation>),
     Link(Option<Url>),
+    /// The user is in another form control, or it moved.
+    TextField(Option<TextField>),
+    /// The user opened a list.
+    Choices(Choices),
+    /// The user copied this text.
+    Copied(String),
     /// The last event.
     Failed(String),
 }
@@ -50,6 +68,25 @@ pub enum Start {
     /// Where the address points to: the top, or a place inside of the page.
     Address,
     At(u32, u32),
+}
+
+/// The page that a tab opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub url: Url,
+    /// What the page before sends there.
+    pub form: Option<FormData>,
+    pub start: Start,
+}
+
+impl Target {
+    pub const fn new(url: Url) -> Self {
+        Self {
+            url,
+            form: None,
+            start: Start::Address,
+        }
+    }
 }
 
 /// A page that is open or about to be. It ends with this value.
@@ -69,9 +106,8 @@ impl Tab {
     /// Start to load a page. `wake` runs after each event.
     pub fn open(
         session: Arc<Session>,
-        url: Url,
+        target: Target,
         size: (u32, u32),
-        start: Start,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let stopper = Stopper::default();
@@ -84,15 +120,8 @@ impl Tab {
                 let _ = sender.send(event);
                 wake();
             };
-            if let Err(error) = run(
-                &session,
-                &url,
-                size,
-                start,
-                &page_stopper,
-                &received,
-                &mut send,
-            ) {
+            let result = run(&session, &target, size, &page_stopper, &received, &mut send);
+            if let Err(error) = result {
                 send(Event::Failed(error.to_string()));
             }
         });
@@ -115,9 +144,8 @@ impl Tab {
 
 fn run(
     session: &Session,
-    url: &Url,
+    target: &Target,
     (width, height): (u32, u32),
-    start: Start,
     stopper: &Stopper,
     commands: &Receiver<Command>,
     send: &mut impl FnMut(Event),
@@ -127,13 +155,14 @@ fn run(
         height,
         full_page: false,
     };
-    let mut page = session.open(url, size, stopper)?;
+    let Target { url, form, start } = target;
+    let mut page = session.open_with(url, form.as_ref(), size, stopper)?;
     let mut address = page.url.clone();
     // Redirects keep the place inside of the page.
     if address.fragment().is_none() {
         address.set_fragment(url.fragment());
     }
-    match (start, address.fragment()) {
+    match (*start, address.fragment()) {
         (Start::At(x, y), _) => {
             page.change_view(ViewChange::ScrollTo { x, y })?;
         }
@@ -143,8 +172,13 @@ fn run(
         (Start::Address, None) => {}
     }
     send(Event::Opened(address));
+    let mut text_field = None;
     show(&mut page, true, send);
     loop {
+        if page.text_field() != text_field {
+            text_field = page.text_field();
+            send(Event::TextField(text_field));
+        }
         let command = match page.next_run() {
             Some(wait) => commands.recv_timeout(wait),
             // Only the user can change something.
@@ -169,6 +203,17 @@ fn run(
                     send(Event::Link(page.link_at(x, y)?));
                     continue;
                 }
+                Command::Press(keys) => page.press(&keys)?,
+                Command::Type(text) => page.type_text(&text)?,
+                Command::Paste(text) => page.paste(&text)?,
+                Command::Choose(option) => page.choose(option)?,
+                Command::Copy { cut } => {
+                    let (text, has_changed) = page.copy(cut)?;
+                    if let Some(text) = text {
+                        send(Event::Copied(text));
+                    }
+                    has_changed
+                }
             };
             show(&mut page, has_changed, send);
         }
@@ -184,6 +229,9 @@ fn show(page: &mut Page, has_changed: bool, send: &mut impl FnMut(Event)) {
     if has_changed {
         send(Event::Shown(picture(page)));
     }
+    if let Some(choices) = page.take_choices() {
+        send(Event::Choices(choices));
+    }
 }
 
 fn picture(page: &Page) -> Picture {
@@ -195,8 +243,8 @@ fn picture(page: &Page) -> Picture {
     }
 }
 
-/// Drawing a page takes longer than turning the mouse wheel. Do at once what the
-/// user did in the meantime.
+/// Drawing a page takes longer than turning the mouse wheel or pressing a key. Do
+/// at once what the user did in the meantime.
 fn merge(commands: Vec<Command>) -> Vec<Command> {
     let mut merged: Vec<Command> = Vec::new();
     for command in commands {
@@ -218,6 +266,8 @@ fn merge(commands: Vec<Command>) -> Vec<Command> {
                 *dx = dx.saturating_add(more_x);
                 *dy = dy.saturating_add(more_y);
             }
+            (Command::Press(keys), Command::Press(more)) => keys.extend(more),
+            (Command::Type(text), Command::Type(more)) => text.push_str(&more),
             (
                 last @ Command::View(ViewChange::Resize { .. }),
                 command @ Command::View(ViewChange::Resize { .. }),
@@ -237,6 +287,8 @@ fn merge(commands: Vec<Command>) -> Vec<Command> {
 
 #[cfg(test)]
 mod tests {
+    use aegis_page::Key;
+
     use super::*;
 
     #[test]
@@ -255,6 +307,27 @@ mod tests {
         assert_eq!(
             merge(vec![find(1), find(2), click(2), click(2), find(3)]),
             [find(2), click(2), click(2), find(3)]
+        );
+        // Neither is a key.
+        let press = |keys: &[Key]| Command::Press(keys.iter().copied().map(KeyPress::new).collect());
+        let write = |text: &str| Command::Type(text.into());
+        assert_eq!(
+            merge(vec![
+                write("a"),
+                write("b"),
+                press(&[Key::Space]),
+                press(&[Key::Left]),
+                write("c"),
+                Command::Paste("d".into()),
+                Command::Paste("d".into()),
+            ]),
+            [
+                write("ab"),
+                press(&[Key::Space, Key::Left]),
+                write("c"),
+                Command::Paste("d".into()),
+                Command::Paste("d".into()),
+            ]
         );
     }
 }

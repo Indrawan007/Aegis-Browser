@@ -56,6 +56,30 @@ impl BidiText {
     }
 }
 
+/// Parts of one line of text from left to right, each with whether it reads from
+/// right to left. `rtl` is the direction of the line.
+#[must_use]
+pub fn text_directions(line: &str, rtl: bool) -> Vec<(Range<usize>, bool)> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    if !rtl && !line.chars().any(can_be_rtl) {
+        return vec![(0..line.len(), false)];
+    }
+    let base = if rtl { Level::rtl() } else { Level::ltr() };
+    let bidi = BidiInfo::new(line, Some(base));
+    let mut parts = Vec::new();
+    for paragraph in &bidi.paragraphs {
+        let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        let parts_of = runs.into_iter().filter(|run| !run.is_empty());
+        parts.extend(parts_of.map(|run| {
+            let is_rtl = levels[run.start].is_rtl();
+            (run, is_rtl)
+        }));
+    }
+    parts
+}
+
 impl Builder<'_> {
     /// Apply the Unicode bidirectional algorithm to the content of a block with
     /// the given style.

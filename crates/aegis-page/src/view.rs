@@ -3,14 +3,17 @@
 use std::collections::HashMap;
 
 use aegis_core::Url;
-use aegis_dom::{Document, NodeId};
-use aegis_ipc::page::PageView;
+use aegis_dom::{ControlKind, Document, NodeId};
+use aegis_ipc::page::{Area, Choice, Choices, PageView, TextField};
 use aegis_renderer::Renderer;
 
 use crate::data_url::percent_decode;
 
 /// Longest title that is sent to the browser.
 const MAX_TITLE_CHARS: usize = 300;
+/// Options of a list that the user can choose from.
+const MAX_CHOICES: usize = 1_000;
+const MAX_LABEL_CHARS: usize = 150;
 
 /// The state of a page as of its last frame.
 pub(crate) fn view_of(renderer: &Renderer) -> PageView {
@@ -29,6 +32,48 @@ pub(crate) fn view_of(renderer: &Renderer) -> PageView {
         width: layout.document_width().ceil() as u32,
         height: layout.document_height().ceil() as u32,
     }
+}
+
+/// The form control that the user types into.
+pub(crate) fn text_field_of(renderer: &Renderer) -> Option<TextField> {
+    let document = renderer.document()?;
+    let node = document.focus()?.node;
+    let kind = document.control_kind(node).filter(|it| it.has_text())?;
+    Some(TextField {
+        area: area_of(renderer, node)?,
+        is_password: kind == ControlKind::Password,
+    })
+}
+
+/// The visible part of an element in the viewport, down and to the right.
+fn area_of(renderer: &Renderer, node: NodeId) -> Option<Area> {
+    let area = renderer.element_area(node)?;
+    let (x, y) = (area.x.max(0.0), area.y.max(0.0));
+    Some(Area {
+        x: x as u32,
+        y: y as u32,
+        width: (area.right() - x) as u32,
+        height: (area.bottom() - y) as u32,
+    })
+}
+
+/// The options of a list, and where it is.
+pub(crate) fn choices_of(renderer: &Renderer, select: NodeId) -> Option<Choices> {
+    let document = renderer.document()?;
+    let selected = document.selected_options(select);
+    let options = document.options(select).into_iter().take(MAX_CHOICES);
+    let options = options.map(|option| {
+        let label = document.option_label(option);
+        Choice {
+            label: label.chars().take(MAX_LABEL_CHARS).collect(),
+            is_selected: selected.contains(&option),
+            is_disabled: document.is_disabled(option),
+        }
+    });
+    Some(Choices {
+        area: area_of(renderer, select)?,
+        options: options.collect(),
+    })
 }
 
 fn title_of(document: &Document) -> Option<String> {

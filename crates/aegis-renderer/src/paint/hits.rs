@@ -24,6 +24,26 @@ impl Hits {
         }
     }
 
+    /// The first box of an element, and how it is moved on the way to the
+    /// viewport.
+    pub(crate) fn place(&self, list: &DisplayList, node: NodeId) -> Option<(Transform, Rect)> {
+        let hit = self.0.iter().find(|hit| hit.node == node)?;
+        let mut transforms = vec![Transform::default()];
+        for item in list.items().iter().take(hit.items) {
+            match item {
+                DisplayItem::PushTransform { transform } => {
+                    let outer = transforms.last().copied().unwrap_or_default();
+                    transforms.push(outer.then(*transform));
+                }
+                DisplayItem::PopTransform => {
+                    transforms.pop();
+                }
+                _ => {}
+            }
+        }
+        Some((transforms.pop().unwrap_or_default(), hit.rect))
+    }
+
     /// The element of the topmost box at `point`. `list` must be the display list
     /// that was painted together with the boxes.
     pub(crate) fn find(&self, list: &DisplayList, point: Point) -> Option<NodeId> {

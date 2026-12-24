@@ -24,6 +24,8 @@ pub enum BoxKind {
     Inline,
     Text,
     Replaced,
+    /// A form control that shows its own state instead of its children.
+    Control,
     AnonymousBlock,
 }
 
@@ -73,6 +75,7 @@ pub struct LayoutBox {
     pub text: Option<String>,
     /// Whether `text` reads from right to left. All of it has the same direction.
     pub rtl: bool,
+    /// Where the letters of a text or a [`BoxKind::Control`] stand.
     pub baseline: f32,
     /// Whether the box is taken out of the flow by `float`. It is a child of the
     /// block that it belongs to, next to the lines and blocks around it.

@@ -15,6 +15,7 @@
 mod browser;
 mod data_url;
 mod process;
+mod typing;
 mod view;
 
 use std::path::PathBuf;
@@ -26,7 +27,9 @@ use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, Site, Url};
 use aegis_ipc::IpcError;
 use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
-pub use aegis_ipc::page::{Navigation, PageView, ViewChange};
+pub use aegis_ipc::page::{
+    Area, Choice, Choices, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
+};
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 use aegis_storage::{StorageConfig, StorageError, StorageService};
@@ -41,6 +44,9 @@ pub const PAGE_PROCESS_ARG: &str = "--page-process";
 pub const NO_SANDBOX_ARG: &str = "--no-sandbox";
 /// Largest width and height of a viewport.
 pub const MAX_VIEWPORT_SIDE: u32 = MAX_RASTER_DIMENSION;
+
+/// Longest text that the user can paste into a page at once.
+const MAX_PASTE_BYTES: usize = 256 * 1024;
 
 /// How often to look whether a file arrived.
 const FILE_CHECK_TIME: Duration = Duration::from_millis(15);
@@ -130,6 +136,32 @@ pub struct PageSize {
     pub full_page: bool,
 }
 
+/// The content of a form that is sent with `POST`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormData {
+    /// The page with the form.
+    pub source: Origin,
+    pub content_type: String,
+    pub body: String,
+}
+
+impl FormData {
+    /// Whether the content has one of the types that forms have. A page could ask
+    /// for others to deceive a server that trusts pages with the right origin only.
+    fn is_allowed(content_type: &str) -> bool {
+        match content_type.strip_prefix("multipart/form-data; boundary=") {
+            Some(boundary) => {
+                let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+                (1..=70).contains(&boundary.len()) && boundary.bytes().all(is_plain)
+            }
+            None => matches!(
+                content_type,
+                "application/x-www-form-urlencoded" | "text/plain"
+            ),
+        }
+    }
+}
+
 impl Session {
     pub fn new(options: SessionOptions) -> Result<Self, PageError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -158,6 +190,17 @@ impl Session {
     /// Must not be called from within an async runtime. `stopper` can end the
     /// page from another thread, now or later.
     pub fn open(&self, url: &Url, size: PageSize, stopper: &Stopper) -> Result<Page, PageError> {
+        self.open_with(url, None, size, stopper)
+    }
+
+    /// Like [`Self::open`], but with `form` the content of a form is sent first.
+    pub fn open_with(
+        &self,
+        url: &Url,
+        form: Option<&FormData>,
+        size: PageSize,
+        stopper: &Stopper,
+    ) -> Result<Page, PageError> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(PageError::UnsupportedUrl(url.scheme().to_owned()));
         }
@@ -166,7 +209,7 @@ impl Session {
         // First, so that nothing is loaded without a sandbox.
         let mut process = PageProcess::start(&self.options, stopper)?;
         let mut loader = PageLoader::new(self, url, stopper)?;
-        let response = loader.navigate(url)?;
+        let response = loader.navigate(url, form)?;
         let mut output = Output::default();
         let warnings = &mut output.warnings;
         if !(200..300).contains(&response.status) {
@@ -198,6 +241,9 @@ impl Session {
             image,
             view,
             navigations: Vec::new(),
+            text_field: None,
+            choices: None,
+            copied: None,
             continue_ms: None,
             clock: now,
             rest_end: now,
@@ -225,6 +271,9 @@ pub struct Page {
     /// The state of the page now. All of it is untrusted.
     pub view: PageView,
     navigations: Vec<Navigation>,
+    text_field: Option<TextField>,
+    choices: Option<Choices>,
+    copied: Option<String>,
     /// When the page wants to continue, counted from `clock`.
     continue_ms: Option<u32>,
     /// The time that the page knows.
@@ -258,6 +307,46 @@ impl Page {
     /// Click at a point of the viewport. Returns whether the image changed.
     pub fn click(&mut self, x: u32, y: u32) -> Result<bool, PageError> {
         self.act(Action::Click { x, y })
+    }
+
+    /// Press and release keys, one after another. Returns whether the image changed.
+    pub fn press(&mut self, keys: &[KeyPress]) -> Result<bool, PageError> {
+        self.act(Action::Press(keys.to_vec()))
+    }
+
+    /// Type a text. Returns whether the image changed.
+    pub fn type_text(&mut self, text: &str) -> Result<bool, PageError> {
+        self.act(Action::Type(limit_text(text)))
+    }
+
+    /// Insert a text at once. Returns whether the image changed.
+    pub fn paste(&mut self, text: &str) -> Result<bool, PageError> {
+        self.act(Action::Paste(limit_text(text)))
+    }
+
+    /// Select one of the [`Choices`]. Returns whether the image changed.
+    pub fn choose(&mut self, option: u32) -> Result<bool, PageError> {
+        self.act(Action::Choose(option))
+    }
+
+    /// The text that the user selected in a form, which `cut` removes. Returns
+    /// whether the image changed too.
+    pub fn copy(&mut self, cut: bool) -> Result<(Option<String>, bool), PageError> {
+        let has_changed = self.act(Action::Copy { cut })?;
+        Ok((self.copied.take(), has_changed))
+    }
+
+    /// The form control that the user types into.
+    #[must_use]
+    pub fn text_field(&self) -> Option<TextField> {
+        self.text_field
+    }
+
+    /// Remove and return the options of a list that the user opened. All of it is
+    /// untrusted.
+    #[must_use]
+    pub fn take_choices(&mut self) -> Option<Choices> {
+        self.choices.take()
     }
 
     /// Let the page do what is due, such as timers and files that arrived. Returns
@@ -299,6 +388,7 @@ impl Page {
         let elapsed_ms = u32::try_from(elapsed).unwrap_or(u32::MAX);
         // Parts of a millisecond count the next time.
         self.clock += Duration::from_millis(elapsed_ms.into());
+        let is_copy = matches!(action, Action::Copy { .. });
         let message = BrowserToPage::Continue {
             action,
             elapsed_ms,
@@ -312,6 +402,10 @@ impl Page {
             (self.image, self.view) = (image, view);
         }
         self.check_image()?;
+        if wishes.copied.is_some() && !is_copy {
+            // The clipboard belongs to the user.
+            return Err(PageError::Protocol);
+        }
         self.take_wishes(wishes)?;
         let now = Instant::now();
         self.rest_end = now + (now - start).clamp(MIN_REST, MAX_REST);
@@ -329,8 +423,16 @@ impl Page {
             {
                 return Err(PageError::Protocol);
             }
+            if let Navigation::Submit { content_type, .. } = navigation
+                && !FormData::is_allowed(content_type)
+            {
+                return Err(PageError::Protocol);
+            }
         }
         self.navigations.extend(wishes.navigations);
+        self.text_field = wishes.text_field;
+        self.choices = wishes.choices.or(self.choices.take());
+        self.copied = wishes.copied;
         self.continue_ms = wishes.continue_ms;
         Ok(())
     }
@@ -355,6 +457,10 @@ impl Page {
             Err(PageError::Protocol)
         }
     }
+}
+
+fn limit_text(text: &str) -> String {
+    text[..text.floor_char_boundary(MAX_PASTE_BYTES)].to_owned()
 }
 
 fn check_viewport(width: u32, height: u32) -> Result<(), PageError> {
@@ -394,4 +500,24 @@ fn check_content_type(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_have_the_types_of_forms() {
+        for (content_type, is_allowed) in [
+            ("application/x-www-form-urlencoded", true),
+            ("text/plain", true),
+            ("multipart/form-data; boundary=----Aegis1", true),
+            ("multipart/form-data; boundary=", false),
+            ("multipart/form-data; boundary=a\r\nx-token: 1", false),
+            ("application/json", false),
+            ("", false),
+        ] {
+            assert_eq!(FormData::is_allowed(content_type), is_allowed);
+        }
+    }
 }

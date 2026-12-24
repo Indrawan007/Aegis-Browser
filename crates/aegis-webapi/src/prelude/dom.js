@@ -725,8 +725,8 @@ class ElementMembers {
     return this.matches('a[href], button, input, select, textarea, iframe') ? 0 : -1;
   }
   set tabIndex(value) { this.setAttribute('tabindex', value); }
-  focus() {}
-  blur() {}
+  focus() { moveFocus(this); }
+  blur() { if (focusedElement() === this) moveFocus(null); }
 }
 
 const datasetAttribute = (name) => (

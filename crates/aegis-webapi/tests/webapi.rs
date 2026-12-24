@@ -1124,7 +1124,7 @@ fn log(ctx: &mut WebContext) -> String {
 
 fn click(ctx: &mut WebContext, id: &str) {
     let node = ctx.document().get_element_by_id(id).expect(id);
-    ctx.click(node, 3.0, 4.0);
+    ctx.click(node, 3.0, 4.0, None);
     assert_eq!(ctx.take_errors(), [""; 0]);
 }
 

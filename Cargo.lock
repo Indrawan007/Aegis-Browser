@@ -167,6 +167,7 @@ dependencies = [
  "aegis-renderer",
  "aegis-security",
  "aegis-storage",
+ "aegis-style",
  "aegis-webapi",
  "thiserror 2.0.21",
  "tokio",

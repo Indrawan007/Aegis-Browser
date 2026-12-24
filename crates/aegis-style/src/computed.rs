@@ -684,6 +684,12 @@ pub struct ComputedStyle {
     /// Whether the element's own content can be below the mouse pointer. Its
     /// children can differ.
     pub catches_pointer: bool,
+    /// Whether the browser draws a checkbox, a radio button, or the arrow of a
+    /// list. Otherwise only the stylesheet decides on their look.
+    pub native_appearance: bool,
+    /// Whether an element that has the focus gets a frame. Its color and width
+    /// are always the same.
+    pub shows_focus: bool,
     /// `None` stands for `auto`. Only matters for positioned elements and for
     /// flex and grid items.
     pub z_index: Option<i32>,
@@ -805,6 +811,8 @@ impl ComputedStyle {
             mask: ImageLayers::initial(LayerKind::Mask),
             visible: true,
             catches_pointer: true,
+            native_appearance: true,
+            shows_focus: true,
             z_index: None,
             transform: None,
             translate: None,

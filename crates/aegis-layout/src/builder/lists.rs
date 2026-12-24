@@ -72,7 +72,7 @@ impl Builder<'_> {
             if current.floating {
                 continue;
             }
-            if current.kind == BoxKind::Text {
+            if matches!(current.kind, BoxKind::Text | BoxKind::Control) {
                 return Ok(Some(current.baseline));
             }
             stack.extend(current.children.iter().rev());

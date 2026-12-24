@@ -20,6 +20,7 @@ aegis-privacy.workspace = true
 aegis-renderer.workspace = true
 aegis-security.workspace = true
 aegis-storage.workspace = true
+aegis-style.workspace = true
 aegis-webapi.workspace = true
 thiserror.workspace = true
 tokio = { version = "1.54", features = ["net", "rt-multi-thread", "sync", "time"] }

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! A browser window: address bar, back and forward, scrolling, and links.
+//! A browser window: address bar, back and forward, scrolling, links, and forms.
 //!
 //! The window (`window.rs`) only draws pictures and passes on what the user does.
 //! Pages are loaded by `aegis-page`: each has a thread here (`tab.rs`) that talks
@@ -7,6 +7,7 @@
 
 mod address;
 mod history;
+mod keys;
 mod tab;
 mod window;
 

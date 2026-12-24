@@ -80,6 +80,47 @@ small { font-size: smaller; }
 big { font-size: larger; }
 a:any-link { color: #0000ee; text-decoration: underline; }
 u, ins { text-decoration: underline; }
+input, textarea, select, button {
+    display: inline-block;
+    font: 13.3333px sans-serif;
+    color: #000000;
+    text-align: start;
+}
+input, textarea { padding: 1px 2px; border: 1px solid #767676; background-color: #ffffff; }
+input { white-space: pre; }
+textarea { font-family: monospace; white-space: pre-wrap; }
+select {
+    box-sizing: border-box;
+    padding: 1px 4px;
+    border: 1px solid #767676;
+    background-color: #ffffff;
+    white-space: pre;
+}
+button, input[type="submit" i], input[type="reset" i], input[type="button" i],
+input[type="image" i], input[type="file" i] {
+    box-sizing: border-box;
+    padding: 1px 6px;
+    border: 1px solid #767676;
+    background-color: #efefef;
+    text-align: center;
+}
+button { white-space: normal; }
+input[type="checkbox" i], input[type="radio" i] {
+    box-sizing: border-box;
+    margin: 3px 3px 3px 4px;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+}
+input[type="search" i] { box-sizing: border-box; }
+input[type="hidden" i], datalist { display: none; }
+input:disabled, textarea:disabled, select:disabled, button:disabled {
+    border-color: #c5c5c5;
+    color: #6d6d6d;
+}
+fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove #c0c0c0; }
+optgroup { font-weight: bold; }
+option, optgroup { display: block; }
 s, strike, del { text-decoration: line-through; }
 "#;
 
@@ -1446,6 +1487,12 @@ fn apply_longhand(
         (Longhand::PointerEvents, SpecifiedValue::PointerEvents(value)) => {
             style.catches_pointer = *value;
         }
+        (Longhand::Appearance, SpecifiedValue::Appearance(value)) => {
+            style.native_appearance = *value;
+        }
+        (Longhand::Outline, SpecifiedValue::Outline(value)) => {
+            style.shows_focus = *value;
+        }
         (Longhand::ZIndex, SpecifiedValue::ZIndex(value)) => style.z_index = *value,
         (Longhand::Transform, SpecifiedValue::Transform(value)) => {
             style.transform = resolve_translations(value.as_deref(), context);
@@ -1822,6 +1869,8 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
         }
         Longhand::Visibility => target.visible = source.visible,
         Longhand::PointerEvents => target.catches_pointer = source.catches_pointer,
+        Longhand::Appearance => target.native_appearance = source.native_appearance,
+        Longhand::Outline => target.shows_focus = source.shows_focus,
         Longhand::ZIndex => target.z_index = source.z_index,
         Longhand::Transform => target.transform.clone_from(&source.transform),
         Longhand::Translate => target.translate.clone_from(&source.translate),

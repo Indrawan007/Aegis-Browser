@@ -51,6 +51,7 @@ const PRELUDE: &str = concat!(
     include_str!("prelude/elements.js"),
     include_str!("prelude/fetch.js"),
     include_str!("prelude/xhr.js"),
+    include_str!("prelude/forms.js"),
     include_str!("prelude/window.js"),
     "})",
 );
@@ -153,6 +154,21 @@ impl ScriptReport {
             error: result.err(),
         }
     }
+}
+
+/// A key as scripts see it.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyPress<'a> {
+    /// A character, or a name such as `Enter`.
+    pub key: &'a str,
+    /// The key on a keyboard, such as `KeyA`.
+    pub code: &'a str,
+    /// The number that old scripts look at.
+    pub key_code: u32,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub is_repeated: bool,
 }
 
 /// How far a page has loaded. A new context starts before the first state.
@@ -299,13 +315,69 @@ impl WebContext {
 
     /// The user clicked on an element at a point of the viewport. Scripts get the
     /// events, and then the element does what it is for.
-    pub fn click(&mut self, target: NodeId, x: f32, y: f32) {
+    /// `text_place` is the place in the text of a form control at that point.
+    pub fn click(&mut self, target: NodeId, x: f32, y: f32, text_place: Option<usize>) {
         let args = [
             self.handle(target),
             f64::from(x).into(),
             f64::from(y).into(),
+            text_place.map(|place| place as f64).into(),
         ];
         self.call_hook(Hook::Click, &args, "event listener");
+    }
+
+    /// The user pressed or released a key. Returns whether it is used up, by a
+    /// script or by the element that has the focus. Changes to texts and moving
+    /// the focus are left to the host.
+    pub fn press_key(&mut self, key: &KeyPress<'_>, is_down: bool) -> bool {
+        let event = if is_down { "keydown" } else { "keyup" };
+        let modifiers = [key.alt, key.control, false, key.shift].map(HostValue::from);
+        let args = [
+            event.into(),
+            key.key.into(),
+            key.code.into(),
+            f64::from(key.key_code).into(),
+            key.is_repeated.into(),
+            HostValue::List(modifiers.into()),
+        ];
+        let is_used = self.call_hook(Hook::PressKey, &args, "event listener");
+        is_used.as_bool() == Some(true)
+    }
+
+    /// The user is about to change the text of the focused form control. Returns
+    /// whether a script prevents it.
+    pub fn before_edit(&mut self, input_type: &str, data: Option<&str>) -> bool {
+        self.tell_edit("beforeinput", input_type, data)
+    }
+
+    /// The user changed the text of the focused form control.
+    pub fn after_edit(&mut self, input_type: &str, data: Option<&str>) {
+        self.tell_edit("input", input_type, data);
+    }
+
+    fn tell_edit(&mut self, event: &str, input_type: &str, data: Option<&str>) -> bool {
+        let data = data.map_or(HostValue::Null, HostValue::from);
+        let args = [event.into(), input_type.into(), data];
+        let is_prevented = self.call_hook(Hook::EditText, &args, "event listener");
+        is_prevented.as_bool() == Some(true)
+    }
+
+    /// The user moved the focus with the keyboard, to an element or away.
+    pub fn move_focus(&mut self, node: Option<NodeId>) {
+        let node = node.map_or(HostValue::Null, |node| self.handle(node));
+        self.call_hook(Hook::Focus, &[node], "event listener");
+    }
+
+    /// The user selected an option of a list, by its position.
+    pub fn choose_option(&mut self, select: NodeId, option: u32) {
+        let args = [self.handle(select), f64::from(option).into()];
+        self.call_hook(Hook::ChooseOption, &args, "event listener");
+    }
+
+    /// Remove and return the list whose options the user wants to see.
+    #[must_use]
+    pub fn take_open_select(&mut self) -> Option<NodeId> {
+        self.state.borrow_mut().open_select.take()
     }
 
     /// Tell scripts that the viewport has another size.

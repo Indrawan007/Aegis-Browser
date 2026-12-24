@@ -206,7 +206,11 @@ pub(crate) fn clone_node(
 fn clone_one(state: &mut WebState, node: NodeId) -> Result<Option<NodeId>, JsError> {
     let kind = state.document.node(node).map_err(error)?.kind().clone();
     let is_done = state.executed_scripts.contains(&node);
-    copy_node(state, &kind, is_done)
+    let copy = copy_node(state, &kind, is_done)?;
+    if let Some(copy) = copy {
+        state.document.copy_control(node, copy);
+    }
+    Ok(copy)
 }
 
 /// Create a node like another one, without its children. If it is a script,

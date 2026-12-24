@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::controls::{ControlState, Focus};
 use crate::dirty::DirtyFlags;
 use crate::error::DomError;
 use crate::id::NodeId;
@@ -28,6 +30,8 @@ pub struct Document {
     lifecycle: DocumentLifecycle,
     dirty: DirtyFlags,
     pub(crate) next_listener_id: u64,
+    pub(crate) controls: HashMap<NodeId, ControlState>,
+    pub(crate) focus: Option<Focus>,
     _not_send: PhantomData<Rc<()>>,
 }
 
@@ -58,6 +62,8 @@ impl Document {
             lifecycle: DocumentLifecycle::Loading,
             dirty: DirtyFlags::CLEAN,
             next_listener_id: 1,
+            controls: HashMap::new(),
+            focus: None,
             _not_send: PhantomData,
         }
     }
@@ -273,6 +279,7 @@ impl Document {
             let slot = &mut self.slots[id.index as usize];
             if slot.generation == id.generation && slot.node.take().is_some() {
                 self.free.push(id.index);
+                self.controls.remove(&id);
             }
         }
         Ok(())
@@ -281,7 +288,11 @@ impl Document {
     /// Remember that the page looks different when `node` belongs to it. Nobody
     /// sees changes to trees that are not in the document.
     fn mark_changed(&mut self, node: NodeId) {
-        if self.dirty.contains(DirtyFlags::ALL) {
+        self.mark_dirty(node, DirtyFlags::ALL);
+    }
+
+    pub(crate) fn mark_dirty(&mut self, node: NodeId, flags: DirtyFlags) {
+        if self.dirty.contains(flags) {
             return;
         }
         let mut current = node;
@@ -289,7 +300,7 @@ impl Document {
             current = parent;
         }
         if current == self.root {
-            self.dirty.insert(DirtyFlags::ALL);
+            self.dirty.insert(flags);
         }
     }
 

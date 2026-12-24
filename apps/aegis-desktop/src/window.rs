@@ -2,24 +2,26 @@
 
 use std::sync::Arc;
 
-use aegis_core::Url;
-use aegis_page::{MAX_VIEWPORT_SIDE, Navigation, PageView, Session, ViewChange};
+use aegis_core::{Origin, Url};
+use aegis_page::{
+    Area, Choices, FormData, KeyPress, MAX_VIEWPORT_SIDE, Navigation, PageView, Session, TextField,
+    ViewChange,
+};
 use eframe::egui::{
-    self, Align2, Button, CentralPanel, Color32, ColorImage, Context, CursorIcon, FontData,
-    FontDefinitions, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Panel, PointerButton,
-    Pos2, Rect, Response, RichText, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui,
-    Vec2, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Button, CentralPanel, Color32, ColorImage, Context, CursorIcon,
+    EventFilter, FontData, FontDefinitions, FontFamily, FontId, Frame, IMEPurpose, Id, Key, Layout,
+    Margin, Modifiers, Order, Panel, PointerButton, Pos2, Rect, Response, RichText, ScrollArea,
+    Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand, pos2, vec2,
 };
 
 use crate::address::{is_insecure, is_web, parse_address, short_text};
 use crate::history::{History, Step};
-use crate::tab::{Command, Event, Picture, Start, Tab};
+use crate::keys::commands_for;
+use crate::tab::{Command, Event, Picture, Start, Tab, Target};
 
 const SCROLL_BAR_WIDTH: f32 = 12.0;
-/// What an arrow key scrolls.
-const LINE_PIXELS: f32 = 48.0;
-/// The part of the viewport that Page Down scrolls.
-const PAGE_PART: f32 = 0.9;
+/// The height of a list of options.
+const MAX_LIST_HEIGHT: f32 = 300.0;
 const MAX_ADDRESS_CHARS: usize = 110;
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_ERROR_CHARS: usize = 500;
@@ -45,6 +47,45 @@ struct Shown {
     size: (u32, u32),
     /// The link below the mouse pointer.
     link: Option<Url>,
+    /// The form control that the user types into.
+    text_field: Option<TextField>,
+}
+
+/// The options of a list that the user opened.
+struct OpenList {
+    choices: Choices,
+    /// The option that Enter selects.
+    marked: usize,
+    /// Whether the marked option has to become visible.
+    has_moved: bool,
+}
+
+impl OpenList {
+    fn new(choices: Choices) -> Self {
+        let selected = choices.options.iter().position(|it| it.is_selected);
+        Self {
+            marked: selected.unwrap_or_default(),
+            choices,
+            has_moved: true,
+        }
+    }
+
+    /// Mark the next option in one direction.
+    fn mark(&mut self, step: isize) {
+        let options = &self.choices.options;
+        let mut next = self.marked;
+        while let Some(index) = next.checked_add_signed(step) {
+            let Some(option) = options.get(index) else {
+                return;
+            };
+            next = index;
+            if !option.is_disabled {
+                self.marked = index;
+                self.has_moved = true;
+                return;
+            }
+        }
+    }
 }
 
 pub struct BrowserWindow {
@@ -61,8 +102,11 @@ pub struct BrowserWindow {
     /// Size of the area for the page.
     size: (u32, u32),
     pointer: Option<(u32, u32)>,
+    list: Option<OpenList>,
+    /// Whether keys are for the page, as of the last frame.
+    page_has_keys: bool,
     last_document: u64,
-    /// Whether the user clicked since the page went somewhere the last time.
+    /// Whether the user clicked or pressed a key since the page went somewhere the last time.
     has_clicked: bool,
     /// Steps that pages made without the user.
     automatic_steps: u32,
@@ -91,6 +135,8 @@ impl BrowserWindow {
             notice: None,
             size: (1024, 768),
             pointer: None,
+            list: None,
+            page_has_keys: false,
             last_document: 0,
             has_clicked: false,
             automatic_steps: 0,
@@ -111,7 +157,7 @@ impl BrowserWindow {
                 let is_current = self.current_url() == Some(&url);
                 let step = if is_current { Step::RELOAD } else { Step::New };
                 self.automatic_steps = 0;
-                self.open(context, url, step, Start::Address);
+                self.open(context, step, Target::new(url));
             }
             Err(reason) => self.notice = Some(short_text(&reason, MAX_ADDRESS_CHARS)),
         }
@@ -122,15 +168,16 @@ impl BrowserWindow {
     }
 
     /// Start to load a page.
-    fn open(&mut self, context: &Context, url: Url, step: Step, start: Start) {
+    fn open(&mut self, context: &Context, step: Step, target: Target) {
         self.notice = None;
+        self.list = None;
+        let url = target.url.clone();
         self.last_document += 1;
         let wake = context.clone();
         let tab = Tab::open(
             Arc::clone(&self.session),
-            url.clone(),
+            target,
             self.size,
-            start,
             move || wake.request_repaint(),
         );
         // This ends the page that was loading until now.
@@ -176,14 +223,39 @@ impl BrowserWindow {
             }
         }
         match navigation {
-            Navigation::Open { url, .. } if !is_web(&url) => {
+            Navigation::Open { url, .. } | Navigation::Submit { url, .. } if !is_web(&url) => {
                 let scheme = short_text(url.scheme(), 40);
                 self.notice = Some(format!("Links with `{scheme}:` do not work here"));
             }
             Navigation::Open { url, replace } => {
                 let replaces = replace || !is_wanted;
                 let step = if replaces { Step::RELOAD } else { Step::New };
-                self.open(context, url, step, Start::Address);
+                self.open(context, step, Target::new(url));
+            }
+            Navigation::Submit {
+                url,
+                content_type,
+                body,
+            } => {
+                let Some(source) = self.current_url() else {
+                    return;
+                };
+                if is_insecure(&url) && !is_insecure(source) {
+                    let reason = "The form was not sent, because others could read it on its way";
+                    self.notice = Some(reason.into());
+                    return;
+                }
+                let form = FormData {
+                    source: Origin::from_url(source),
+                    content_type,
+                    body,
+                };
+                let step = if is_wanted { Step::New } else { Step::RELOAD };
+                let target = Target {
+                    form: Some(form),
+                    ..Target::new(url)
+                };
+                self.open(context, step, target);
             }
             Navigation::Go(steps) => self.go(context, Step::By(steps)),
             Navigation::Reload | Navigation::Show { .. } => self.go(context, Step::RELOAD),
@@ -222,7 +294,11 @@ impl BrowserWindow {
             self.history.take(step, entry.url, entry.document);
             return;
         }
-        self.open(context, entry.url, step, Start::At(x, y));
+        let target = Target {
+            start: Start::At(x, y),
+            ..Target::new(entry.url)
+        };
+        self.open(context, step, target);
     }
 
     fn stop(&mut self) {
@@ -251,7 +327,7 @@ impl BrowserWindow {
                     self.fail(context, &reason);
                 }
                 // They only come after the page is there.
-                Event::Shown(_) | Event::Navigate(_) | Event::Link(_) => {}
+                _ => {}
             }
         }
         while let Some(event) = self.shown.as_ref().and_then(|it| it.tab.next_event()) {
@@ -263,6 +339,13 @@ impl BrowserWindow {
                         shown.link = url;
                     }
                 }
+                Event::TextField(text_field) => {
+                    if let Some(shown) = &mut self.shown {
+                        shown.text_field = text_field;
+                    }
+                }
+                Event::Choices(choices) => self.list = Some(OpenList::new(choices)),
+                Event::Copied(text) => context.copy_text(text),
                 Event::Failed(reason) => self.fail(context, &reason),
                 Event::Opened(_) => {}
             }
@@ -287,12 +370,15 @@ impl BrowserWindow {
             texture: None,
             size: loading.size,
             link: None,
+            text_field: None,
         });
+        self.list = None;
         self.scroll_rest = Vec2::ZERO;
     }
 
     fn fail(&mut self, context: &Context, reason: &str) {
         self.shown = None;
+        self.list = None;
         self.error = Some(short_text(reason, MAX_ERROR_CHARS));
         context.send_viewport_cmd(ViewportCommand::Title("Aegis".into()));
     }
@@ -322,6 +408,11 @@ impl BrowserWindow {
         if let Some(entry) = self.history.current_mut() {
             entry.scroll = (picture.view.scroll_x, picture.view.scroll_y);
         }
+        let scroll = |view: &PageView| (view.scroll_x, view.scroll_y);
+        if scroll(&picture.view) != scroll(&shown.view) {
+            // It would be in the wrong place.
+            self.list = None;
+        }
         shown.view = picture.view;
         // Something else can be below the pointer now.
         if let Some((x, y)) = self.pointer {
@@ -344,41 +435,58 @@ impl BrowserWindow {
         if pressed(Modifiers::CTRL, Key::R) || pressed(Modifiers::NONE, Key::F5) {
             self.go(context, Step::RELOAD);
         }
-        if context.egui_wants_keyboard_input() {
+        if !self.page_has_keys {
             return;
         }
-        if pressed(Modifiers::NONE, Key::Escape) {
+        if self.loading.is_some() && pressed(Modifiers::NONE, Key::Escape) {
             self.stop();
+        }
+        if self.list.is_some() {
+            self.use_list(context);
+            return;
         }
         let Some(shown) = &self.shown else {
             return;
         };
-        let page = self.size.1 as f32 * PAGE_PART;
-        let mut scroll = Vec2::ZERO;
-        for (modifiers, key, change) in [
-            (Modifiers::NONE, Key::ArrowDown, vec2(0.0, LINE_PIXELS)),
-            (Modifiers::NONE, Key::ArrowUp, vec2(0.0, -LINE_PIXELS)),
-            (Modifiers::NONE, Key::ArrowRight, vec2(LINE_PIXELS, 0.0)),
-            (Modifiers::NONE, Key::ArrowLeft, vec2(-LINE_PIXELS, 0.0)),
-            (Modifiers::NONE, Key::PageDown, vec2(0.0, page)),
-            (Modifiers::NONE, Key::PageUp, vec2(0.0, -page)),
-            (Modifiers::SHIFT, Key::Space, vec2(0.0, -page)),
-            (Modifiers::NONE, Key::Space, vec2(0.0, page)),
-        ] {
-            if pressed(modifiers, key) {
-                scroll += change;
+        for command in context.input(|input| commands_for(&input.events)) {
+            if command != Command::Press(vec![KeyPress::new(aegis_page::Key::Escape)]) {
+                // This is as good as a click.
+                self.has_clicked = true;
+                self.automatic_steps = 0;
             }
+            shown.tab.send(command);
         }
-        if scroll != Vec2::ZERO {
-            // Pages often scroll an element that fills them.
-            let (x, y) = (self.size.0 / 2, self.size.1 / 2);
-            shown.tab.send(scroll_at(x, y, scroll));
+    }
+
+    /// The keys belong to the list that is open.
+    fn use_list(&mut self, context: &Context) {
+        let Some(list) = &mut self.list else {
+            return;
+        };
+        let pressed = |key| context.input_mut(|it| it.consume_key(Modifiers::NONE, key));
+        if pressed(Key::Escape) || pressed(Key::Tab) {
+            self.list = None;
+            return;
         }
-        for (key, y) in [(Key::Home, 0), (Key::End, u32::MAX)] {
-            if pressed(Modifiers::NONE, key) {
-                let x = shown.view.scroll_x;
-                shown.tab.send(Command::View(ViewChange::ScrollTo { x, y }));
-            }
+        if pressed(Key::ArrowDown) {
+            list.mark(1);
+        }
+        if pressed(Key::ArrowUp) {
+            list.mark(-1);
+        }
+        if pressed(Key::Enter) || pressed(Key::Space) {
+            let marked = list.marked;
+            self.choose(marked);
+        }
+    }
+
+    /// Select an option of the open list.
+    fn choose(&mut self, option: usize) {
+        self.list = None;
+        if let (Some(shown), Ok(option)) = (&self.shown, u32::try_from(option)) {
+            self.has_clicked = true;
+            self.automatic_steps = 0;
+            shown.tab.send(Command::Choose(option));
         }
     }
 
@@ -464,6 +572,7 @@ impl BrowserWindow {
         let area = Rect::from_min_max(area.min, pos2(bar.left(), area.bottom()));
         self.show_scroll_bar(ui, bar);
         self.show_page(ui, area);
+        self.show_list(ui, area);
     }
 
     fn show_error(&mut self, ui: &mut Ui, error: &str) {
@@ -494,7 +603,37 @@ impl BrowserWindow {
             let painter = ui.painter_at(area);
             painter.image(texture.id(), place, whole, Color32::WHITE);
         }
-        let mut response = ui.interact(area, Id::unique("page"), Sense::click());
+        let mut response = ui.interact(area, page_id(), Sense::click());
+        ui.memory_mut(|memory| {
+            if memory.focused().is_none() {
+                memory.request_focus(page_id());
+            }
+            // The page moves its own focus with these keys.
+            let filter = EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            };
+            memory.set_focus_lock_filter(page_id(), filter);
+        });
+        if let Some(field) = shown.text_field.filter(|_| response.has_focus()) {
+            // Programs for other writing systems show their suggestions there.
+            let rect = place_of(field.area, area);
+            let purpose = if field.is_password {
+                IMEPurpose::Password
+            } else {
+                IMEPurpose::Normal
+            };
+            ui.output_mut(|output| {
+                output.ime = Some(egui::output::IMEOutput {
+                    purpose,
+                    rect,
+                    cursor_rect: rect,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
         let point = |position: Pos2| {
             let position = position - area.min;
             (position.x.max(0.0) as u32, position.y.max(0.0) as u32)
@@ -521,13 +660,65 @@ impl BrowserWindow {
         if shown.link.is_some() {
             response = response.on_hover_cursor(CursorIcon::PointingHand);
         }
-        if response.clicked()
+        // Egui treats some keys like a click too.
+        if response.clicked_by(PointerButton::Primary)
             && let Some((x, y)) = response.interact_pointer_pos().map(point)
         {
+            response.request_focus();
+            if self.list.take().is_some() {
+                return;
+            }
             self.notice = None;
             self.has_clicked = true;
             self.automatic_steps = 0;
             shown.tab.send(Command::Click { x, y });
+        }
+    }
+
+    /// Show the options of a list on top of the page, but never outside of it.
+    fn show_list(&mut self, ui: &Ui, page: Rect) {
+        let pressed = ui.input(|input| {
+            let is_pressed = input.pointer.any_pressed();
+            input.pointer.interact_pos().filter(|_| is_pressed)
+        });
+        if pressed.is_some_and(|position| !page.contains(position)) {
+            self.list = None;
+        }
+        let Some(list) = &mut self.list else {
+            return;
+        };
+        let field = place_of(list.choices.area, page);
+        let has_moved = std::mem::take(&mut list.has_moved);
+        let mut chosen = None;
+        let area = egui::Area::new(Id::unique("list"))
+            .order(Order::Foreground)
+            .fixed_pos(field.left_bottom())
+            .constrain_to(page);
+        let show_options = |ui: &mut Ui| {
+            for (index, option) in list.choices.options.iter().enumerate() {
+                let label = short_text(&option.label, MAX_ADDRESS_CHARS);
+                let button = Button::selectable(index == list.marked, label);
+                let response = ui.add_enabled(!option.is_disabled, button);
+                if has_moved && index == list.marked {
+                    response.scroll_to_me(None);
+                }
+                if response.clicked_by(PointerButton::Primary) {
+                    chosen = Some(index);
+                }
+            }
+        };
+        area.show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                let max_width = (page.width() - 40.0).max(40.0);
+                ui.set_width(field.width().clamp(40.0, max_width));
+                let scroll_area = ScrollArea::vertical().max_height(MAX_LIST_HEIGHT);
+                scroll_area.show(ui, |ui| {
+                    ui.with_layout(Layout::top_down_justified(Align::LEFT), show_options);
+                });
+            });
+        });
+        if let Some(option) = chosen {
+            self.choose(option);
         }
     }
 
@@ -624,6 +815,8 @@ impl eframe::App for BrowserWindow {
                 self.show_content(ui);
                 self.show_status(ui, area);
             });
+        let focused = context.memory(|memory| memory.focused());
+        self.page_has_keys = focused.is_none_or(|id| id == page_id());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -635,6 +828,18 @@ impl eframe::App for BrowserWindow {
 
 fn address_id() -> Id {
     Id::unique("address")
+}
+
+fn page_id() -> Id {
+    Id::unique("page")
+}
+
+/// Where a part of the viewport is in the window, with `page` the whole page.
+fn place_of(area: Area, page: Rect) -> Rect {
+    let pixels = |length: u32| length as f32;
+    let min = page.min + vec2(pixels(area.x), pixels(area.y));
+    let size = vec2(pixels(area.width), pixels(area.height));
+    Rect::from_min_size(min, size).intersect(page)
 }
 
 fn scroll_at(x: u32, y: u32, by: Vec2) -> Command {

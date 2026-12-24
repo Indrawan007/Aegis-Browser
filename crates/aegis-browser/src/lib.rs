@@ -111,6 +111,8 @@ pub struct BrowserRequest {
     pub resource_type: ResourceType,
     pub is_user_initiated: bool,
     pub is_top_level_navigation: bool,
+    /// Whether a navigation went through another site, or started there.
+    pub is_from_other_site: bool,
     /// The most that may be attached. The policy can still attach less.
     pub credentials: CredentialMode,
     pub headers: Vec<(String, String)>,
@@ -130,9 +132,31 @@ impl BrowserRequest {
             resource_type: ResourceType::Document,
             is_user_initiated: true,
             is_top_level_navigation: true,
+            is_from_other_site: false,
             credentials: CredentialMode::Include,
             headers: Vec::new(),
             body: Vec::new(),
+        }
+    }
+
+    /// Send a form of a page with the origin `source`, and open the answer.
+    #[must_use]
+    pub fn document_post(
+        top_level_site: Site,
+        url: Url,
+        source: &Origin,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Self {
+        Self {
+            method: RequestMethod::Post,
+            is_from_other_site: Site::from_url(&url) != Site::from_origin(source),
+            headers: vec![
+                ("origin".into(), source.ascii_serialization()),
+                ("content-type".into(), content_type.into()),
+            ],
+            body,
+            ..Self::document_get(top_level_site, url)
         }
     }
 }
@@ -177,8 +201,20 @@ impl BrowserNetwork {
             if redirects >= MAX_REDIRECTS {
                 return Err(BrowserError::TooManyRedirects);
             }
-            // Only follow safe/automatic redirects for GET/HEAD. For others, return redirect response.
-            if !matches!(request.method, RequestMethod::Get | RequestMethod::Head) {
+            // Only follow safe/automatic redirects for GET/HEAD, and for forms. For
+            // others, return redirect response.
+            let is_form =
+                request.is_top_level_navigation && matches!(request.method, RequestMethod::Post);
+            if is_form && !matches!(response.status, 307 | 308) {
+                request.method = RequestMethod::Get;
+                request.body.clear();
+                request.headers.retain(|(name, _)| {
+                    !name.eq_ignore_ascii_case("origin")
+                        && !name.eq_ignore_ascii_case("content-type")
+                });
+            } else if !is_form
+                && !matches!(request.method, RequestMethod::Get | RequestMethod::Head)
+            {
                 return Ok(response);
             }
             redirects += 1;
@@ -189,7 +225,15 @@ impl BrowserNetwork {
                 request
                     .headers
                     .retain(|(name, _)| !is_credential_header(name));
+                // The next server cannot know who really sent the form.
+                for (name, value) in &mut request.headers {
+                    if name.eq_ignore_ascii_case("origin") {
+                        *value = "null".into();
+                    }
+                }
             }
+            request.is_from_other_site |=
+                Site::from_url(&redirect.location) != Site::from_url(&request.url);
             // For top-level navigation, update top-level site/origin to the redirected destination.
             if request.is_top_level_navigation {
                 if let Some(site) = Site::from_url(&redirect.location) {
@@ -275,7 +319,7 @@ impl BrowserNetwork {
                     is_safe_method: matches!(
                         request.method,
                         RequestMethod::Get | RequestMethod::Head
-                    ),
+                    ) || !request.is_from_other_site,
                     include_http_only: true,
                 },
             })

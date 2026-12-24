@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use aegis_core::{CredentialMode, FetchMode, FetchRequest, Origin, RedirectMode};
 use aegis_css::MediaQueryList;
-use aegis_dom::{NodeId, NodeKind};
+use aegis_dom::{ControlKind, Focus, NodeId, NodeKind, TextSelection};
 use aegis_ipc::page::Navigation;
 use aegis_ipc::{ConsoleLevel, ConsoleMessage};
 use aegis_js::{HostFn, HostValue, JsError};
@@ -20,6 +20,8 @@ const MAX_CONSOLE_MESSAGES: usize = 4_096;
 const MAX_WAITING_FETCHES: usize = 256;
 /// Steps through the history that can wait for the host.
 const MAX_NAVIGATIONS: usize = 32;
+/// Largest content of a form that the page can send.
+const MAX_FORM_BYTES: usize = 256 * 1024;
 /// Longest address that a page can go to.
 const MAX_ADDRESS_BYTES: usize = 16 * 1024;
 
@@ -83,7 +85,7 @@ pub(crate) fn functions(state: &Rc<RefCell<WebState>>) -> Vec<(&'static str, Hos
         let call: HostFn = Rc::new(move |args| function(&mut state.borrow_mut(), Args(args)));
         (*name, call)
     };
-    [NODES, ELEMENTS, PAGE, VIEW, FETCH]
+    [NODES, ELEMENTS, FORMS, PAGE, VIEW, FETCH]
         .iter()
         .flat_map(|functions| functions.iter())
         .map(bind)
@@ -416,6 +418,165 @@ const VIEW: &[(&str, Function)] = &[
     }),
 ];
 
+/// The state of form controls, and the focus.
+const FORMS: &[(&str, Function)] = &[
+    ("controlValue", |state, args| {
+        let node = args.node(state, 0)?;
+        Ok(state.document.control_text(node).into())
+    }),
+    ("setControlValue", |state, args| {
+        let node = args.node(state, 0)?;
+        state.document.set_control_text(node, args.text(1)?);
+        Ok(HostValue::Undefined)
+    }),
+    ("resetControl", |state, args| {
+        let node = args.node(state, 0)?;
+        state.document.reset_control(node);
+        for option in state.document.options(node) {
+            state.document.reset_control(option);
+        }
+        Ok(HostValue::Undefined)
+    }),
+    ("isChecked", |state, args| {
+        Ok(state.document.is_checked(args.node(state, 0)?).into())
+    }),
+    ("setChecked", |state, args| {
+        let node = args.node(state, 0)?;
+        state.document.set_checked(node, args.flag(1));
+        Ok(HostValue::Undefined)
+    }),
+    ("selectedOptions", |state, args| {
+        let options = state.document.selected_options(args.node(state, 0)?);
+        expose_all(state, options)
+    }),
+    ("selectOption", |state, args| {
+        let select = args.node(state, 0)?;
+        let option = if args.is_null(1) {
+            None
+        } else {
+            Some(args.node(state, 1)?)
+        };
+        state.document.select_option(select, option);
+        Ok(HostValue::Undefined)
+    }),
+    ("isDisabled", |state, args| {
+        Ok(state.document.is_disabled(args.node(state, 0)?).into())
+    }),
+    ("isFocusable", |state, args| {
+        let node = args.node(state, 0)?;
+        Ok((state.is_connected(node) && state.document.is_focusable(node)).into())
+    }),
+    // The element itself, or the one around it that gets the keys.
+    ("focusableAt", |state, args| {
+        let node = args.node(state, 0)?;
+        let ancestors = state.document.ancestors(node).map_err(error)?;
+        let focusable = std::iter::once(node)
+            .chain(ancestors)
+            .find(|&node| state.document.is_focusable(node));
+        expose(state, focusable)
+    }),
+    ("focus", |state, _| {
+        let focus = state.document.focus().map(|focus| focus.node);
+        expose(state, focus)
+    }),
+    ("setFocus", |state, args| {
+        let focus = if args.is_null(0) {
+            None
+        } else {
+            let node = args.node(state, 0)?;
+            let by_keyboard = args.flag(1);
+            Some(Focus { node, by_keyboard })
+        };
+        state.document.set_focus(focus);
+        Ok(HostValue::Undefined)
+    }),
+    // Start, end, and direction. Scripts count in units of UTF-16.
+    ("selection", |state, args| {
+        let node = args.node(state, 0)?;
+        let kind = state.document.control_kind(node);
+        if !kind.is_some_and(ControlKind::has_text) {
+            return Ok(HostValue::Null);
+        }
+        let text = state.document.control_text(node);
+        let selection = state.document.text_selection(node);
+        let units = |place: usize| text[..place].encode_utf16().count() as f64;
+        let direction = match selection.anchor.cmp(&selection.cursor) {
+            std::cmp::Ordering::Less => "forward",
+            std::cmp::Ordering::Equal => "none",
+            std::cmp::Ordering::Greater => "backward",
+        };
+        Ok(HostValue::List(vec![
+            units(selection.start()).into(),
+            units(selection.end()).into(),
+            direction.into(),
+        ]))
+    }),
+    ("setSelection", |state, args| {
+        let node = args.node(state, 0)?;
+        let text = state.document.control_text(node);
+        let place = |units: f64| {
+            let mut left = units;
+            let letter = text.char_indices().find(|(_, letter)| {
+                left -= letter.len_utf16() as f64;
+                left < 0.0
+            });
+            letter.map_or(text.len(), |(place, _)| place)
+        };
+        let (start, end) = (place(args.number(1)?), place(args.number(2)?));
+        let (anchor, cursor) = if args.flag(3) {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        let selection = TextSelection { anchor, cursor };
+        state.document.set_text_selection(node, selection);
+        Ok(HostValue::Undefined)
+    }),
+    // Where the host found the mouse pointer.
+    ("placeTextCursor", |state, args| {
+        let node = args.node(state, 0)?;
+        let selection = TextSelection::at(args.number(1)? as usize);
+        state.document.set_text_selection(node, selection);
+        Ok(HostValue::Undefined)
+    }),
+    ("showChoices", |state, args| {
+        let node = args.node(state, 0)?;
+        let is_dropdown = state.document.control_kind(node) == Some(ControlKind::Select);
+        if is_dropdown && !state.document.is_disabled(node) {
+            state.open_select = Some(node);
+        }
+        Ok(HostValue::Undefined)
+    }),
+    // The address, the type of the content, and the content.
+    ("submit", |state, args| {
+        let (url, content_type, body) = (args.text(0)?, args.text(1)?, args.text(2)?);
+        if url.len() > MAX_ADDRESS_BYTES || content_type.len() > MAX_ADDRESS_BYTES {
+            return Err(JsError::host("the address is too long"));
+        }
+        if body.len() > MAX_FORM_BYTES {
+            return Err(JsError::host("the form contains too much text"));
+        }
+        let form = Navigation::Submit {
+            url: Url::parse(url).map_err(error)?,
+            content_type: content_type.to_owned(),
+            body: body.to_owned(),
+        };
+        // The host goes to the last one.
+        let navigations = &mut state.navigations;
+        navigations.retain(|other| !matches!(other, Navigation::Submit { .. }));
+        push_navigation(state, form);
+        Ok(HostValue::Undefined)
+    }),
+];
+
+fn push_navigation(state: &mut WebState, navigation: Navigation) {
+    // Only the last ones matter to somebody who looks at the page.
+    if state.navigations.len() >= MAX_NAVIGATIONS {
+        state.navigations.remove(0);
+    }
+    state.navigations.push(navigation);
+}
+
 /// What to do, and the address or the number of steps.
 fn navigate(state: &mut WebState, args: Args<'_>) -> Outcome {
     let (kind, target) = (args.text(0)?, args.text(1)?);
@@ -443,11 +604,7 @@ fn navigate(state: &mut WebState, args: Args<'_>) -> Outcome {
             }
         }
     };
-    // Only the last ones matter to somebody who looks at the page.
-    if state.navigations.len() >= MAX_NAVIGATIONS {
-        state.navigations.remove(0);
-    }
-    state.navigations.push(navigation);
+    push_navigation(state, navigation);
     Ok(HostValue::Undefined)
 }
 

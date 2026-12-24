@@ -7,6 +7,7 @@ use unicode_bidi::{BidiInfo, Level};
 
 use super::bidi::BidiText;
 use super::breaks::{BreakState, OBJECT};
+use super::controls::LinePlace;
 use super::floats::FloatingBox;
 use super::white_space::{Piece, expand_item_tabs, pieces};
 use super::{
@@ -75,6 +76,7 @@ enum InlineFrag {
         box_id: LayoutBoxId,
         level: Level,
         width: f32,
+        place: LinePlace,
     },
     Space(Space),
     Open {
@@ -90,7 +92,9 @@ struct InlineLine {
     y: f32,
     used: f32,
     height: f32,
+    /// What is above and below the baseline.
     ascent: f32,
+    descent: f32,
     frags: Vec<InlineFrag>,
     /// Whether there is text or an atomic box on the line.
     has_items: bool,
@@ -272,8 +276,8 @@ enum LeafContent {
         height: f32,
         ascent: f32,
     },
-    /// A box that was laid out with its left edge at zero.
-    Atomic(LayoutBoxId),
+    /// A box that was laid out at zero.
+    Atomic(LayoutBoxId, LinePlace),
     /// White space, or the place of an element without content.
     Blank,
 }
@@ -338,7 +342,8 @@ impl LineContent {
                     box_id,
                     level,
                     width,
-                } => (LeafContent::Atomic(box_id), level, width),
+                    place,
+                } => (LeafContent::Atomic(box_id, place), level, width),
                 InlineFrag::Space(Space { width, level }) => (LeafContent::Blank, level, width),
                 InlineFrag::Open { inline, first } => {
                     content.separate(&inline, parent);
@@ -577,6 +582,7 @@ impl Builder<'_> {
         let child_box = self.box_ref(child)?;
         let outer_width = child_box.outer_width();
         let outer_height = child_box.outer_height();
+        let (place, descent) = self.line_place(child, &style, run.parent_style)?;
 
         let wraps = match self.document.node(element)?.parent() {
             Some(parent) => self
@@ -589,15 +595,18 @@ impl Builder<'_> {
         self.make_room(run, needed)?;
         run.breaks.add_text(OBJECT, wraps);
         let line = &mut run.line;
-        self.translate_box(child, 0.0, line.y)?;
         line.frags.push(InlineFrag::Atomic {
             box_id: child,
             level,
             width: outer_width,
+            place,
         });
         line.used += outer_width;
         line.height = line.height.max(outer_height);
-        line.ascent = line.ascent.max(outer_height);
+        if let LinePlace::Baseline(ascent) = place {
+            line.ascent = line.ascent.max(ascent);
+            line.descent = line.descent.max(descent);
+        }
         line.has_items = true;
         Ok(())
     }
@@ -874,11 +883,13 @@ impl Builder<'_> {
         };
         let left = run.left + offset;
         let line_id = self.alloc_box(BoxKind::Line, None)?;
-        let line_height = line.height.max(run.base_height).max(0.0);
-        let baseline = line.y + line.ascent.max(run.base_ascent);
-        self.place_line_content(line_id, line.frags, rtl, left, baseline)?;
-
+        let ascent = line.ascent.max(run.base_ascent);
+        let line_height = line.height.max(run.base_height);
+        let line_height = line_height.max(ascent + line.descent).max(0.0);
+        let baseline = line.y + ascent;
         let rect = Rect::new(run.left, line.y, finite_nonneg(run.available), line_height);
+        self.place_line_content(line_id, line.frags, rtl, left, baseline, rect)?;
+
         let line_box = self.box_mut(line_id)?;
         line_box.rect = rect;
         line_box.content_rect = rect;
@@ -909,6 +920,7 @@ impl Builder<'_> {
         rtl: bool,
         left: f32,
         baseline: f32,
+        line: Rect,
     ) -> Result<(), LayoutError> {
         let LineContent {
             mut elements,
@@ -989,8 +1001,13 @@ impl Builder<'_> {
                     self.box_mut(id)?.rtl = levels[index].is_rtl();
                     Some(id)
                 }
-                LeafContent::Atomic(box_id) => {
-                    self.translate_box(box_id, left + x, 0.0)?;
+                LeafContent::Atomic(box_id, place) => {
+                    let top = match place {
+                        LinePlace::Baseline(ascent) => baseline - ascent,
+                        LinePlace::Top => line.y,
+                        LinePlace::Bottom(height) => line.bottom() - height,
+                    };
+                    self.translate_box(box_id, left + x, top)?;
                     Some(box_id)
                 }
                 LeafContent::Blank => None,
@@ -1114,6 +1131,7 @@ fn push_text_frag(
     line.used += metrics.width;
     line.height = line.height.max(height);
     line.ascent = line.ascent.max(metrics.ascent);
+    line.descent = line.descent.max(height - metrics.ascent);
     line.has_items = true;
 }
 

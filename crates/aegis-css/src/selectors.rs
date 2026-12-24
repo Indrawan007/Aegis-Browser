@@ -181,6 +181,13 @@ pub enum PseudoClass {
     Checked,
     Disabled,
     Enabled,
+    FocusVisible,
+    FocusWithin,
+    PlaceholderShown,
+    ReadOnly,
+    ReadWrite,
+    Required,
+    Optional,
 }
 
 /// `An+B` pattern parsed from `:nth-child()` and friends.
@@ -408,6 +415,13 @@ fn parse_simple_pseudo(name: &str) -> Option<PseudoClass> {
         "checked" => PseudoClass::Checked,
         "disabled" => PseudoClass::Disabled,
         "enabled" => PseudoClass::Enabled,
+        "focus-visible" => PseudoClass::FocusVisible,
+        "focus-within" => PseudoClass::FocusWithin,
+        "placeholder-shown" => PseudoClass::PlaceholderShown,
+        "read-only" => PseudoClass::ReadOnly,
+        "read-write" => PseudoClass::ReadWrite,
+        "required" => PseudoClass::Required,
+        "optional" => PseudoClass::Optional,
         _ => return None,
     })
 }
