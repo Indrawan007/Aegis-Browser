@@ -57,10 +57,12 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - Build release tidak boleh menyediakan opsi untuk menonaktifkan sandbox.
 - Mode `--no-sandbox` hanya untuk debug dan harus menampilkan peringatan.
 - Private Network Access: request yang dimulai halaman dari origin non-lokal
-  (subresource, fetch/script, modul) tidak boleh terhubung ke alamat non-global
+  (subresource, fetch/script, modul, termasuk navigasi top-level dan form yang
+  dipicu halaman) tidak boleh terhubung ke alamat non-global
   (loopback, RFC1918, link-local, CGNAT, dokumentasi, dan range khusus lain,
-  termasuk ejaan IPv4-mapped/NAT64/6to4-nya). Navigasi top-level dan halaman
-  yang sudah lokal dikecualikan. Ditegakkan di lapisan resolve `aegis-network`
+  termasuk ejaan IPv4-mapped/NAT64/6to4-nya). Hanya navigasi yang dimulai UI
+  tepercaya sendiri (alamat diketik/bookmark) dan halaman yang sudah lokal
+  yang dikecualikan. Ditegakkan di lapisan resolve `aegis-network`
   (alamat yang diperiksa adalah alamat yang dihubungkan); `aegis-browser`
   memakai klien khusus dengan `allow_private_network = false` untuk lalu lintas
   halaman.
