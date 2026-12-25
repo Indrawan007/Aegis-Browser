@@ -1,0 +1,142 @@
+[1m[92m    Updating[0m crates.io index
+[1m[92m   Compiling[0m libc v0.2.192
+[1m[92m   Compiling[0m stable_deref_trait v1.2.1
+[1m[92m   Compiling[0m syn v3.0.10
+[1m[92m   Compiling[0m smallvec v1.16.6
+[1m[92m   Compiling[0m writeable v0.6.4
+[1m[92m   Compiling[0m litemap v0.8.3
+[1m[92m   Compiling[0m utf_types v1.0.0
+[1m[92m   Compiling[0m serde_core v1.0.230
+[1m[92m   Compiling[0m utf8_iter v1.1.0
+[1m[92m   Compiling[0m pin-project-lite v0.2.19
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m bytes v1.12.2
+[1m[92m   Compiling[0m foldhash v0.2.0
+[1m[92m   Compiling[0m serde v1.0.230
+[1m[92m   Compiling[0m hashbrown v0.17.2
+[1m[92m   Compiling[0m jobserver v0.1.36
+[1m[92m   Compiling[0m cc v1.15.0
+[1m[92m   Compiling[0m icu_properties_data v2.3.0
+[1m[92m   Compiling[0m icu_normalizer_data v2.3.0
+[1m[92m   Compiling[0m futures-core v0.3.34
+[1m[92m   Compiling[0m zeroize v1.9.2
+[1m[92m   Compiling[0m mio v1.2.6
+[1m[92m   Compiling[0m socket2 v0.6.7
+[1m[92m   Compiling[0m cmake v0.1.58
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m http v1.6.0
+[1m[92m   Compiling[0m aws-lc-sys v0.48.0
+[1m[92m   Compiling[0m synstructure v0.14.0
+[1m[92m   Compiling[0m ring v0.17.14
+[1m[92m   Compiling[0m rustls-pki-types v1.16.0
+[1m[92m   Compiling[0m percent-encoding v2.3.2
+[1m[92m   Compiling[0m form_urlencoded v1.2.3
+[1m[92m   Compiling[0m getrandom v0.2.17
+[1m[92m   Compiling[0m scopeguard v1.2.0
+[1m[92m   Compiling[0m tracing-core v0.1.37
+[1m[92m   Compiling[0m zerofrom-derive v0.1.8
+[1m[92m   Compiling[0m yoke-derive v0.8.4
+[1m[92m   Compiling[0m zerofrom v0.1.8
+[1m[92m   Compiling[0m zerovec-derive v0.11.7
+[1m[92m   Compiling[0m yoke v0.8.4
+[1m[92m   Compiling[0m displaydoc v0.2.7
+[1m[92m   Compiling[0m zerotrie v0.2.5
+[1m[92m   Compiling[0m zerovec v0.11.9
+[1m[92m   Compiling[0m serde_derive v1.0.230
+[1m[92m   Compiling[0m tinystr v0.8.5
+[1m[92m   Compiling[0m icu_locale_core v2.4.0
+[1m[92m   Compiling[0m potential_utf v0.1.6
+[1m[92m   Compiling[0m icu_collections v2.3.0
+[1m[92m   Compiling[0m tokio-macros v2.7.2
+[1m[92m   Compiling[0m icu_provider v2.4.0
+[1m[92m   Compiling[0m thiserror-impl v2.0.21
+[1m[92m   Compiling[0m icu_properties v2.3.0
+[1m[92m   Compiling[0m icu_normalizer v2.3.0
+[1m[92m   Compiling[0m idna_adapter v1.2.2
+[1m[92m   Compiling[0m thiserror v2.0.21
+[1m[92m   Compiling[0m tokio v1.55.0
+[1m[92m   Compiling[0m idna v1.1.0
+[1m[92m   Compiling[0m psl-types v2.0.11
+[1m[92m   Compiling[0m equivalent v1.0.3
+[1m[92m   Compiling[0m futures-sink v0.3.34
+[1m[92m   Compiling[0m untrusted v0.9.0
+[1m[92m   Compiling[0m url v2.5.9
+[1m[92m   Compiling[0m indexmap v2.15.0
+[1m[92m   Compiling[0m psl v2.1.281
+[1m[92m   Compiling[0m tracing v0.1.45
+[1m[92m   Compiling[0m lock_api v0.4.14
+[1m[92m   Compiling[0m http-body v1.1.0
+[1m[92m   Compiling[0m slab v0.4.12
+[1m[92m   Compiling[0m try-lock v0.2.5
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m byteorder v1.5.1
+[1m[92m   Compiling[0m fnv v1.0.7
+[1m[92m   Compiling[0m atomic-waker v1.1.2
+[1m[92m   Compiling[0m libsqlite3-sys v0.39.1
+[1m[92m   Compiling[0m hash32 v0.2.1
+[1m[92m   Compiling[0m want v0.3.2
+[1m[92m   Compiling[0m httparse v1.10.1
+[1m[92m   Compiling[0m spin v0.9.9
+[1m[92m   Compiling[0m futures-channel v0.3.34
+[1m[92m   Compiling[0m tokio-util v0.7.20
+[1m[92m   Compiling[0m h2 v0.4.21
+[1m[92m   Compiling[0m aegis-core v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-core)
+[1m[92m   Compiling[0m subtle v2.6.1
+[1m[92m   Compiling[0m httpdate v1.0.3
+[1m[92m   Compiling[0m log v0.4.35
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m crc32fast v1.5.6
+[1m[92m   Compiling[0m futures-task v0.3.34
+[1m[92m   Compiling[0m futures-util v0.3.34
+[1m[92m   Compiling[0m hyper v1.13.1
+[1m[92m   Compiling[0m heapless v0.7.17
+[1m[92m   Compiling[0m cobs v0.3.0
+[1m[92m   Compiling[0m openssl-probe v0.2.2
+[1m[92m   Compiling[0m tower-service v0.3.3
+[1m[92m   Compiling[0m adler2 v2.0.1
+[1m[92m   Compiling[0m simd-adler32 v0.3.10
+[1m[92m   Compiling[0m sync_wrapper v1.0.3
+[1m[92m   Compiling[0m hyper-util v0.1.22
+[1m[92m   Compiling[0m miniz_oxide v0.9.1
+[1m[92m   Compiling[0m rustls-native-certs v0.8.5
+[1m[92m   Compiling[0m postcard v1.2.0
+[1m[92m   Compiling[0m webpki-roots v1.0.12
+[1m[92m   Compiling[0m hashlink v0.12.3
+[1m[92m   Compiling[0m rustix v1.1.7
+[1m[92m   Compiling[0m getrandom v0.4.4
+[1m[92m   Compiling[0m fallible-iterator v0.3.0
+[1m[92m   Compiling[0m fallible-streaming-iterator v0.1.9
+[1m[92m   Compiling[0m flate2 v1.1.11
+[1m[92m   Compiling[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
+[1m[92m   Compiling[0m http-body-util v0.1.5
+[1m[92m   Compiling[0m linux-raw-sys v0.12.1
+[1m[92m   Compiling[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
+[1m[92m   Compiling[0m fastrand v2.5.0
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m rusqlite v0.41.1
+[1m[92m   Compiling[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+[1m[92m   Compiling[0m aws-lc-rs v1.20.0
+[1m[92m   Compiling[0m rustls v0.23.49
+[1m[92m   Compiling[0m rustls-webpki v0.103.17
+[1m[92m   Compiling[0m tokio-rustls v0.26.6
+[1m[92m   Compiling[0m hyper-rustls v0.27.11
+[1m[92m   Compiling[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
+[1m[92m   Compiling[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 35.55s
+[1m[92m     Running[0m tests/browser_network.rs (target/debug/build/aegis-browser/d0b0f44b4e9c3c27/out/browser_network-d0b0f44b4e9c3c27)
+
+running 1 test
+
+thread 'public_pages_cannot_reach_local_servers_but_local_pages_can' (5475) panicked at crates/aegis-browser/tests/browser_network.rs:1005:5:
+Ok(FetchResponse { kind: Cors, url: Some(Url { scheme: "http", cannot_be_a_base: false, username: "", password: None, host: Some(Ipv4(127.0.0.1)), port: Some(36613), path: "/any", query: None, fragment: None }), is_redirected: false, status: 200, headers: [("content-length", "4")], body: [100, 97, 116, 97] })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test public_pages_cannot_reach_local_servers_but_local_pages_can ... FAILED
+
+failures:
+
+failures:
+    public_pages_cannot_reach_local_servers_but_local_pages_can
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.03s
+
+[1m[91merror[0m: test failed, to rerun pass `-p aegis-browser --test browser_network`
