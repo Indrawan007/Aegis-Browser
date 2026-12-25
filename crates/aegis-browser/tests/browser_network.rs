@@ -981,7 +981,7 @@ async fn forms_of_other_sites_do_not_use_the_login() {
     assert_eq!(
         send_form("/login", true).await,
         [
-            "POST /login http://127.0.0.1: text/plain - a=1",
+            "POST /login http://...: text/plain - a=1",
             "GET /home - - new=1 ",
         ]
     );
