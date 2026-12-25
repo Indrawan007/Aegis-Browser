@@ -1,7 +1,9 @@
 name: zz-fix
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - arena/05193e3d-aegis-browser
 
 permissions:
   contents: write
