@@ -1022,7 +1022,10 @@ async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
             script_request(&format!("http://localhost:{port}/any")),
         )
         .await;
-    assert!(matches!(by_name, Err(BrowserError::Network(_))), "{by_name:?}");
+    assert!(
+        matches!(by_name, Err(BrowserError::Network(_))),
+        "{by_name:?}"
+    );
     assert!(
         seen.lock().unwrap().is_empty(),
         "the local server was contacted by name"
@@ -1067,7 +1070,8 @@ async fn page_initiated_navigations_cannot_reach_local_servers() {
         BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
     let top = Site::parse("http://public.example").unwrap();
     let source = Origin::parse("http://public.example").unwrap();
-    let local = |path: &str| Url::parse(&format!("http://127.0.0.1:{}/{path}", addr.port())).unwrap();
+    let local =
+        |path: &str| Url::parse(&format!("http://127.0.0.1:{}/{path}", addr.port())).unwrap();
 
     // A public page navigating (link or script) or submitting a form to a
     // local server: top-level does not mean trusted here.
