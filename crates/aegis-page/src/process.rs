@@ -74,7 +74,7 @@ pub fn run_page_process(sandbox: bool) -> bool {
 
 fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
     let mut channel = Channel::new(std::io::stdin().lock(), std::io::stdout().lock());
-    if sandbox && let Err(error) = LinuxSandbox.apply(SandboxProfile::Renderer) {
+    if sandbox && let Err(error) = LinuxSandbox::default().apply(SandboxProfile::Renderer) {
         return channel.send(&PageToBrowser::NoSandbox(error.to_string()), &[]);
     }
     let version = PROTOCOL_VERSION;

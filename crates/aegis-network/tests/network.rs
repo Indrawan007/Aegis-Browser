@@ -183,6 +183,7 @@ fn client_with_custom_root() -> NetworkClient {
         cache_enabled: true,
         user_agent: Some("Aegis-Test/1.0".into()),
         doh: None,
+        allow_private_network: true,
     })
     .expect("client")
 }
@@ -895,4 +896,54 @@ async fn dns_over_https_resolves_target_host() {
     assert_eq!(response.body_text(), "from doh");
     let _ = doh_shutdown.send(());
     let _ = target_shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_targets_are_blocked_when_private_network_is_not_allowed() {
+    let (addr, shutdown) =
+        spawn_http_server(|_req| async move { Response::new(Full::new(Bytes::from_static(b"ok"))) })
+            .await;
+    let client = NetworkClient::new(NetworkConfig {
+        allow_private_network: false,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
+    let url = Url::parse(&format!("http://127.0.0.1:{}/", addr.port())).expect("url");
+    let error = client
+        .execute(NetworkRequest::get(
+            url,
+            auth_for(
+                14,
+                "https://example.test",
+                "https://example.test",
+                ReferrerPolicy::NoReferrer,
+                CredentialMode::Omit,
+            ),
+        ))
+        .await
+        .expect_err("loopback target must be blocked");
+    assert!(
+        matches!(error, NetworkError::Connect(_) | NetworkError::Dns(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("private"), "{error}");
+
+    // The same target works when private addresses are allowed.
+    let client = NetworkClient::new(NetworkConfig::default()).expect("client");
+    let url = Url::parse(&format!("http://127.0.0.1:{}/", addr.port())).expect("url");
+    let response = client
+        .execute(NetworkRequest::get(
+            url,
+            auth_for(
+                15,
+                "https://example.test",
+                "https://example.test",
+                ReferrerPolicy::NoReferrer,
+                CredentialMode::Omit,
+            ),
+        ))
+        .await
+        .expect("response");
+    assert_eq!(response.status, 200);
+    let _ = shutdown.send(());
 }

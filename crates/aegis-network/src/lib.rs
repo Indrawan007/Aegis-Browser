@@ -7,7 +7,9 @@
 //! never follows redirects automatically (especially HTTPS to HTTP downgrades),
 //! validates TLS certificates through rustls, bounds response sizes and
 //! timeouts, supports an optional RFC 8484 DNS-over-HTTPS resolver, and keeps
-//! an in-memory cache isolated by partition and `Vary` headers.
+//! an in-memory cache isolated by partition and `Vary` headers. When
+//! [`NetworkConfig::allow_private_network`] is false, non-global target
+//! addresses are filtered out at resolve time (Private Network Access).
 //!
 //! See `docs/network-support.md` for the supported feature set and explicit
 //! limitations.
@@ -21,6 +23,7 @@ mod resolver;
 
 pub use config::{DohConfig, NetworkConfig, TlsTrust};
 pub use error::NetworkError;
+pub use resolver::is_non_global_address;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -253,8 +256,11 @@ impl NetworkClient {
         config.validate()?;
         let tls = build_tls_config(&config.tls_trust)?;
         let resolver = match &config.doh {
-            Some(doh) => NetworkResolver::doh(DohResolver::build(doh, tls.clone())?),
-            None => NetworkResolver::system(),
+            Some(doh) => NetworkResolver::doh(
+                DohResolver::build(doh, tls.clone())?,
+                config.allow_private_network,
+            ),
+            None => NetworkResolver::system(config.allow_private_network),
         };
         let mut http_connector = HttpConnector::new_with_resolver(resolver);
         http_connector.enforce_http(false);

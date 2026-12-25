@@ -11,10 +11,7 @@ use seccompiler::{
     SeccompFilter, SeccompRule,
 };
 
-use crate::{SandboxEnforcer, SandboxError, SandboxProfile};
-
-/// Most memory that a renderer can take. Beyond this, it ends.
-const MAX_RENDERER_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
+use crate::{ResourceLimits, SandboxEnforcer, SandboxError, SandboxProfile};
 
 /// Restricts the calling process with `no_new_privs`, seccomp, and resource
 /// limits. This cannot be undone.
@@ -23,8 +20,29 @@ const MAX_RENDERER_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
 /// browser, and standard error. Everything else fails with "permission denied":
 /// opening files, connecting, starting processes, looking at other processes,
 /// and using files that were open before. New memory cannot be executed.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LinuxSandbox;
+///
+/// The [`ResourceLimits`] are enforced here: an invalid value (any limit is
+/// zero) makes [`SandboxEnforcer::apply`] fail closed.
+#[derive(Clone, Copy, Debug)]
+pub struct LinuxSandbox {
+    limits: ResourceLimits,
+}
+
+impl LinuxSandbox {
+    /// A sandbox that enforces the given resource limits.
+    #[must_use]
+    pub const fn new(limits: ResourceLimits) -> Self {
+        Self { limits }
+    }
+}
+
+impl Default for LinuxSandbox {
+    fn default() -> Self {
+        Self {
+            limits: ResourceLimits::default(),
+        }
+    }
+}
 
 impl SandboxEnforcer for LinuxSandbox {
     /// Applies to all threads, also to new ones.
@@ -36,11 +54,18 @@ impl SandboxEnforcer for LinuxSandbox {
             profile,
             reason: format!("{step}: {error}"),
         };
+        if !self.limits.is_valid() {
+            return Err(SandboxError::SetupFailed {
+                profile,
+                reason: "resource limits: a limit is zero".to_owned(),
+            });
+        }
         rustix::process::set_parent_process_death_signal(Some(Signal::KILL))
             .map_err(|error| failed("death signal", &error))?;
         // A core dump would write what the page contains to the disk.
         limit(Resource::Core, 0).map_err(|error| failed("core limit", &error))?;
-        limit(Resource::As, MAX_RENDERER_MEMORY).map_err(|error| failed("memory limit", &error))?;
+        limit(Resource::As, self.limits.max_address_space_bytes)
+            .map_err(|error| failed("memory limit", &error))?;
         // The last one denies further filters.
         for filter in [old_threads_filter(), renderer_filter()] {
             let filter = filter.map_err(|error| failed("filter", &error))?;
@@ -190,9 +215,20 @@ mod tests {
     fn profiles_without_a_filter_are_refused() {
         for profile in [SandboxProfile::Network, SandboxProfile::Gpu] {
             assert_eq!(
-                LinuxSandbox.apply(profile),
+                LinuxSandbox::default().apply(profile),
                 Err(SandboxError::Unsupported { profile })
             );
         }
+    }
+
+    #[test]
+    fn invalid_limits_are_refused() {
+        let limits = ResourceLimits {
+            max_address_space_bytes: 0,
+        };
+        assert!(matches!(
+            LinuxSandbox::new(limits).apply(SandboxProfile::Renderer),
+            Err(SandboxError::SetupFailed { .. })
+        ));
     }
 }

@@ -9,6 +9,7 @@
 
 mod cors;
 
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -93,7 +94,13 @@ impl CookieStore for StorageCookieStore {
 /// Minimal browser-side network coordinator.
 pub struct BrowserNetwork {
     privacy: PrivacyEngine,
+    /// Client for top-level navigations and pages that are already local:
+    /// private addresses allowed, as configured by the caller.
     network: NetworkClient,
+    /// Client for page-initiated requests from non-local origins: private
+    /// addresses are blocked at resolve time, so a public page cannot
+    /// reach loopback or LAN services (Private Network Access).
+    page_network: NetworkClient,
     storage: Arc<Mutex<StorageService>>,
     next_request_id: AtomicU64,
 }
@@ -174,10 +181,16 @@ impl BrowserNetwork {
         // keep config as-is; caller controls trust/limits
         network_config.validate()?;
         let store = Arc::new(StorageCookieStore::new(storage.clone()));
+        // Page-initiated traffic from non-local origins must never reach
+        // private addresses, whatever the navigation client allows.
+        let mut page_config = network_config.clone();
+        page_config.allow_private_network = false;
+        let page_network = NetworkClient::with_hooks(page_config, None, Some(store.clone()))?;
         let network = NetworkClient::with_hooks(network_config, None, Some(store))?;
         Ok(Self {
             privacy: PrivacyEngine::new(privacy_config),
             network,
+            page_network,
             storage,
             next_request_id: AtomicU64::new(1),
         })
@@ -317,8 +330,16 @@ impl BrowserNetwork {
         if is_without_credentials {
             authorization.credentials = CredentialMode::Omit;
         }
-        let response = self
-            .network
+        // Private Network Access: only top-level navigations (the user's
+        // intent) and pages that are already local may reach private
+        // addresses. Everything a public page starts goes through the
+        // client that blocks them at resolve time.
+        let client = if request.is_top_level_navigation || initiator_is_local(&request.initiator) {
+            &self.network
+        } else {
+            &self.page_network
+        };
+        let response = client
             .execute(NetworkRequest {
                 url: request.url.clone(),
                 method: request.method.clone(),
@@ -344,6 +365,28 @@ fn is_credential_header(name: &str) -> bool {
     ["authorization", "cookie", "proxy-authorization"]
         .iter()
         .any(|credential| name.eq_ignore_ascii_case(credential))
+}
+
+/// Whether the origin that starts a request is already on the local network:
+/// `localhost` (and subdomains), `.local` names, or a non-global IP literal.
+///
+/// Opaque origins are never local: a sandboxed page gets the strict client.
+fn initiator_is_local(origin: &Origin) -> bool {
+    if origin.is_opaque() {
+        return false;
+    }
+    let Ok(url) = Url::parse(&origin.ascii_serialization()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .is_ok_and(|address| aegis_network::is_non_global_address(address))
 }
 
 /// Reduce a blocked URL to what may be persisted in the privacy event log.
@@ -375,6 +418,24 @@ mod tests {
             ("data:text/plain,private", "data:"),
         ] {
             assert_eq!(redacted_target(&Url::parse(input).unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn local_initiators_are_recognized() {
+        for (input, expected) in [
+            ("http://localhost:3000", true),
+            ("http://app.localhost:8080", true),
+            ("http://127.0.0.1:3000", true),
+            ("http://[::1]:3000", true),
+            ("http://192.168.1.10", true),
+            ("http://printer.local", true),
+            ("https://example.com", false),
+            ("https://93.184.216.34", false),
+            ("null", false),
+        ] {
+            let origin = Origin::parse(input).unwrap();
+            assert_eq!(initiator_is_local(&origin), expected, "{input}");
         }
     }
 }

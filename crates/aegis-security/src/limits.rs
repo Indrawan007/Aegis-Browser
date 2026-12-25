@@ -1,31 +1,25 @@
 use serde::{Deserialize, Serialize};
 
-/// Default resource bounds applied at process and IPC boundaries.
+/// Resource bounds enforced at process boundaries.
 ///
-/// Values are starting points for validation and benchmarking, not performance
-/// claims. Platform enforcement (cgroups, job objects, rlimits) is layered on
-/// top of these application-level limits.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Only limits that are actually enforced belong here. Today that is the
+/// renderer address-space cap, which [`crate::LinuxSandbox`] applies as
+/// `RLIMIT_AS` and refuses to run without. Bounds that nothing enforces yet
+/// must not be added: a declared limit that is never applied reads as a
+/// protection that does not exist. Other boundaries enforce their own
+/// constants until they are wired through this type (the IPC frame cap in
+/// `aegis-ipc`, the loader budgets in `aegis-page`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceLimits {
-    pub max_ipc_frame_bytes: u64,
-    pub max_dom_nodes: u64,
-    pub max_renderers: u32,
-    pub max_tabs: u32,
-    pub max_js_execution_ms: u64,
-    pub max_image_dimension: u32,
-    pub max_response_body_bytes: u64,
+    /// Maximum address space (`RLIMIT_AS`, in bytes) of a sandboxed
+    /// renderer process. Beyond this the renderer ends.
+    pub max_address_space_bytes: u64,
 }
 
 impl Default for ResourceLimits {
     fn default() -> Self {
         Self {
-            max_ipc_frame_bytes: 1024 * 1024,
-            max_dom_nodes: 500_000,
-            max_renderers: 16,
-            max_tabs: 64,
-            max_js_execution_ms: 5_000,
-            max_image_dimension: 16_384,
-            max_response_body_bytes: 16 * 1024 * 1024,
+            max_address_space_bytes: 4 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -33,14 +27,8 @@ impl Default for ResourceLimits {
 impl ResourceLimits {
     /// Returns false if any hard limit is zero, which would disable a guard.
     #[must_use]
-    pub fn is_valid(&self) -> bool {
-        self.max_ipc_frame_bytes > 0
-            && self.max_dom_nodes > 0
-            && self.max_renderers > 0
-            && self.max_tabs > 0
-            && self.max_js_execution_ms > 0
-            && self.max_image_dimension > 0
-            && self.max_response_body_bytes > 0
+    pub const fn is_valid(&self) -> bool {
+        self.max_address_space_bytes > 0
     }
 }
 
@@ -53,14 +41,13 @@ mod tests {
         let limits = ResourceLimits::default();
 
         assert!(limits.is_valid());
-        assert_eq!(limits.max_ipc_frame_bytes, 1024 * 1024);
+        assert_eq!(limits.max_address_space_bytes, 4 * 1024 * 1024 * 1024);
     }
 
     #[test]
     fn zero_limits_are_invalid() {
         let limits = ResourceLimits {
-            max_tabs: 0,
-            ..ResourceLimits::default()
+            max_address_space_bytes: 0,
         };
 
         assert!(!limits.is_valid());

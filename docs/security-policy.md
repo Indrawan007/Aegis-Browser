@@ -56,6 +56,14 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
   di kode dan test di `crates/aegis-security/tests/sandbox.rs`.
 - Build release tidak boleh menyediakan opsi untuk menonaktifkan sandbox.
 - Mode `--no-sandbox` hanya untuk debug dan harus menampilkan peringatan.
+- Private Network Access: request yang dimulai halaman dari origin non-lokal
+  (subresource, fetch/script, modul) tidak boleh terhubung ke alamat non-global
+  (loopback, RFC1918, link-local, CGNAT, dokumentasi, dan range khusus lain,
+  termasuk ejaan IPv4-mapped/NAT64/6to4-nya). Navigasi top-level dan halaman
+  yang sudah lokal dikecualikan. Ditegakkan di lapisan resolve `aegis-network`
+  (alamat yang diperiksa adalah alamat yang dihubungkan); `aegis-browser`
+  memakai klien khusus dengan `allow_private_network = false` untuk lalu lintas
+  halaman.
 
 ## 6. Logging dan data sensitif
 
@@ -68,6 +76,10 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - [ ] Input tidak tepercaya divalidasi sebelum alokasi atau dipakai.
 - [ ] Tidak ada `unsafe` baru tanpa `SAFETY:` dan review.
 - [ ] Tidak ada capability baru tanpa batas origin/site dan expiry.
+- [ ] API sensitif baru (device, notifikasi, dsb.) memeriksa permission tersimpan
+      lewat `aegis-storage` dan menolak secara default. Permission API tersebut
+      saat ini belum terhubung ke jalur produksi — jangan ekspos API sensitif
+      sebelum wiring-nya selesai.
 - [ ] Tidak ada koneksi jaringan baru tanpa dokumentasi di `docs/network-endpoints.md`.
 - [ ] Tidak ada telemetry atau logging data sensitif.
 - [ ] Test/fuzz untuk jalur baru ditambahkan.

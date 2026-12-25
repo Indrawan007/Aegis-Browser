@@ -565,19 +565,18 @@ pub struct FingerprintProfile {
 
 **Capability IPC**
 
-Browser adalah satu-satunya penerbit capability. Contoh tipe:
+Browser adalah satu-satunya penerbit capability. `RequestAuthorization`
+(§3.10) adalah capability yang benar-benar diterbitkan dan diperiksa saat ini:
+browser menerbitkannya setelah policy evaluation dan mengikatnya ke
+`request_id`, partition, serta origin frame.
 
-```rust
-pub struct RendererCapability {
-    pub renderer_id: RendererId,
-    pub site_instance: SiteInstanceId,
-    pub site: Site,
-    pub grants: CapabilitySet, // ResourceLoad, Storage, ClipboardWrite, ...
-}
-
-// RequestAuthorization didefinisikan di §3.10. Browser menerbitkannya setelah
-// policy evaluation dan mengikatnya ke request_id, partition, serta origin frame.
-```
+Token capability per-renderer (`RendererCapability`/`CapabilitySet`) pernah
+ada sebagai tipe di `aegis-security`, tetapi dihapus karena tidak pernah
+diterbitkan maupun ditegakkan — API yang mati seperti itu terbaca sebagai
+perlindungan yang tidak ada. Enforcement kemampuan halaman saat ini bersifat
+kontekstual di browser host (validasi wishes per halaman, lihat
+`docs/security-policy.md` §4). Desain token hanya boleh diperkenalkan lagi
+bersamaan dengan penerbitan dan validasinya.
 
 Prinsip:
 
