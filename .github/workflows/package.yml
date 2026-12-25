@@ -58,10 +58,50 @@ jobs:
           path: dist/*.deb
           if-no-files-found: error
 
+  package-arch:
+    name: package (arch linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, install, and smoke test in an Arch container
+        run: |
+          cat > /tmp/arch-package.sh <<'EOS'
+          set -euo pipefail
+          pacman-key --init
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Syu --noconfirm --needed base-devel cargo git sudo weston
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+          sed -i "s/^_commit=.*/_commit=$AEGIS_COMMIT/" /work/packaging/arch/PKGBUILD
+          rm -rf /work/packaging/arch/aegis-browser /work/packaging/arch/src /work/packaging/arch/pkg
+          chown -R builder:builder /work/packaging/arch
+          su - builder -c "cd /work/packaging/arch && makepkg -si --noconfirm"
+          aegis-browser --help >/dev/null
+          aegis-snapshot --help >/dev/null
+          export XDG_RUNTIME_DIR=/tmp/xdg
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=wl-test > /tmp/weston.log 2>&1 &
+          WPID=$!
+          trap 'kill $WPID || true' EXIT
+          for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wl-test" ] && break; sleep 0.2; done
+          WAYLAND_DISPLAY=wl-test LIBGL_ALWAYS_SOFTWARE=1 timeout 8 aegis-browser --private https://example.com > /tmp/launch.log 2>&1 || true
+          cat /tmp/launch.log
+          if grep -qiE '^(error:|thread .* panicked)' /tmp/launch.log; then
+            echo "the installed browser did not start on Wayland" >&2
+            exit 1
+          fi
+          EOS
+          docker run --rm -e AEGIS_COMMIT="$GITHUB_SHA" -v "$PWD:/work" -v /tmp/arch-package.sh:/arch-package.sh:ro -w /work archlinux/archlinux bash /arch-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegis-browser-arch
+          path: packaging/arch/*.pkg.tar.zst
+          if-no-files-found: error
+
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    needs: [package, package-arch]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -75,8 +115,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          sha256sum --tag *.deb > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" *.deb SHA256SUMS \
+          sha256sum --tag *.deb *.pkg.tar.zst > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" *.deb *.pkg.tar.zst SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --title "Aegis Browser $GITHUB_REF_NAME" \
-            --notes "Paket Linux (.deb) untuk amd64 dan arm64. Instal dengan: sudo apt install ./aegis-browser_*_${GITHUB_REF_NAME##v*}_*.deb — lihat SHA256SUMS untuk verifikasi. Browser ini masih eksperimental dan belum diaudit."
+            --notes "Paket Linux: .deb (amd64/arm64) dan .pkg.tar.zst (Arch Linux). Debian/Ubuntu: sudo apt install ./aegis-browser_*_*.deb — Arch: sudo pacman -U aegis-browser-*.pkg.tar.zst — lihat SHA256SUMS untuk verifikasi. Browser ini masih eksperimental dan belum diaudit."

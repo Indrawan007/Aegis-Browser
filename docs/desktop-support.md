@@ -16,6 +16,10 @@ dan diterbitkan oleh workflow **Package** pada tag versi — lihat bagian
 "Paket Linux (.deb)" di README. Paket yang sama bisa dibangun lokal setelah
 `cargo build --release -p aegis-desktop -p aegis-snapshot`.
 
+Paket Arch Linux (termasuk untuk Hyprland/Wayland) dibangun dari
+`packaging/arch/PKGBUILD` dengan `makepkg -si` — lihat bagian
+"Arch Linux (PKGBUILD)" di README.
+
 ## Yang bisa dilakukan
 
 - Tab: buka, tutup, pindah, dan geser untuk mengubah urutan. `Ctrl`+klik atau klik tengah

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Aegis Browser
+GenericName=Browser Web
+Comment=Browser eksperimental; setiap halaman berjalan dalam sandbox Linux
+Exec=aegis-browser %U
+Icon=aegis-browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=peramban;browser;internet;web;
+StartupNotify=true
+StartupWMClass=aegis-desktop

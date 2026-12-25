@@ -107,6 +107,26 @@ Membutuhkan `dpkg-deb` (paket `dpkg`) untuk merakitnya. Bila `dpkg-shlibdeps`
 (paket `dpkg-dev`) tersedia, dependensi dihitung darinya; jika tidak, skrip
 memakai tabel soname bawaan dan gagal bila ada soname yang belum dikenal.
 
+## Arch Linux (PKGBUILD)
+
+Untuk Arch Linux (termasuk Hyprland/Wayland), paketnya dibangun dari sumber:
+
+```sh
+git clone https://github.com/Indrawan007/Aegis-Browser.git
+cd Aegis-Browser/packaging/arch
+makepkg -si
+```
+
+Membutuhkan `base-devel`, `cargo`, dan `git` (makepkg memasangnya sebagai
+makedepends). Dependensi runtime — `mesa`, `wayland`, `libxkbcommon`,
+`libdecor` — dipasang pacman bersama paketnya; sesi X11 berjalan lewat
+`libxkbcommon-x11` (optdepends). Di Hyprland jendela muncul dengan class
+`aegis-desktop`, siap untuk window rules Anda sendiri.
+
+Workflow **Package** juga membangun paket Arch ini di container Arch Linux
+dan mengujinya — termasuk meluncurkan browser di Wayland headless — setiap
+kali packaging berubah.
+
 ## Verifikasi
 
 ```sh
