@@ -23,7 +23,7 @@ use crate::{ResourceLimits, SandboxEnforcer, SandboxError, SandboxProfile};
 ///
 /// The [`ResourceLimits`] are enforced here: an invalid value (any limit is
 /// zero) makes [`SandboxEnforcer::apply`] fail closed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct LinuxSandbox {
     limits: ResourceLimits,
 }
@@ -33,14 +33,6 @@ impl LinuxSandbox {
     #[must_use]
     pub const fn new(limits: ResourceLimits) -> Self {
         Self { limits }
-    }
-}
-
-impl Default for LinuxSandbox {
-    fn default() -> Self {
-        Self {
-            limits: ResourceLimits::default(),
-        }
     }
 }
 
