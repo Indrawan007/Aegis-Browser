@@ -1,0 +1,34 @@
+name: zz-fix
+
+on:
+  push:
+    branches:
+      - arena/a6ec2bb6-aegis-browser
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Release sandbox tests capture
+        run: |
+          cargo test --release -p aegis-page -p aegis-security -p aegis-snapshot > zz-test.txt 2>&1 || true
+          grep -a "FAILED\|failures:\|panicked" zz-test.txt | head -20 || true
+      - name: Commit back
+        run: |
+          git config user.name "zz-bot"
+          git config user.email "zz-bot@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "zz: release test capture [skip ci]"
+            git push origin HEAD:${GITHUB_REF_NAME}
+          fi
