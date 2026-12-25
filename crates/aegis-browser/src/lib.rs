@@ -386,7 +386,7 @@ fn initiator_is_local(origin: &Origin) -> bool {
         return true;
     }
     host.parse::<IpAddr>()
-        .is_ok_and(|address| aegis_network::is_non_global_address(address))
+        .is_ok_and(aegis_network::is_non_global_address)
 }
 
 /// Reduce a blocked URL to what may be persisted in the privacy event log.

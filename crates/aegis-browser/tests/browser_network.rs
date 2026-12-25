@@ -993,9 +993,11 @@ async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
         BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
 
     // A public page starting a script fetch to a loopback server is blocked
-    // at resolve time. The server must not see a connection at all.
-    let page = Origin::parse("https://public.example").unwrap();
-    let site = Site::parse("https://public.example").unwrap();
+    // at resolve time. The server must not see a connection at all. (An
+    // https page would already be stopped as mixed content; plain http
+    // reaches the network layer, where the block must happen.)
+    let page = Origin::parse("http://public.example").unwrap();
+    let site = Site::parse("http://public.example").unwrap();
     let target = format!("http://127.0.0.1:{port}/any");
     let error = browser
         .fetch_for_script(&site, &page, ResourceType::Fetch, script_request(&target))
