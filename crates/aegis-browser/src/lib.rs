@@ -112,6 +112,13 @@ pub struct BrowserRequest {
     pub url: Url,
     pub method: RequestMethod,
     pub resource_type: ResourceType,
+    /// Whether the trusted UI itself started this navigation (a typed or
+    /// bookmarked address). Navigations a page leads to — links, script,
+    /// forms — are not user-initiated in this sense, however they were
+    /// triggered inside the page: the browser cannot tell a click from a
+    /// script, so it does not trust the distinction. Trusted navigations
+    /// may reach private addresses; page-initiated ones may not, unless
+    /// the initiating origin is already local.
     pub is_user_initiated: bool,
     pub is_top_level_navigation: bool,
     /// Whether the request went through another site, or a navigation started there.
@@ -143,9 +150,15 @@ impl BrowserRequest {
     }
 
     /// Open an address that a page with the origin `source` leads to.
+    ///
+    /// The page is the initiator: this is not a navigation the trusted UI
+    /// asked for, so private-network policy treats it like other
+    /// page-initiated requests unless `source` is already local.
     #[must_use]
     pub fn document_from(top_level_site: Site, url: Url, source: &Origin) -> Self {
         Self {
+            initiator: source.clone(),
+            is_user_initiated: false,
             is_from_other_site: Site::from_url(&url) != Site::from_origin(source),
             ..Self::document_get(top_level_site, url)
         }
@@ -199,6 +212,20 @@ impl BrowserNetwork {
     #[must_use]
     pub fn privacy(&self) -> &PrivacyEngine {
         &self.privacy
+    }
+
+    /// Forget cached responses for one site, in both clients. Deleting a
+    /// site's stored data must also forget what the cache still remembers
+    /// of it, or personalized responses outlive the deletion in memory.
+    pub fn clear_cache_site(&self, site: &Site) {
+        self.network.clear_cache_site(site);
+        self.page_network.clear_cache_site(site);
+    }
+
+    /// Forget every cached response, in both clients.
+    pub fn clear_cache(&self) {
+        self.network.clear_cache();
+        self.page_network.clear_cache();
     }
 
     /// Send a request and follow its redirects.
@@ -330,11 +357,18 @@ impl BrowserNetwork {
         if is_without_credentials {
             authorization.credentials = CredentialMode::Omit;
         }
-        // Private Network Access: only top-level navigations (the user's
-        // intent) and pages that are already local may reach private
-        // addresses. Everything a public page starts goes through the
-        // client that blocks them at resolve time.
-        let client = if request.is_top_level_navigation || initiator_is_local(&request.initiator) {
+        // Private Network Access: only navigations the trusted UI started
+        // itself and pages that are already local may reach private
+        // addresses. Everything a public page starts — subresources,
+        // fetches, and its own top-level navigations and forms alike —
+        // goes through the client that blocks them at resolve time. A
+        // page-initiated navigation stays untrusted across its redirects:
+        // `is_user_initiated` is never rewritten by `fetch`, and a hop can
+        // only make the initiator local by first connecting under the
+        // stricter client.
+        let client = if (request.is_top_level_navigation && request.is_user_initiated)
+            || initiator_is_local(&request.initiator)
+        {
             &self.network
         } else {
             &self.page_network

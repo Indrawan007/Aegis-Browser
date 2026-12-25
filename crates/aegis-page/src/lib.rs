@@ -268,7 +268,10 @@ impl Session {
     /// Delete the cookies and stored data of a site, except for what is in a
     /// [`TabStorage`]. Pages that are open can store something again.
     pub fn delete_stored_data(&self, site: &Site) -> Result<(), PageError> {
-        Ok(self.storage().delete_stored_data(site)?)
+        self.storage().delete_stored_data(site)?;
+        // The cache would otherwise keep serving the site's responses.
+        self.network.clear_cache_site(site);
+        Ok(())
     }
 
     /// The sites that the browser knows something about.
@@ -279,12 +282,16 @@ impl Session {
     /// Delete everything about a site, also what the user chose for it, except for
     /// what is in a [`TabStorage`]. Pages that are open can store something again.
     pub fn delete_site(&self, site: &Site) -> Result<(), PageError> {
-        Ok(self.storage().delete_site_data(site)?)
+        self.storage().delete_site_data(site)?;
+        self.network.clear_cache_site(site);
+        Ok(())
     }
 
     /// Like [`Self::delete_site`], but for all sites.
     pub fn delete_everything(&self) -> Result<(), PageError> {
-        Ok(self.storage().clear_all()?)
+        self.storage().clear_all()?;
+        self.network.clear_cache();
+        Ok(())
     }
 
     /// Delete what does not outlive the browser, such as cookies without an end.

@@ -104,9 +104,10 @@ fn filter_addresses(
 /// documentation, benchmarking, multicast, and other special-purpose
 /// ranges count as non-global (private-network) addresses.
 ///
-/// IPv4-mapped and NAT64 IPv6 addresses are classified by the IPv4 address
-/// they embed, so a tunnel spelling of a private address cannot bypass the
-/// filter.
+/// IPv4-embedding IPv6 addresses (compatible, mapped, NAT64, 6to4) are
+/// classified by the IPv4 address they embed, at the position their prefix
+/// length dictates, so a tunnel spelling of a private address cannot
+/// bypass the filter.
 #[must_use]
 pub fn is_non_global_address(ip: IpAddr) -> bool {
     match ip {
@@ -144,26 +145,45 @@ fn is_non_global_v4(ip: Ipv4Addr) -> bool {
 
 fn is_non_global_v6(ip: Ipv6Addr) -> bool {
     let seg = ip.segments();
-    // ::ffff:a.b.c.d — classify by the embedded IPv4 address.
-    if seg[..5] == [0, 0, 0, 0, 0] && seg[5] == 0xffff {
+    // ::a.b.c.d — IPv4-compatible ::/96, including the ::ffff:a.b.c.d mapped
+    // form: the IPv4 address sits in the last 32 bits either way.
+    if seg[..5] == [0, 0, 0, 0, 0] {
         return is_non_global_v4(embedded_v4(seg[6], seg[7]));
     }
-    // 64:ff9b::/96 and 64:ff9b:1::/48 — NAT64, classify by embedded IPv4.
+    // NAT64 inside 64:ff9b::/32. The well-known prefix 64:ff9b::/96 embeds
+    // the IPv4 address in the last 32 bits; the local-use prefix
+    // 64:ff9b:1::/48 embeds it at bits 48..80 (RFC 6052). Any other address
+    // in the /32 has an embedding this classifier does not model, so it
+    // fails closed instead of guessing a position.
     if seg[0] == 0x0064 && seg[1] == 0xff9b {
-        return is_non_global_v4(embedded_v4(seg[6], seg[7]));
+        if seg[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+            return is_non_global_v4(embedded_v4(seg[6], seg[7]));
+        }
+        if seg[..3] == [0x0064, 0xff9b, 0x0001] {
+            let v4 = Ipv4Addr::new(
+                (seg[3] >> 8) as u8,
+                (seg[3] & 0xff) as u8,
+                (seg[4] >> 8) as u8,
+                (seg[4] & 0xff) as u8,
+            );
+            return is_non_global_v4(v4);
+        }
+        return true;
     }
     // 2002::/16 — 6to4, classify by the embedded IPv4 relay address.
     if seg[0] == 0x2002 {
         return is_non_global_v4(embedded_v4(seg[1], seg[2]));
     }
     ip.is_unspecified()
-        || ip.is_loopback() // ::1
+        || ip.is_loopback() // ::1 (also matched by ::/96 above)
         || ip.is_multicast() // ff00::/8
         || seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 // 100::/64 discard-only
         || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || (seg[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
         || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
         || (seg[0] == 0x2001 && seg[1] == 0x0db8) // 2001:db8::/32 documentation
         || (seg[0] == 0x2001 && seg[1] == 0x0002) // 2001:2::/48 benchmarking
+        || (seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0020) // 2001:20::/28 ORCHIDv2
 }
 
 #[cfg(test)]
@@ -195,8 +215,10 @@ mod tests {
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
             "::ffff:8.8.8.8",
-            "64:ff9b::808:808",  // NAT64 spelling of 8.8.8.8
-            "2002:0808:0808::1", // 6to4 spelling of 8.8.8.8
+            "::808:808",           // IPv4-compatible spelling of 8.8.8.8
+            "64:ff9b::808:808",    // NAT64 /96 spelling of 8.8.8.8
+            "64:ff9b:1:808:800::", // NAT64 /48 spelling of 8.8.8.0
+            "2002:0808:0808::1",   // 6to4 spelling of 8.8.8.8
         ];
         assert_eq!(classify(&global), vec![false; global.len()]);
     }
@@ -236,8 +258,14 @@ mod tests {
             "100::1",
             "::ffff:127.0.0.1",
             "::ffff:192.168.0.1",
-            "64:ff9b::a9fe:101", // NAT64 spelling of 169.254.1.1
-            "2002:a9fe:0101::1", // 6to4 spelling of 169.254.1.1
+            "::a9fe:101",           // IPv4-compatible spelling of 169.254.1.1
+            "fec0::1",              // site-local fec0::/10
+            "feff::1",              // site-local fec0::/10, top of the range
+            "2001:20::1",           // ORCHIDv2 2001:20::/28
+            "64:ff9b::a9fe:101",    // NAT64 /96 spelling of 169.254.1.1
+            "64:ff9b:1:a9fe:100::", // NAT64 /48 spelling of 169.254.1.0
+            "64:ff9b:2::1",         // unsupported NAT64 embedding: fails closed
+            "2002:a9fe:0101::1",    // 6to4 spelling of 169.254.1.1
         ];
         assert_eq!(classify(&special), vec![true; special.len()]);
     }

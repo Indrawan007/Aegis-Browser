@@ -59,7 +59,11 @@ authorization before sending bytes.
   RFC 1918, link-local, CGNAT, documentation ranges, etc., including
   IPv4-mapped/NAT64/6to4 spellings). The browser uses such a client for
   page-initiated requests from non-local origins (Private Network Access);
-  top-level navigations and local pages keep the configured behavior.
+  navigations started by the trusted UI (typed or bookmarked addresses)
+  and local pages keep the configured behavior, while navigations and
+  forms started by a page are treated like its other requests.
+- Request/response header names with control bytes and values with CR/LF
+  are rejected.
 - Invalid URLs/schemes/redirects return typed errors; no panics on malformed
   input.
 

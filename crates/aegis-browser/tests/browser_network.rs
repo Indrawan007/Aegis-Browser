@@ -895,7 +895,7 @@ async fn scripts_send_cookies_only_to_the_origin_of_the_page() {
 }
 
 /// Send a form from the page at `source` to `path`, and return what the server saw.
-async fn send_form(path: &'static str, source: Option<&str>) -> Vec<String> {
+async fn send_form(path: &'static str, from_other_site: bool) -> Vec<String> {
     let seen = Seen::default();
     let log = Arc::clone(&seen);
     let (addr, shutdown) = spawn_http_server(move |request| {
@@ -939,9 +939,13 @@ async fn send_form(path: &'static str, source: Option<&str>) -> Vec<String> {
         .expect("browser");
     let page = Url::parse(&format!("http://localhost:{}/form", addr.port())).unwrap();
     let site = Site::from_url(&page).unwrap();
-    let source = match source {
-        Some(source) => Origin::parse(source).unwrap(),
-        None => Origin::from_url(&page),
+    let source = if from_other_site {
+        // Another site on the same local network: cross-origin to the
+        // target, but local, so private-network policy lets the form
+        // through and only the cookie rules decide.
+        Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap()
+    } else {
+        Origin::from_url(&page)
     };
     let get = BrowserRequest::document_get(site.clone(), page.clone());
     browser.fetch(get).await.expect("page");
@@ -957,14 +961,14 @@ async fn send_form(path: &'static str, source: Option<&str>) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answers_to_forms_can_lead_to_other_pages() {
     assert_eq!(
-        send_form("/login", None).await,
+        send_form("/login", false).await,
         [
             "POST /login http://localhost: text/plain new=1 a=1",
             "GET /home - - new=1 ",
         ]
     );
     assert_eq!(
-        send_form("/moved", None).await,
+        send_form("/moved", false).await,
         [
             "POST /moved http://localhost: text/plain new=1 a=1",
             "POST /home http://localhost: text/plain new=1 a=1",
@@ -975,9 +979,9 @@ async fn answers_to_forms_can_lead_to_other_pages() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forms_of_other_sites_do_not_use_the_login() {
     assert_eq!(
-        send_form("/login", Some("https://evil.example")).await,
+        send_form("/login", true).await,
         [
-            "POST /login https://evil.example text/plain - a=1",
+            "POST /login http://...: text/plain - a=1",
             "GET /home - - new=1 ",
         ]
     );
@@ -1008,6 +1012,25 @@ async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
         "the local server was contacted"
     );
 
+    // By hostname as well: the name resolves (through the resolver) to
+    // loopback, and the filtered result must be what gets connected to.
+    let by_name = browser
+        .fetch_for_script(
+            &site,
+            &page,
+            ResourceType::Fetch,
+            script_request(&format!("http://localhost:{port}/any")),
+        )
+        .await;
+    assert!(
+        matches!(by_name, Err(BrowserError::Network(_))),
+        "{by_name:?}"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the local server was contacted by name"
+    );
+
     // A page that is already local may fetch the same server.
     let local = Origin::parse("http://localhost:9").unwrap();
     let local_site = Site::parse("http://localhost").unwrap();
@@ -1021,5 +1044,112 @@ async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
         .await
         .expect("local page may fetch local servers");
     assert_eq!(response.body, b"data");
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_initiated_navigations_cannot_reach_local_servers() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::builder()
+                .status(StatusCode::FOUND)
+                .header("location", "http://127.0.0.1:1/secret")
+                .body(Full::new(Bytes::new()))
+                .unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    let top = Site::parse("http://public.example").unwrap();
+    let source = Origin::parse("http://public.example").unwrap();
+    let local =
+        |path: &str| Url::parse(&format!("http://127.0.0.1:{}/{path}", addr.port())).unwrap();
+
+    // A public page navigating (link or script) or submitting a form to a
+    // local server: top-level does not mean trusted here.
+    let error = browser
+        .fetch(BrowserRequest::document_from(
+            top.clone(),
+            local("start"),
+            &source,
+        ))
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+    let error = browser
+        .fetch(BrowserRequest::document_post(
+            top.clone(),
+            local("form"),
+            &source,
+            "text/plain",
+            b"a=1".to_vec(),
+        ))
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+    assert_eq!(*hits.lock().unwrap(), 0, "the local server was contacted");
+
+    // The same address typed by the user is trusted: it connects (and its
+    // redirect to a dead local port then simply fails to connect).
+    let typed = browser
+        .fetch(BrowserRequest::document_get(top, local("start")))
+        .await;
+    assert!(matches!(typed, Err(BrowserError::Network(_))), "{typed:?}");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        1,
+        "only the user-typed navigation connected"
+    );
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_a_site_forgets_its_cached_responses() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("cache-control", "max-age=3600")
+                .body(Full::new(Bytes::from_static(b"ok")))
+                .unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    let url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
+    let site = Site::from_url(&url).unwrap();
+
+    browser
+        .fetch(BrowserRequest::document_get(site.clone(), url.clone()))
+        .await
+        .expect("first fetch");
+    let second = browser
+        .fetch(BrowserRequest::document_get(site.clone(), url.clone()))
+        .await
+        .expect("second fetch");
+    assert!(second.from_cache, "second fetch should come from the cache");
+    assert_eq!(*hits.lock().unwrap(), 1);
+
+    browser.clear_cache_site(&site);
+    let third = browser
+        .fetch(BrowserRequest::document_get(site, url))
+        .await
+        .expect("third fetch");
+    assert!(!third.from_cache, "cleared site must be fetched again");
+    assert_eq!(*hits.lock().unwrap(), 2);
     let _ = shutdown.send(());
 }

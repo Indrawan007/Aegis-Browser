@@ -949,3 +949,39 @@ async fn private_targets_are_blocked_when_private_network_is_not_allowed() {
     assert_eq!(response.status, 200);
     let _ = shutdown.send(());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hostnames_resolving_to_private_are_blocked_when_not_allowed() {
+    let (addr, shutdown) =
+        spawn_http_server(
+            |_req| async move { Response::new(Full::new(Bytes::from_static(b"ok"))) },
+        )
+        .await;
+    let client = NetworkClient::new(NetworkConfig {
+        allow_private_network: false,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
+    // A name, not an IP literal: the connector goes through the resolver,
+    // and only the filtered result may be connected to.
+    let url = Url::parse(&format!("http://localhost:{}/", addr.port())).expect("url");
+    let error = client
+        .execute(NetworkRequest::get(
+            url,
+            auth_for(
+                16,
+                "https://example.test",
+                "https://example.test",
+                ReferrerPolicy::NoReferrer,
+                CredentialMode::Omit,
+            ),
+        ))
+        .await
+        .expect_err("hostname resolving to loopback must be blocked");
+    assert!(
+        matches!(error, NetworkError::Connect(_) | NetworkError::Dns(_)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("private"), "{error}");
+    let _ = shutdown.send(());
+}
