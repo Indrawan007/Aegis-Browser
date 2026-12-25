@@ -901,8 +901,10 @@ async fn dns_over_https_resolves_target_host() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_targets_are_blocked_when_private_network_is_not_allowed() {
     let (addr, shutdown) =
-        spawn_http_server(|_req| async move { Response::new(Full::new(Bytes::from_static(b"ok"))) })
-            .await;
+        spawn_http_server(
+            |_req| async move { Response::new(Full::new(Bytes::from_static(b"ok"))) },
+        )
+        .await;
     let client = NetworkClient::new(NetworkConfig {
         allow_private_network: false,
         ..NetworkConfig::default()

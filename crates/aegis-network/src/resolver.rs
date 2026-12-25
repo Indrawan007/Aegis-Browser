@@ -195,7 +195,7 @@ mod tests {
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
             "::ffff:8.8.8.8",
-            "64:ff9b::808:808", // NAT64 spelling of 8.8.8.8
+            "64:ff9b::808:808",  // NAT64 spelling of 8.8.8.8
             "2002:0808:0808::1", // 6to4 spelling of 8.8.8.8
         ];
         assert_eq!(classify(&global), vec![false; global.len()]);

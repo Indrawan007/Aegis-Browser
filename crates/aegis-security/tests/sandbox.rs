@@ -21,7 +21,9 @@ fn inside() -> Option<String> {
 }
 
 fn close_sandbox() {
-    LinuxSandbox::default().apply(SandboxProfile::Renderer).unwrap();
+    LinuxSandbox::default()
+        .apply(SandboxProfile::Renderer)
+        .unwrap();
 }
 
 fn run_inside(test: &str, value: &str) -> ExitStatus {

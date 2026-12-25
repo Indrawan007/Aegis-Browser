@@ -998,12 +998,7 @@ async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
     let site = Site::parse("https://public.example").unwrap();
     let target = format!("http://127.0.0.1:{port}/any");
     let error = browser
-        .fetch_for_script(
-            &site,
-            &page,
-            ResourceType::Fetch,
-            script_request(&target),
-        )
+        .fetch_for_script(&site, &page, ResourceType::Fetch, script_request(&target))
         .await;
     assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
     assert!(
