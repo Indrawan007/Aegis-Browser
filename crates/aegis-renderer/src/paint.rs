@@ -201,7 +201,12 @@ enum Phase {
 
 impl Painter<'_> {
     fn style_of(&self, id: LayoutBoxId) -> Option<&ComputedStyle> {
-        self.styles.get(self.layout.get(id)?.node?)
+        let layout_box = self.layout.get(id)?;
+        let node = layout_box.node?;
+        match layout_box.pseudo {
+            Some(kind) => self.styles.pseudo_style(node, kind),
+            None => self.styles.get(node),
+        }
     }
 
     /// Remember where a visible box is, for the mouse pointer.
@@ -310,7 +315,7 @@ impl Painter<'_> {
     /// When a box is painted as a unit, or `None` if the phases of the box around
     /// it apply to its content as well.
     fn phase(&self, layout_box: &LayoutBox) -> Option<Phase> {
-        let style = layout_box.node.and_then(|node| self.styles.get(node));
+        let style = self.style_of(layout_box.id);
         if self.stacking.is_layered(layout_box.id) {
             return Some(Phase::Content);
         }
@@ -349,7 +354,7 @@ impl Painter<'_> {
         let node = layout_box.node;
         if phase == Phase::Blocks
             && let Some(node) = node
-            && let Some(style) = self.styles.get(node)
+            && let Some(style) = self.style_of(id)
         {
             self.paint_element_decorations(list, layout_box, node, style);
         }
@@ -376,7 +381,10 @@ impl Painter<'_> {
         }
 
         let node = layout_box.node;
-        let style = node.and_then(|node| self.styles.get(node));
+        let style = node.and_then(|node| match layout_box.pseudo {
+            Some(kind) => self.styles.pseudo_style(node, kind),
+            None => self.styles.get(node),
+        });
         let opacity = match (node, style) {
             (Some(node), Some(style)) => {
                 style.opacity * self.opacity_around(node, style, context.parent)
@@ -638,7 +646,11 @@ impl Painter<'_> {
         let Some(node) = layout_box.node else {
             return;
         };
-        let Some(style) = self.styles.get(node).filter(|style| style.visible) else {
+        let style = match layout_box.pseudo {
+            Some(kind) => self.styles.pseudo_style(node, kind),
+            None => self.styles.get(node),
+        };
+        let Some(style) = style.filter(|style| style.visible) else {
             return;
         };
         self.add_hit(list, layout_box, node, style);
@@ -713,7 +725,7 @@ impl Painter<'_> {
 
     /// Whether an inline box can hide what is behind it, or is painted as a group.
     fn shows_itself(&self, layout_box: &LayoutBox) -> bool {
-        let style = layout_box.node.and_then(|node| self.styles.get(node));
+        let style = self.style_of(layout_box.id);
         style.is_some_and(|style| {
             style.background_color.a > 0
                 || style.background.has_images()
@@ -754,7 +766,12 @@ impl Painter<'_> {
         if text.kind != BoxKind::Text {
             return None;
         }
-        let style = self.styles.get(text.node?).filter(|it| it.visible)?;
+        let node = text.node?;
+        let style = match text.pseudo {
+            Some(kind) => self.styles.pseudo_style(node, kind),
+            None => self.styles.get(node),
+        }
+        .filter(|it| it.visible)?;
         let source = match decoration {
             TextDecoration::Underline => style.underline,
             TextDecoration::LineThrough => style.line_through,

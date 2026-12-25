@@ -106,6 +106,57 @@ impl Position {
     }
 }
 
+/// One of the two generated boxes of an element, `::before` and `::after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PseudoKind {
+    Before,
+    After,
+}
+
+impl PseudoKind {
+    /// Both kinds, in document order.
+    pub const ALL: [Self; 2] = [Self::Before, Self::After];
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "before" => Self::Before,
+            "after" => Self::After,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+        }
+    }
+}
+
+/// One part of a `content` value. Consecutive parts follow each other without
+/// a separator.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentPart {
+    /// A quoted string.
+    Text(String),
+    /// The attribute of the element, or `fallback` if it has none.
+    Attr {
+        name: String,
+        fallback: String,
+    },
+    /// An image, from `url(...)`. Only the box is generated; the image itself
+    /// is not drawn as content.
+    Url(String),
+    /// `counter(name)`. Counters are not kept, so this counts as empty text.
+    Counter(String),
+    OpenQuote,
+    CloseQuote,
+    NoOpenQuote,
+    NoCloseQuote,
+}
+
 /// The side to which a box moves, so that text flows around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Float {
@@ -793,6 +844,11 @@ pub struct ComputedStyle {
     pub border_radii: [[PaddingValue; 2]; 4],
     /// The shadows of the box, starting with the topmost one.
     pub box_shadow: Vec<BoxShadow>,
+    /// The generated content of a `::before` or `::after` box. `None` stands
+    /// for `content: none` or `normal`, which generate no box. On a normal
+    /// element this is only reported to scripts; the property does not
+    /// replace the element's children here.
+    pub content: Option<Vec<ContentPart>>,
     pub font_family: Vec<String>,
     pub font_size: f32,
     pub font_weight: u16,
@@ -911,6 +967,7 @@ impl ComputedStyle {
             border_left_color: Color::BLACK,
             border_radii: [const { [PaddingValue::Px(0.0), PaddingValue::Px(0.0)] }; 4],
             box_shadow: Vec::new(),
+            content: None,
             font_family: vec!["serif".to_owned()],
             font_size: 16.0,
             font_weight: 400,

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use aegis_core::{Point, Rect};
 use aegis_dom::NodeId;
+use aegis_style::PseudoKind;
 
 use crate::geometry::{Edges, Viewport};
 
@@ -59,6 +60,15 @@ pub struct BorderSource {
     pub side: Side,
 }
 
+/// Insets of a sticky box that are not `auto`, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickyBox {
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: Option<f32>,
+}
+
 /// A layout box. `rect` is the border box; `content_rect` excludes border and
 /// padding. Margins are stored separately because they lie outside `rect`.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +99,12 @@ pub struct LayoutBox {
     /// Set for cells of a table with collapsed borders: the elements that define
     /// the top, right, bottom, and left border instead of `node`.
     pub border_sources: Option<Box<[BorderSource; 4]>>,
+    /// Set for the `::before` or `::after` box of `node`.
+    pub pseudo: Option<PseudoKind>,
+    /// Set for a box with `position: sticky` and at least one inset. The box
+    /// keeps this place in the layout; painting moves it by
+    /// [`LayoutTree::sticky_shift`].
+    pub sticky: Option<StickyBox>,
 }
 
 impl LayoutBox {
@@ -271,6 +287,78 @@ impl LayoutTree {
             .map_or(0.0, |root| root.scroll_width.max(root.rect.width))
     }
 
+    /// How far a sticky box is moved from its place for the current scroll
+    /// positions, so that it stays in sight. The box is kept inside the
+    /// content of its parent.
+    #[must_use]
+    pub fn sticky_shift(&self, id: LayoutBoxId) -> Point {
+        let Some(layout_box) = self.get(id) else {
+            return Point::default();
+        };
+        let Some(sticky) = layout_box.sticky else {
+            return Point::default();
+        };
+        let Some(parent) = self.parent(id) else {
+            return Point::default();
+        };
+        let constraint = parent.content_rect;
+        let margin_box = layout_box.margin_box();
+        let (port_x, port_width) = self.scrollport(id, false);
+        let (port_y, port_height) = self.scrollport(id, true);
+        Point {
+            x: sticky_axis(
+                margin_box.x,
+                margin_box.width,
+                sticky.left,
+                sticky.right,
+                constraint.x,
+                constraint.width,
+                port_x,
+                port_width,
+            ),
+            y: sticky_axis(
+                margin_box.y,
+                margin_box.height,
+                sticky.top,
+                sticky.bottom,
+                constraint.y,
+                constraint.height,
+                port_y,
+                port_height,
+            ),
+        }
+    }
+
+    /// The place and size of the scrollport that scrolling moves this box in:
+    /// the content of the innermost ancestor that scrolls on this side, in
+    /// document coordinates, or the viewport.
+    fn scrollport(&self, id: LayoutBoxId, vertical: bool) -> (f32, f32) {
+        let mut next = self.parent(id);
+        while let Some(ancestor) = next {
+            if if vertical {
+                ancestor.scrollable_y
+            } else {
+                ancestor.scrollable_x
+            } {
+                let offset = ancestor
+                    .node
+                    .map_or(Point::default(), |node| self.scroll_offset(node));
+                let port = ancestor.padding_box();
+                return if vertical {
+                    (port.y + offset.y, port.height)
+                } else {
+                    (port.x + offset.x, port.width)
+                };
+            }
+            next = self.parent(ancestor.id);
+        }
+        if vertical {
+            (self.viewport_scroll.y, self.viewport.height)
+        } else {
+            (self.viewport_scroll.x, self.viewport.width)
+        }
+    }
+
     pub(crate) fn new(
         viewport: Viewport,
         boxes: Vec<LayoutBox>,
@@ -287,7 +375,10 @@ impl LayoutTree {
             }
         }
         let mut parts: HashMap<NodeId, Vec<LayoutBoxId>> = HashMap::new();
-        for part in boxes.iter().filter(|it| it.kind == BoxKind::Inline) {
+        for part in boxes
+            .iter()
+            .filter(|it| it.kind == BoxKind::Inline && it.pseudo.is_none())
+        {
             if let Some(node) = part.node {
                 parts.entry(node).or_default().push(part.id);
             }
@@ -303,4 +394,31 @@ impl LayoutTree {
             viewport_scroll: Point::default(),
         }
     }
+}
+
+/// How far a sticky box moves on one side: past the threshold of the
+/// scrollport it follows the scrolling, and it never leaves the content of
+/// its parent.
+#[allow(clippy::too_many_arguments)]
+fn sticky_axis(
+    start: f32,
+    size: f32,
+    before: Option<f32>,
+    after: Option<f32>,
+    constraint_start: f32,
+    constraint_size: f32,
+    port_start: f32,
+    port_size: f32,
+) -> f32 {
+    let mut moved = start;
+    if let Some(threshold) = before {
+        moved = moved.max(port_start + threshold);
+    } else if let Some(threshold) = after {
+        moved = moved.min(port_start + port_size - threshold - size);
+    }
+    let last = constraint_start + constraint_size - size;
+    if last >= constraint_start {
+        moved = moved.clamp(constraint_start, last);
+    }
+    moved - start
 }

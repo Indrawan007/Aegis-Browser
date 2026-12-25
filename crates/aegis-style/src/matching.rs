@@ -7,6 +7,7 @@ use aegis_css::{
 use aegis_dom::{ControlKind, Document, NodeId, NodeKind};
 
 use crate::StyleError;
+use crate::computed::PseudoKind;
 
 /// Evaluate a complex selector against `element`. `:scope` stands for `scope`, or
 /// for the root element if there is none.
@@ -22,19 +23,35 @@ pub fn matches_selector(
     matches_originating_element(document, element, selector, scope)
 }
 
-/// Whether `selector` stands for the `::after` pseudo-element of `element`.
-pub(crate) fn matches_with_after(
+/// The pseudo-element a selector ends in, if it is `::before` or `::after`.
+pub(crate) fn pseudo_target(selector: &ComplexSelector) -> Option<PseudoKind> {
+    selector
+        .compounds
+        .last()?
+        .simples
+        .iter()
+        .find_map(|simple| match simple {
+            SimpleSelector::PseudoElement(name) => PseudoKind::parse(name),
+            _ => None,
+        })
+}
+
+/// Whether `selector` stands for the `kind` pseudo-element of `element`.
+pub(crate) fn matches_pseudo_element(
     document: &Document,
     element: NodeId,
     selector: &ComplexSelector,
+    kind: PseudoKind,
 ) -> Result<bool, StyleError> {
-    let is_after = selector.compounds.last().is_some_and(|compound| {
-        compound
-            .simples
-            .iter()
-            .any(|simple| matches!(simple, SimpleSelector::PseudoElement(name) if name == "after"))
+    let is_kind = selector.compounds.last().is_some_and(|compound| {
+        compound.simples.iter().any(|simple| {
+            matches!(
+                simple,
+                SimpleSelector::PseudoElement(name) if PseudoKind::parse(name) == Some(kind)
+            )
+        })
     });
-    Ok(is_after && matches_originating_element(document, element, selector, None)?)
+    Ok(is_kind && matches_originating_element(document, element, selector, None)?)
 }
 
 fn matches_originating_element(

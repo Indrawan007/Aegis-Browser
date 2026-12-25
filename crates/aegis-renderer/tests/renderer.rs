@@ -1669,3 +1669,28 @@ fn shadows_and_gradients_are_painted() {
     renderer.render().expect("render");
     assert_eq!(renderer.missing_style_images().len(), 1);
 }
+
+#[test]
+fn generated_and_sticky_boxes_are_painted() {
+    // A block `::before` with a background paints above the element's own.
+    let painted = renderer(
+        "<body style='margin:0'><div id=a></div></body>",
+        "#a { height: 20px; background: blue } \
+         #a::before { content: ''; display: block; height: 10px; background: red }",
+        40.0,
+        40.0,
+    );
+    assert_eq!(colors(&painted, [(5, 5), (5, 15)]), "rb");
+
+    // A sticky box stays at the top of the viewport while scrolling.
+    let mut sticky = renderer(
+        "<body style='margin:0'><div style='height:200px'><div id=s></div></div></body>",
+        "#s { position: sticky; top: 0; height: 20px; background: red }",
+        40.0,
+        40.0,
+    );
+    assert_eq!(colors(&sticky, [(5, 5), (5, 30)]), "r.");
+    assert!(sticky.scroll_viewport_to(0.0, 50.0));
+    sticky.render().expect("render");
+    assert_eq!(colors(&sticky, [(5, 5), (5, 25)]), "r.");
+}

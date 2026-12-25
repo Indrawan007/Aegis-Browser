@@ -4,10 +4,10 @@ use aegis_css::{Calc, Color};
 
 use crate::computed::{
     AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear,
-    ComputedStyle, ContentSize, Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType, MarginValue,
-    ObjectFit, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, UnicodeBidi,
-    VerticalAlign, WhiteSpace,
+    ComputedStyle, ContentPart, ContentSize, Direction, Display, FlexBasis, FlexDirection,
+    FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight,
+    ListStyleType, MarginValue, ObjectFit, Overflow, PaddingValue, Position, Size, TextAlign,
+    TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 use crate::gradient::{Gradient, GradientShape, GradientSize, GradientStop};
 use crate::layers::{BoxArea, ImageLayers, ImagePosition, ImageRepeat, ImageSize, LayerImage};
@@ -49,6 +49,7 @@ pub const COMPUTED_PROPERTIES: &[&str] = &[
     "clear",
     "color",
     "column-gap",
+    "content",
     "direction",
     "display",
     "flex-basis",
@@ -115,7 +116,6 @@ const WITHOUT_EFFECT: &[(&str, &str)] = &[
     ("background-attachment", "scroll"),
     ("clip-path", "none"),
     ("contain", "none"),
-    ("content", "normal"),
     ("cursor", "auto"),
     ("filter", "none"),
     ("letter-spacing", "normal"),
@@ -268,6 +268,7 @@ impl ComputedStyle {
             "clear" => clear(self.clear).into(),
             "color" => color(self.color),
             "column-gap" => padding(&self.column_gap),
+            "content" => content(self),
             "direction" => match self.direction {
                 Direction::Ltr => "ltr",
                 Direction::Rtl => "rtl",
@@ -595,6 +596,36 @@ fn family(name: &str) -> String {
 
 fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The `content` value as it was written, with `normal` for no generated box.
+fn content(style: &ComputedStyle) -> String {
+    let Some(parts) = &style.content else {
+        return "normal".into();
+    };
+    if parts.is_empty() {
+        return quoted("");
+    }
+    parts
+        .iter()
+        .map(|part| match part {
+            ContentPart::Text(text) => quoted(text),
+            ContentPart::Attr { name, fallback } => {
+                if fallback.is_empty() {
+                    format!("attr({name})")
+                } else {
+                    format!("attr({name}, {})", quoted(fallback))
+                }
+            }
+            ContentPart::Url(url) => format!("url({})", quoted(url)),
+            ContentPart::Counter(name) => format!("counter({name})"),
+            ContentPart::OpenQuote => "open-quote".into(),
+            ContentPart::CloseQuote => "close-quote".into(),
+            ContentPart::NoOpenQuote => "no-open-quote".into(),
+            ContentPart::NoCloseQuote => "no-close-quote".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn layers(list: &ImageLayers, value: impl Fn(crate::layers::ImageLayer<'_>) -> String) -> String {

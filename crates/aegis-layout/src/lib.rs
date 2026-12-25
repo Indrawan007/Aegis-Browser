@@ -24,7 +24,7 @@ pub use error::LayoutError;
 pub use geometry::{Edges, Viewport, sanitize_extent};
 pub use limits::LayoutLimits;
 pub use text::{SimpleTextShaper, TextMetrics, TextShaper};
-pub use tree::{BorderSource, BoxKind, LayoutBox, LayoutBoxId, LayoutTree, Side};
+pub use tree::{BorderSource, BoxKind, LayoutBox, LayoutBoxId, LayoutTree, Side, StickyBox};
 
 use std::collections::HashMap;
 

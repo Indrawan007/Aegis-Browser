@@ -194,7 +194,8 @@ This document records the JavaScript runtime and Web API subset implemented by
 - `XMLHttpRequest` has no XML documents, and reads all text as UTF-8.
 - Pages on the internet can send requests to the local network, as with images and
   scripts. They cannot read the responses without CORS.
-- `getComputedStyle` ignores pseudo-elements, and properties that the engine does
+- `getComputedStyle` answers for `::before` and `::after` when the element has
+  that box, and ignores other pseudo-elements. Properties that the engine does
   not know are empty. Inline elements without any content have no place or size.
 - `rootMargin` only takes pixels and percent. Observers are called when the page is
   about to be shown, not on every frame.

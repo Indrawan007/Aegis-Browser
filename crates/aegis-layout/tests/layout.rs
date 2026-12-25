@@ -5,7 +5,7 @@ use aegis_layout::{
     BoxKind, ImageSizes, LayoutBox, LayoutEngine, LayoutError, LayoutLimits, LayoutTree, Side,
     SimpleTextShaper, Viewport,
 };
-use aegis_style::{StyleEngine, StyledDocument};
+use aegis_style::{PseudoKind, StyleEngine, StyledDocument};
 
 fn styled(html: &str, css: &str) -> (Document, StyledDocument) {
     let document = parse_document(html).expect("HTML should parse");
@@ -1804,4 +1804,58 @@ fn images_can_get_another_shape() {
         let rect = rect_for(&document, &tree, id);
         assert_eq!((rect.width, rect.height), (width, height), "{id}");
     }
+}
+
+#[test]
+fn generated_boxes_take_part_in_layout() {
+    let generated_text = |tree: &LayoutTree, kind: aegis_style::PseudoKind| {
+        tree.boxes()
+            .iter()
+            .filter(|layout_box| layout_box.pseudo == Some(kind))
+            .filter_map(|layout_box| layout_box.text.as_deref())
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    let (document, _styles, tree) = layout(
+        "<!doctype html><body style='margin:0'>\
+         <div id=a data-label='Hi'></div><div id=b></div></body>",
+        "#a { font-size: 10px } \
+         #a::before { content: attr(data-label); display: block; height: 3px } \
+         #a::after { content: url(pic.png) '!'; display: block; height: 7px } \
+         #b { height: 5px }",
+    );
+    // Inline generated text, with the attribute filled in. The image part of
+    // `::after` shows nothing.
+    assert_eq!(generated_text(&tree, PseudoKind::Before), "Hi");
+    assert_eq!(generated_text(&tree, PseudoKind::After), "!");
+    // The block `::before` and `::after` push the next box down.
+    assert_close(rect_for(&document, &tree, "b").y, 10.0);
+}
+
+#[test]
+fn sticky_boxes_follow_the_scrolling() {
+    let (document, _styles, tree) = layout_with(
+        "<!doctype html><body style='margin:0'>\
+         <div style='height:500px'><div id=s></div></div><div style='height:2000px'></div></body>",
+        "#s { position: sticky; top: 0; height: 50px }",
+        800.0,
+        600.0,
+    );
+    let mut tree = tree;
+    let (stick_id, sticky) = {
+        let stick = tree
+            .box_for_node(by_id(&document, "s"))
+            .expect("sticky box");
+        (stick.id, stick.sticky.expect("sticky insets"))
+    };
+    assert_eq!(sticky.top, Some(0.0));
+    assert_eq!(sticky.bottom, None);
+    assert_eq!(tree.sticky_shift(stick_id).y, 0.0);
+
+    assert!(tree.scroll_viewport_to(0.0, 100.0));
+    assert_close(tree.sticky_shift(stick_id).y, 100.0);
+
+    // It never leaves its parent.
+    assert!(tree.scroll_viewport_to(0.0, 2400.0));
+    assert_close(tree.sticky_shift(stick_id).y, 450.0);
 }

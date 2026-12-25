@@ -1739,3 +1739,20 @@ fn pages_work_without_their_scripts() {
         assert_eq!(title, if runs_scripts { "ran" } else { "old" });
     }
 }
+
+#[test]
+fn computed_styles_answer_for_pseudo_elements() {
+    let facts = run(
+        "<!doctype html><body><p id=p>x</p></body>",
+        r#"
+        const p = document.getElementById('p');
+        const before = getComputedStyle(p, '::before');
+        const after = getComputedStyle(p, ':after');
+        const marker = getComputedStyle(p, '::marker');
+        [before.getPropertyValue('content'), before.getPropertyValue('color'),
+         after.getPropertyValue('content'), marker.getPropertyValue('content'),
+         getComputedStyle(p).getPropertyValue('content')].join('|');
+        "#,
+    );
+    assert_eq!(facts, "none||none|none|");
+}

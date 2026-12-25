@@ -1,11 +1,10 @@
 //! Boxes with `float`, which the content after them flows around.
 
 use aegis_core::{Point, Rect};
-use aegis_dom::NodeId;
 use aegis_style::{Clear, ComputedStyle, Display, Overflow, Size};
 
 use super::{
-    Builder, ContainingBlock, EPSILON, FlowItem, Shape, content_height, content_width,
+    Builder, ContainingBlock, EPSILON, FlowItem, Shape, Source, content_height, content_width,
     finite_nonneg, limit_width, resolve_edges,
 };
 use crate::error::LayoutError;
@@ -175,28 +174,28 @@ impl Builder<'_> {
     /// goes next to those outside, instead of only its lines.
     pub(super) fn encloses_floats(
         &self,
-        element: NodeId,
+        source: Source,
         style: &ComputedStyle,
     ) -> Result<bool, LayoutError> {
         Ok(!matches!(style.display, Display::Block | Display::ListItem)
             || style.overflow_x != Overflow::Visible
             || style.overflow_y != Overflow::Visible
-            || self.is_replaced(style, element)?)
+            || self.is_replaced_source(style, source)?)
     }
 
     /// Lay out a floating box. [`Self::place_float`] moves it to its place.
     pub(super) fn layout_float(
         &mut self,
-        element: NodeId,
+        source: Source,
         content: ContainingBlock,
         container: &ComputedStyle,
         depth: usize,
     ) -> Result<FloatingBox, LayoutError> {
-        let style = self.element_style(element)?;
+        let style = self.style_of(source)?;
         // Tables find their width on their own.
         let forced_width = if style.width == Size::Auto
             && style.display != Display::Table
-            && !self.is_replaced(&style, element)?
+            && !self.is_replaced_source(&style, source)?
         {
             let edges = resolve_edges(&style, content.rect.width);
             let space = content.rect.width - edges.horizontal_outer();
@@ -206,18 +205,26 @@ impl Builder<'_> {
                 (Some(shape), Some(height)) => {
                     let height_basis = content.definite_height;
                     let depth = depth + 1;
-                    self.shaped_width(element, &style, shape, height, height_basis, basis, depth)?
+                    self.shaped_width_source(
+                        source,
+                        &style,
+                        shape,
+                        height,
+                        height_basis,
+                        basis,
+                        depth,
+                    )?
                 }
                 _ => {
-                    let widths = self.content_widths(element, depth + 1)?;
+                    let widths = self.content_widths_source(source, depth + 1)?;
                     finite_nonneg(widths.max.min(space.max(widths.min)))
                 }
             })
         } else {
             None
         };
-        let id = self.layout_element(
-            element,
+        let id = self.layout_subject(
+            source,
             ContainingBlock {
                 shares_floats: false,
                 ..content
@@ -270,12 +277,12 @@ impl Builder<'_> {
     ) -> Result<(), LayoutError> {
         for item in items {
             match item {
-                FlowItem::Float { element } => {
-                    let float = self.layout_float(*element, content, container, depth)?;
+                FlowItem::Float { source } => {
+                    let float = self.layout_float(*source, content, container, depth)?;
                     self.place_float(parent, content, container, y, float)?;
                 }
-                FlowItem::OutOfFlow { element } => {
-                    self.leave_out(parent, *element, content, container, y)?;
+                FlowItem::OutOfFlow { source } => {
+                    self.leave_out(parent, *source, content, container, y)?;
                 }
                 _ => {}
             }
@@ -288,7 +295,7 @@ impl Builder<'_> {
     /// a container, and its content width if that differs from its own.
     pub(super) fn avoid_floats(
         &mut self,
-        element: NodeId,
+        source: Source,
         style: &ComputedStyle,
         container: Rect,
         top: f32,
@@ -308,11 +315,11 @@ impl Builder<'_> {
         let needed = if let Some(width) = forced_width {
             width + inner
         } else if style.display == Display::Table {
-            self.outer_widths(element, depth + 1)?.min - edges.margin.horizontal()
-        } else if style.width == Size::Auto && !self.is_replaced(style, element)? {
+            self.outer_widths_source(source, depth + 1)?.min - edges.margin.horizontal()
+        } else if style.width == Size::Auto && !self.is_replaced_source(style, source)? {
             limit_width(0.0, style, container.width) + inner
         } else {
-            self.intrinsic_width(element, container.width, depth + 1)? + inner
+            self.intrinsic_width_source(source, container.width, depth + 1)? + inner
         };
 
         let mut top = top;
@@ -340,9 +347,10 @@ impl Builder<'_> {
                 }
                 // The box could reach down to the next ones.
                 let (rect, forced_width) = place.unwrap_or((container, None));
-                height = self.measured_height(element, rect.width, forced_width, depth + 1)?
-                    + edges.border.vertical()
-                    + edges.padding.vertical();
+                height =
+                    self.measured_height_source(source, rect.width, forced_width, depth + 1)?
+                        + edges.border.vertical()
+                        + edges.padding.vertical();
             }
             if let Some((rect, forced_width)) = place {
                 return Ok((top, rect, forced_width));

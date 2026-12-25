@@ -2,11 +2,10 @@
 
 use std::borrow::Cow;
 
-use aegis_dom::NodeId;
 use aegis_style::WhiteSpace;
 
 use super::breaks::segments;
-use super::{FlowItem, is_blank, is_css_space};
+use super::{FlowItem, Source, is_blank, is_css_space};
 
 const TAB_SIZE: usize = 8;
 
@@ -46,7 +45,7 @@ pub(super) fn lines(text: &str, white_space: WhiteSpace) -> Vec<Cow<'_, str>> {
 /// Add text to inline content.
 pub(super) fn push_text(
     items: &mut Vec<FlowItem>,
-    owner: NodeId,
+    source: Source,
     text: &str,
     white_space: WhiteSpace,
 ) {
@@ -56,7 +55,7 @@ pub(super) fn push_text(
         }
         if !line.is_empty() {
             items.push(FlowItem::Text {
-                owner,
+                source,
                 text: line.into_owned(),
                 white_space,
             });

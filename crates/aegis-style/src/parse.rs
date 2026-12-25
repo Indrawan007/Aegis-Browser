@@ -7,10 +7,10 @@ use aegis_css::{
 };
 
 use crate::computed::{
-    AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear, ContentSize,
-    Direction, Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, JustifyContent,
-    ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextDecorationLine, UnicodeBidi,
-    VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderStyle, BoxSizing, Clear, ContentPart,
+    ContentSize, Direction, Display, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow,
+    JustifyContent, ListStyleType, ObjectFit, Overflow, Position, TextAlign, TextDecorationLine,
+    UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 use crate::layers::{
     LayerField, LayerKind, SpecifiedLayers, SpecifiedPosition, parse_layer_positions,
@@ -76,6 +76,7 @@ pub enum Longhand {
     BorderBottomRightRadius,
     BorderBottomLeftRadius,
     BoxShadow,
+    Content,
     FontFamily,
     FontSize,
     FontWeight,
@@ -176,6 +177,7 @@ pub const ALL_LONGHANDS: &[Longhand] = &[
     Longhand::BorderBottomRightRadius,
     Longhand::BorderBottomLeftRadius,
     Longhand::BoxShadow,
+    Longhand::Content,
     Longhand::FontFamily,
     Longhand::FontSize,
     Longhand::FontWeight,
@@ -297,6 +299,7 @@ impl Longhand {
             "row-gap" => Self::RowGap,
             "column-gap" => Self::ColumnGap,
             "visibility" => Self::Visibility,
+            "content" => Self::Content,
             "pointer-events" => Self::PointerEvents,
             "appearance" | "-webkit-appearance" | "-moz-appearance" => Self::Appearance,
             "outline" | "outline-style" | "outline-width" => Self::Outline,
@@ -475,6 +478,8 @@ pub enum SpecifiedValue {
     /// Horizontal and vertical radius of a corner.
     Radius([LengthPercentage; 2]),
     BoxShadow(Vec<SpecifiedShadow>),
+    /// `None` stands for `none` and `normal`.
+    Content(Option<Vec<ContentPart>>),
     FontFamily(Vec<String>),
     FontSize(SpecifiedFontSize),
     FontWeight(SpecifiedFontWeight),
@@ -514,6 +519,103 @@ fn parse_opacity(values: &[ComponentValue]) -> Option<f32> {
         None => f64::from(parse_percentage(values)?) / 100.0,
     };
     Some(value.clamp(0.0, 1.0) as f32)
+}
+
+/// The number of parts of a `content` value that are kept.
+const MAX_CONTENT_PARTS: usize = 64;
+
+/// A `content` value: `none` and `normal` generate no box, everything else is
+/// a row of strings, attributes, images, counters, and quotes. The outer
+/// `None` means the value is not valid.
+fn parse_content(values: &[ComponentValue]) -> Option<Option<Vec<ContentPart>>> {
+    let mut parts: Vec<ContentPart> = Vec::new();
+    for value in values {
+        match value.as_token() {
+            Some(Token::Whitespace) => {}
+            Some(Token::String(text)) => {
+                push_content_part(&mut parts, ContentPart::Text(text.clone()))
+            }
+            Some(Token::Url(url)) => push_content_part(&mut parts, ContentPart::Url(url.clone())),
+            Some(Token::Ident(name)) => {
+                if !push_content_keyword(&mut parts, name) {
+                    return None;
+                }
+            }
+            Some(_) => return None,
+            None => match value {
+                ComponentValue::Function { name, arguments } => {
+                    let name = name.to_ascii_lowercase();
+                    let arguments: Vec<&ComponentValue> = arguments
+                        .iter()
+                        .filter(|value| value.as_token() != Some(&Token::Whitespace))
+                        .collect();
+                    match name.as_str() {
+                        "attr" => {
+                            let name = arguments.first()?.as_ident()?.to_owned();
+                            let fallback = arguments.iter().find_map(|value| match value {
+                                ComponentValue::Token(Token::String(text)) => Some(text.clone()),
+                                _ => None,
+                            });
+                            push_content_part(
+                                &mut parts,
+                                ContentPart::Attr {
+                                    name,
+                                    fallback: fallback.unwrap_or_default(),
+                                },
+                            );
+                        }
+                        "url" => {
+                            let url = arguments.first().and_then(|value| match value {
+                                ComponentValue::Token(Token::Url(url)) => Some(url.clone()),
+                                ComponentValue::Token(Token::String(text)) => Some(text.clone()),
+                                _ => value.as_ident().map(str::to_owned),
+                            })?;
+                            push_content_part(&mut parts, ContentPart::Url(url));
+                        }
+                        "counter" | "counters" => {
+                            let name = arguments.first()?.as_ident()?.to_owned();
+                            push_content_part(&mut parts, ContentPart::Counter(name));
+                        }
+                        // A part that is not understood still makes the box appear.
+                        _ => push_content_part(&mut parts, ContentPart::Text(String::new())),
+                    }
+                }
+                _ => return None,
+            },
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(Some(parts))
+}
+
+/// One keyword of a `content` value. `none` and `normal` must stand alone;
+/// the quote keywords each add a part. `false` means the value is not valid.
+fn push_content_keyword(parts: &mut Vec<ContentPart>, name: &str) -> bool {
+    if name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("normal") {
+        return parts.is_empty();
+    }
+    let part = if name.eq_ignore_ascii_case("open-quote") {
+        ContentPart::OpenQuote
+    } else if name.eq_ignore_ascii_case("close-quote") {
+        ContentPart::CloseQuote
+    } else if name.eq_ignore_ascii_case("no-open-quote") {
+        ContentPart::NoOpenQuote
+    } else if name.eq_ignore_ascii_case("no-close-quote") {
+        ContentPart::NoCloseQuote
+    } else {
+        return false;
+    };
+    push_content_part(parts, part);
+    true
+}
+
+/// Add one part to a `content` value, up to [`MAX_CONTENT_PARTS`].
+fn push_content_part(parts: &mut Vec<ContentPart>, part: ContentPart) {
+    if parts.len() < MAX_CONTENT_PARTS {
+        parts.push(part);
+    }
 }
 
 /// `auto`, a ratio like `16 / 9`, or both in any order.
@@ -1098,6 +1200,7 @@ fn parse_longhand(longhand: Longhand, values: &[ComponentValue]) -> Option<Speci
             ])
         }
         Longhand::BoxShadow => SpecifiedValue::BoxShadow(parse_box_shadow(values)?),
+        Longhand::Content => SpecifiedValue::Content(parse_content(values)?),
         Longhand::FontFamily => SpecifiedValue::FontFamily(parse_font_family(values)?),
         Longhand::FontSize => SpecifiedValue::FontSize(parse_font_size_spec(values)?),
         Longhand::FontWeight => SpecifiedValue::FontWeight(parse_font_weight_spec(values)?),

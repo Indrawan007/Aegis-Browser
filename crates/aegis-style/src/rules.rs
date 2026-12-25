@@ -11,8 +11,9 @@ use aegis_css::{
 use aegis_dom::{Document, NodeId};
 
 use crate::StyleError;
-use crate::engine::{Origin, contains_var_function, is_used_after};
+use crate::engine::{Origin, contains_var_function};
 use crate::logical::physical_declarations;
+use crate::matching::pseudo_target;
 use crate::parse::{Longhand, SpecifiedValue, parse_declaration_value};
 
 /// The rules of all stylesheets that apply to a medium, in order. Selectors are
@@ -79,9 +80,12 @@ impl<'a> RuleIndex<'a> {
     }
 
     fn add_rule(&mut self, rule: &'a StyleRule, origin: Origin, base: Option<&'a Arc<str>>) {
-        let has_after = rule.declarations.iter().any(is_used_after);
         for (number, selector) in rule.selectors.0.iter().enumerate() {
-            if selector.has_pseudo_element() && !has_after {
+            // Other pseudo-elements never match, and one without declarations
+            // has no effect.
+            if selector.has_pseudo_element()
+                && (pseudo_target(selector).is_none() || rule.declarations.is_empty())
+            {
                 continue;
             }
             let Some(last) = selector.compounds.last() else {
