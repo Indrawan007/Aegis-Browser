@@ -25,6 +25,7 @@ pub use config::{DohConfig, NetworkConfig, TlsTrust};
 pub use error::NetworkError;
 pub use resolver::is_non_global_address;
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -398,6 +399,21 @@ impl NetworkClient {
         body: Vec<u8>,
         authorization: &RequestAuthorization,
     ) -> Result<NetworkResponse, NetworkError> {
+        // IP literals bypass the resolver (the connector connects directly),
+        // so enforce the private-network filter for them here as well.
+        if !self.config.allow_private_network
+            && let Some(ip) = url.host_str().and_then(|host| {
+                host.trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .ok()
+            })
+            && is_non_global_address(ip)
+        {
+            return Err(NetworkError::Connect(
+                "private network access blocked: target is a non-public IP address".into(),
+            ));
+        }
         let method_is_get = method == RequestMethod::Get;
         if method_is_get && self.config.cache_enabled && !request_bypasses_cache(&headers) {
             let partition = &authorization.cache_key;

@@ -19,16 +19,25 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Targeted test capture
+      - name: Format in place
+        run: cargo fmt --all
+      - name: Clippy capture
         run: |
-          cargo test -p aegis-browser --test browser_network public_pages_cannot_reach_local_servers_but_local_pages_can -- --nocapture > zz-test.txt 2>&1 || true
-          grep -a "panicked\|FAILED\|ok$\|test result" zz-test.txt | head -10 || true
+          cargo clippy --workspace --all-targets -- -D warnings > zz-clippy.txt 2>&1 || true
+          grep -a "^error" zz-clippy.txt | head -10 || true
+      - name: Targeted PNA tests
+        run: |
+          {
+            cargo test -p aegis-network --test network private_targets -- --nocapture
+            cargo test -p aegis-browser --test browser_network public_pages -- --nocapture
+          } > zz-test.txt 2>&1 || true
+          grep -a "test result\|panicked" zz-test.txt | head -10 || true
       - name: Commit back
         run: |
           git config user.name "zz-bot"
           git config user.email "zz-bot@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "zz: targeted test capture [skip ci]"
+            git commit -m "zz: format and PNA test capture [skip ci]"
             git push origin HEAD:${GITHUB_REF_NAME}
           fi
