@@ -3,14 +3,14 @@
 use aegis_dom::{NodeId, NodeKind};
 use aegis_style::{
     Clear, ComputedStyle, ContentSize, Display, FlexDirection, FlexWrap, Float, GridTemplate,
-    Position, Size, TrackSize,
+    Position, PseudoKind, Size, TrackSize,
 };
 
 use super::breaks::{BreakState, OBJECT};
 use super::inline::ends;
 use super::white_space::{Piece, expand_tabs, lines, pieces};
 use super::{
-    Builder, Shape, box_sizing_extra, content_height, content_width, finite_nonneg,
+    Builder, Shape, Source, box_sizing_extra, content_height, content_width, finite_nonneg,
     is_inline_display, resolve_edges, resolve_padding_value,
 };
 use crate::error::LayoutError;
@@ -201,7 +201,7 @@ impl Builder<'_> {
         }
         let style = self.element_style(element)?;
         let children = self.document.node(element)?.children();
-        let widths = match style.display {
+        let mut widths = match style.display {
             Display::Table | Display::InlineTable => {
                 let table = self.build_table(element, &style)?;
                 self.table_content_widths(&table, depth + 1)?
@@ -211,8 +211,139 @@ impl Builder<'_> {
             }
             _ => self.flow_widths(element, children, depth + 1)?,
         };
+        // Generated boxes are part of the flow. In a flex or grid container
+        // they are items, which `item_widths` already counts.
+        if !matches!(
+            style.display,
+            Display::Table
+                | Display::InlineTable
+                | Display::Flex
+                | Display::InlineFlex
+                | Display::Grid
+                | Display::InlineGrid
+        ) {
+            for kind in PseudoKind::ALL {
+                let Some(pseudo_widths) = self.pseudo_outer_widths(element, kind, depth + 1)?
+                else {
+                    continue;
+                };
+                let pseudo_inline = self
+                    .styles
+                    .pseudo_style(element, kind)
+                    .is_some_and(|style| {
+                        matches!(style.display, Display::Inline | Display::Contents)
+                    });
+                if pseudo_inline {
+                    widths.min = widths.min.max(pseudo_widths.min);
+                    widths.max += pseudo_widths.max;
+                } else {
+                    widths.include(pseudo_widths);
+                }
+            }
+        }
         self.content_widths.insert(element, widths);
         Ok(widths)
+    }
+
+    /// Widths of the contents of an element or of its generated box.
+    pub(super) fn content_widths_source(
+        &mut self,
+        source: Source,
+        depth: usize,
+    ) -> Result<ContentWidths, LayoutError> {
+        match source {
+            Source::Element(node) => self.content_widths(node, depth),
+            Source::Pseudo { owner, kind } => {
+                let style = self.style_of(source)?;
+                Ok(match content_width(&style, &style.width, 0.0) {
+                    Some(width) => ContentWidths {
+                        min: width,
+                        max: width,
+                    },
+                    None => self.pseudo_text_widths(owner, kind, &style),
+                })
+            }
+        }
+    }
+
+    /// Widths that an element or generated box asks of its container, up to
+    /// its margin edges.
+    pub(super) fn outer_widths_source(
+        &mut self,
+        source: Source,
+        depth: usize,
+    ) -> Result<ContentWidths, LayoutError> {
+        match source {
+            Source::Element(node) => self.outer_widths(node, depth),
+            Source::Pseudo { owner, kind } => self
+                .pseudo_outer_widths(owner, kind, depth)
+                .map(Option::unwrap_or_default),
+        }
+    }
+
+    /// Widths of a generated box up to its margin edges, if it has one.
+    fn pseudo_outer_widths(
+        &mut self,
+        owner: NodeId,
+        kind: PseudoKind,
+        depth: usize,
+    ) -> Result<Option<ContentWidths>, LayoutError> {
+        let Some(style) = self.pseudo_style_of(owner, kind) else {
+            return Ok(None);
+        };
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            return Ok(None);
+        }
+        let source = Source::Pseudo { owner, kind };
+        let mut widths = self.content_widths_source(source, depth)?;
+        let limit = |size: &Size| {
+            let is_fixed = matches!(size, Size::Px(_));
+            is_fixed.then(|| content_width(&style, size, 0.0)).flatten()
+        };
+        if let Some(limit) = limit(&style.max_width) {
+            widths.min = widths.min.min(limit);
+            widths.max = widths.max.min(limit);
+        }
+        if let Some(limit) = limit(&style.min_width) {
+            widths.min = widths.min.max(limit);
+            widths.max = widths.max.max(limit);
+        }
+        let extra = resolve_edges(&style, 0.0).horizontal_outer();
+        Ok(Some(ContentWidths {
+            min: finite_nonneg(widths.min + extra),
+            max: finite_nonneg(widths.max + extra),
+        }))
+    }
+
+    /// Narrowest and preferred widths of generated text.
+    fn pseudo_text_widths(
+        &mut self,
+        owner: NodeId,
+        kind: PseudoKind,
+        style: &ComputedStyle,
+    ) -> ContentWidths {
+        let text = self.pseudo_text(owner, kind);
+        let white_space = style.white_space;
+        let space = self.measure(" ", style).width;
+        let mut widths = ContentWidths::default();
+        let mut column = 0;
+        for line in lines(&text, white_space) {
+            let line = expand_tabs(&line, white_space, &mut column);
+            let mut line_width = 0.0;
+            for (_, piece) in pieces(&line, white_space) {
+                match piece {
+                    Piece::Space => line_width += space,
+                    Piece::KeptSpace(text) => line_width += self.measure(text, style).width,
+                    Piece::Word(text) => {
+                        let width = self.measure(text, style).width;
+                        widths.min = widths.min.max(width);
+                        line_width += width;
+                    }
+                }
+            }
+            widths.max = widths.max.max(line_width);
+        }
+        widths
     }
 
     pub(super) fn flow_widths(
@@ -308,7 +439,9 @@ impl Builder<'_> {
                         if has_edges {
                             measure.start_element(edges.left_outer());
                         }
+                        self.measure_pseudo_text(child, PseudoKind::Before, measure)?;
                         self.measure_flow(child, children, inside_inline, measure, depth + 1)?;
+                        self.measure_pseudo_text(child, PseudoKind::After, measure)?;
                         if has_edges {
                             measure.end_element(edges.right_outer());
                         }
@@ -334,6 +467,49 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// Generated text of an inline element, measured like its own text.
+    fn measure_pseudo_text(
+        &mut self,
+        owner: NodeId,
+        kind: PseudoKind,
+        measure: &mut FlowMeasure,
+    ) -> Result<(), LayoutError> {
+        let Some(style) = self.pseudo_style_of(owner, kind) else {
+            return Ok(());
+        };
+        if !matches!(style.display, Display::Inline | Display::Contents) {
+            return Ok(());
+        }
+        let text = self.pseudo_text(owner, kind);
+        let space = self.measure(" ", &style).width;
+        for (index, line) in lines(&text, style.white_space).iter().enumerate() {
+            if index > 0 {
+                measure.end_line();
+            }
+            let line = expand_tabs(line, style.white_space, &mut measure.column);
+            for (_, piece) in pieces(&line, style.white_space) {
+                match piece {
+                    Piece::Space => measure.add_space(space, style.white_space.wraps()),
+                    Piece::KeptSpace(text) => {
+                        measure.push_kept_space(self.measure(text, &style).width);
+                    }
+                    Piece::Word(text) => {
+                        let width = self.measure(text, &style).width;
+                        measure.push(
+                            ContentWidths {
+                                min: width,
+                                max: width,
+                            },
+                            ends(text),
+                            style.white_space.wraps(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Flex items next to or below each other, or grid items in equal columns.
     fn item_widths(
         &mut self,
@@ -342,9 +518,7 @@ impl Builder<'_> {
         children: &[NodeId],
         depth: usize,
     ) -> Result<ContentWidths, LayoutError> {
-        let mut largest = ContentWidths::default();
-        let mut total = ContentWidths::default();
-        let mut count = 0_usize;
+        let mut all: Vec<ContentWidths> = Vec::new();
         for child in children {
             let widths = match self.document.node(*child)?.kind() {
                 NodeKind::Text(_) => {
@@ -361,6 +535,17 @@ impl Builder<'_> {
                 }
                 _ => continue,
             };
+            all.push(widths);
+        }
+        for kind in PseudoKind::ALL {
+            if let Some(widths) = self.pseudo_outer_widths(element, kind, depth + 1)? {
+                all.push(widths);
+            }
+        }
+        let mut largest = ContentWidths::default();
+        let mut total = ContentWidths::default();
+        let mut count = 0_usize;
+        for widths in all {
             if widths.max > 0.0 {
                 count += 1;
             }

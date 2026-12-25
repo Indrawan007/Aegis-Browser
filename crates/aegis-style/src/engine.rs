@@ -15,10 +15,11 @@ use aegis_dom::{Document, NodeId, NodeKind};
 use crate::StyleError;
 use crate::computed::{
     BorderSpacing, Clear, ComputedStyle, Direction, Display, FlexBasis, Float, GridTemplate,
-    LineHeight, MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize,
+    LineHeight, MarginValue, Overflow, PaddingValue, Position, PseudoKind, Size, TextAlign,
+    TrackSize,
 };
 use crate::logical::physical_declarations;
-use crate::matching::{matches_selector, matches_with_after};
+use crate::matching::{matches_pseudo_element, matches_selector, pseudo_target};
 use crate::parse::{
     ALL_LONGHANDS, CssWideKeyword, FontSizeKeyword, Longhand, SpecifiedBorderWidth, SpecifiedColor,
     SpecifiedFlexBasis, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGridTemplate,
@@ -154,10 +155,11 @@ struct AuthorSheet {
     base: Option<Arc<str>>,
 }
 
-/// Declarations for an element and for its `::after` pseudo-element.
+/// Declarations for an element and for its pseudo-elements.
 #[derive(Default)]
 struct MatchedDeclarations<'a> {
     element: Vec<MatchedDeclaration<'a>>,
+    before: Vec<MatchedDeclaration<'a>>,
     after: Vec<MatchedDeclaration<'a>>,
     /// Number of declarations so far.
     count: u32,
@@ -202,37 +204,40 @@ fn collect_declarations<'a>(
         {
             matched.add_own(hints, false);
         }
-        let mut specificity: [Option<Specificity>; 2] = [None; 2];
+        // 0 is the element itself, 1 its `::before`, and 2 its `::after`.
+        let mut specificity: [Option<Specificity>; 3] = [None; 3];
         for selector in selectors {
-            let is_after = selector.has_pseudo_element();
-            let matches = if is_after {
-                matches_with_after(document, element, selector)?
-            } else {
+            let target = match pseudo_target(selector) {
+                Some(PseudoKind::Before) => 1,
+                Some(PseudoKind::After) => 2,
+                None if selector.has_pseudo_element() => continue,
+                None => 0,
+            };
+            let matches = if target == 0 {
                 matches_selector(document, element, selector, None)?
+            } else {
+                matches_pseudo_element(document, element, selector, PseudoKind::ALL[target - 1])?
             };
             if matches {
-                let best = &mut specificity[usize::from(is_after)];
+                let best = &mut specificity[target];
                 *best = (*best).max(Some(selector.specificity));
             }
         }
-        for (is_after, specificity) in [false, true].into_iter().zip(specificity) {
+        for (target, specificity) in specificity.into_iter().enumerate() {
             let Some(specificity) = specificity else {
                 continue;
             };
             for indexed in &rule.declarations {
                 let declaration = indexed.declaration;
-                if is_after && !is_used_after(declaration) {
-                    continue;
-                }
                 let priority = Priority {
                     rank: cascade_rank(rule.origin, declaration.important, false),
                     specificity,
                     order: matched.next_order(),
                 };
-                let list = if is_after {
-                    &mut matched.after
-                } else {
-                    &mut matched.element
+                let list = match target {
+                    1 => &mut matched.before,
+                    2 => &mut matched.after,
+                    _ => &mut matched.element,
                 };
                 list.push(MatchedDeclaration {
                     priority,
@@ -247,16 +252,9 @@ fn collect_declarations<'a>(
         matched.add_own(parse_declarations(inline), true);
     }
     matched.element.sort_by_key(|item| item.priority);
+    matched.before.sort_by_key(|item| item.priority);
     matched.after.sort_by_key(|item| item.priority);
     Ok(matched)
-}
-
-/// Whether a declaration for `::after` has an effect; see [`clear_after`].
-pub(crate) fn is_used_after(declaration: &Declaration) -> bool {
-    matches!(
-        declaration.name.as_str(),
-        "content" | "display" | "clear" | "float" | "position"
-    )
 }
 
 /// The value of `clear` if the `::after` pseudo-element is a block, from its
@@ -321,12 +319,22 @@ fn cascade_rank(origin: Origin, important: bool, inline: bool) -> u8 {
 #[derive(Clone, Debug, Default)]
 pub struct StyledDocument {
     styles: HashMap<NodeId, ComputedStyle>,
+    /// Styles of the generated `::before` and `::after` boxes, only for
+    /// elements that have one.
+    pseudos: HashMap<(NodeId, PseudoKind), ComputedStyle>,
 }
 
 impl StyledDocument {
     #[must_use]
     pub fn get(&self, node: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(&node)
+    }
+
+    /// The style of the generated box of an element, if it has one: its
+    /// `::before` or `::after` pseudo-element.
+    #[must_use]
+    pub fn pseudo_style(&self, node: NodeId, kind: PseudoKind) -> Option<&ComputedStyle> {
+        self.pseudos.get(&(node, kind))
     }
 
     #[must_use]
@@ -455,7 +463,7 @@ impl StyleEngine {
         let mut parent_style: Option<ComputedStyle> = None;
         let mut root_font: Option<f32> = None;
         for id in chain {
-            let (style, root) =
+            let (style, root, _) =
                 self.compute_element_style(&rules, document, id, parent_style.as_ref(), root_font)?;
             root_font = Some(root);
             parent_style = Some(style);
@@ -487,12 +495,15 @@ impl StyleEngine {
         root_font: Option<f32>,
         styled: &mut StyledDocument,
     ) -> Result<(), StyleError> {
-        let (style, root) =
+        let (style, root, pseudos) =
             self.compute_element_style(rules, document, element, parent_style, root_font)?;
         for &child in document.node(element)?.children() {
             if document.node(child)?.is_element() {
                 self.compute_subtree(rules, document, child, Some(&style), Some(root), styled)?;
             }
+        }
+        for (kind, pseudo) in pseudos {
+            styled.pseudos.insert((element, kind), pseudo);
         }
         styled.styles.insert(element, style);
         Ok(())
@@ -512,6 +523,7 @@ impl StyleEngine {
         index
     }
 
+    #[allow(clippy::type_complexity)]
     fn compute_element_style(
         &self,
         rules: &RuleIndex<'_>,
@@ -519,27 +531,54 @@ impl StyleEngine {
         element: NodeId,
         parent: Option<&ComputedStyle>,
         parent_root_font: Option<f32>,
-    ) -> Result<(ComputedStyle, f32), StyleError> {
-        let MatchedDeclarations {
-            element: matched,
-            after,
-            ..
-        } = collect_declarations(rules, document, element)?;
+    ) -> Result<(ComputedStyle, f32, Vec<(PseudoKind, ComputedStyle)>), StyleError> {
+        let matched = collect_declarations(rules, document, element)?;
+        let (mut style, root_font_size) =
+            self.build_style(&matched.element, parent, parent_root_font, element);
+        style.clear_after = clear_after(&matched.after);
+        // A pseudo-element inherits from the element it belongs to and gets a
+        // box only if it has content to show.
+        let mut pseudos = Vec::new();
+        for kind in PseudoKind::ALL {
+            let declarations = match kind {
+                PseudoKind::Before => &matched.before,
+                PseudoKind::After => &matched.after,
+            };
+            if declarations.is_empty() {
+                continue;
+            }
+            let (pseudo, _) =
+                self.build_style(declarations, Some(&style), Some(root_font_size), element);
+            if pseudo.content.is_some() && pseudo.display != Display::None {
+                pseudos.push((kind, pseudo));
+            }
+        }
+        Ok((style, root_font_size, pseudos))
+    }
 
+    /// One computed style, for an element or for one of its pseudo-elements.
+    /// `parent` is what inherited values come from.
+    fn build_style(
+        &self,
+        matched: &[MatchedDeclaration<'_>],
+        parent: Option<&ComputedStyle>,
+        parent_root_font: Option<f32>,
+        element: NodeId,
+    ) -> (ComputedStyle, f32) {
         // Cascade custom properties first, then resolve var() references.
         let mut custom_winners: BTreeMap<&str, &[ComponentValue]> = BTreeMap::new();
-        for item in &matched {
+        for item in matched {
             if item.declaration.name.starts_with("--") {
                 custom_winners.insert(&item.declaration.name, &item.declaration.value);
             }
         }
         let custom_properties = resolve_custom_properties(parent, &custom_winners);
         // Flow-relative properties depend on the direction.
-        let rtl = cascade_direction(&matched, &custom_properties, parent).is_rtl();
+        let rtl = cascade_direction(matched, &custom_properties, parent).is_rtl();
 
         // Cascade standard longhands in ascending priority order.
         let mut winners: HashMap<Longhand, SpecifiedValue> = HashMap::new();
-        for item in &matched {
+        for item in matched {
             let name = &item.declaration.name;
             if name.starts_with("--") {
                 continue;
@@ -631,11 +670,10 @@ impl StyleEngine {
             style.display = style.display.blockified();
         }
         normalize_overflow(&mut style);
-        style.clear_after = clear_after(&after);
         style.custom_properties = custom_properties;
         propagate_text_decorations(&mut style, element, parent);
 
-        Ok((style, root_font_size))
+        (style, root_font_size)
     }
 }
 
@@ -1523,6 +1561,9 @@ fn apply_longhand(
             let shadows = shadows.iter().map(|it| it.compute(context, style.color));
             style.box_shadow = shadows.collect();
         }
+        (Longhand::Content, SpecifiedValue::Content(value)) => {
+            style.content = value.clone();
+        }
         (
             Longhand::BorderTopStyle
             | Longhand::BorderRightStyle
@@ -1891,6 +1932,7 @@ fn copy_field(target: &mut ComputedStyle, source: &ComputedStyle, longhand: Long
             }
         }
         Longhand::BoxShadow => target.box_shadow.clone_from(&source.box_shadow),
+        Longhand::Content => target.content = source.content.clone(),
         Longhand::FontFamily => target.font_family = source.font_family.clone(),
         Longhand::FontSize => target.font_size = source.font_size,
         Longhand::FontWeight => target.font_weight = source.font_weight,

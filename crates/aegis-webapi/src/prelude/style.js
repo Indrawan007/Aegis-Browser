@@ -120,12 +120,12 @@ function camelCase(property) {
 /** What the stylesheets make of an element. Always up to date. */
 class ComputedStyle extends CSSStyleDeclaration {
   #element;
-  #isPseudo;
+  #pseudo;
 
-  constructor(key, element, isPseudo) {
+  constructor(key, element, pseudo) {
     super(key, element);
     this.#element = element;
-    this.#isPseudo = isPseudo;
+    this.#pseudo = pseudo;
   }
 
   #refuse() {
@@ -139,8 +139,12 @@ class ComputedStyle extends CSSStyleDeclaration {
   #names() { return host.isConnected(handleOf(this.#element)) ? host.styleNames() : []; }
   getPropertyValue(name) {
     name = cssName(String(name));
-    // There are no `::before` and `::after`.
-    if (this.#isPseudo) return name === 'content' ? 'none' : '';
+    if (this.#pseudo === '::before' || this.#pseudo === '::after') {
+      return host.styleValue(handleOf(this.#element), name, this.#pseudo)
+        ?? (name === 'content' ? 'none' : '');
+    }
+    // Other pseudo-elements have no style here.
+    if (this.#pseudo) return name === 'content' ? 'none' : '';
     return host.styleValue(handleOf(this.#element), name) ?? '';
   }
   getPropertyPriority() { return ''; }
@@ -149,8 +153,9 @@ class ComputedStyle extends CSSStyleDeclaration {
 }
 define('getComputedStyle', (element, pseudo) => {
   handleOf(element);
-  const isPseudo = /^::?(before|after|marker|placeholder)$/i.test(pseudo ?? '');
-  return new ComputedStyle(constructing, element, isPseudo);
+  const match = /^::?(before|after|marker|placeholder)$/i.exec(pseudo ?? '');
+  const name = match ? '::' + match[1].toLowerCase() : '';
+  return new ComputedStyle(constructing, element, name);
 });
 
 define('CSS', {

@@ -7,7 +7,7 @@ use aegis_style::{AlignItems, ComputedStyle, Display, MarginValue, Position, Siz
 
 use super::inline::line_alignment;
 use super::{
-    Builder, ContainingBlock, Shape, content_height, is_inline_display, resolve_align,
+    Builder, ContainingBlock, Shape, Source, content_height, is_inline_display, resolve_align,
     resolve_edges, resolve_inset,
 };
 use crate::error::LayoutError;
@@ -26,7 +26,7 @@ fn share_space(free: f32, start_is_auto: bool, end_is_auto: bool) -> (f32, f32) 
 /// An element that waits until the rest is laid out.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OutOfFlow {
-    element: NodeId,
+    source: Source,
     place: Option<StaticPlace>,
 }
 
@@ -46,9 +46,9 @@ struct StaticPlace {
 }
 
 impl OutOfFlow {
-    pub(super) const fn new(element: NodeId) -> Self {
+    pub(super) const fn new(source: Source) -> Self {
         Self {
-            element,
+            source,
             place: None,
         }
     }
@@ -60,14 +60,14 @@ impl Builder<'_> {
     pub(super) fn leave_out(
         &mut self,
         parent: LayoutBoxId,
-        element: NodeId,
+        source: Source,
         content: ContainingBlock,
         container: &ComputedStyle,
         y: f32,
     ) -> Result<usize, LayoutError> {
         let rtl = container.direction.is_rtl();
         let rect = content.rect;
-        let x = if is_inline_display(self.element_style(element)?.display) {
+        let x = if is_inline_display(self.style_of(source)?.display) {
             let (left, right) = self.floats.bounds(y, 0.0, rect.x, rect.right());
             left - rect.x + (right - left).max(0.0) * line_alignment(container, rtl)
         } else if rtl {
@@ -76,7 +76,7 @@ impl Builder<'_> {
             0.0
         };
         self.pending_out_of_flow.push(OutOfFlow {
-            element,
+            source,
             place: Some(StaticPlace {
                 parent,
                 point: Some(Point { x, y: y - rect.y }),
@@ -127,7 +127,7 @@ impl Builder<'_> {
         shares: impl Fn(f32) -> (f32, f32),
     ) -> Result<(), LayoutError> {
         for index in first..self.pending_out_of_flow.len() {
-            let style = self.element_style(self.pending_out_of_flow[index].element)?;
+            let style = self.style_of(self.pending_out_of_flow[index].source)?;
             let cross = match resolve_align(style.align_self, align_items) {
                 AlignItems::Center => 0.5,
                 AlignItems::FlexEnd | AlignItems::End => 1.0,
@@ -178,36 +178,45 @@ impl Builder<'_> {
                 return Err(LayoutError::LimitExceeded("out-of-flow queue"));
             }
             let item = self.pending_out_of_flow[index];
-            let element = item.element;
+            let source = item.source;
+            let element = source.node();
             index += 1;
-            let style = self.element_style(element)?;
+            let style = self.style_of(source)?;
             if style.display == Display::None {
                 continue;
             }
             let fixed = style.position == Position::Fixed;
             let mut containing_block = self.viewport.rect();
             let mut parent_box = None;
-            if let Ok(ancestors) = self.document.ancestors(element) {
-                for ancestor in ancestors {
-                    if ancestor == element {
-                        continue;
-                    }
-                    let Ok(ancestor_style) = self.element_style(ancestor) else {
-                        continue;
-                    };
-                    let contains_element = if fixed {
-                        ancestor_style.contains_fixed()
-                    } else {
-                        ancestor_style.contains_absolute()
-                    };
-                    if contains_element
-                        && let Some(box_id) = self.node_boxes.get(&ancestor).copied()
-                        && let Ok(box_) = self.box_ref(box_id)
-                    {
-                        containing_block = box_.padding_box();
-                        parent_box = Some(box_id);
-                        break;
-                    }
+            let ancestors: Vec<NodeId> = self
+                .document
+                .ancestors(element)
+                .map_or_else(|_| Vec::new(), Iterator::collect);
+            // A generated box belongs to its element, so that element is its
+            // first possible containing block.
+            let chain: Vec<NodeId> = match source.pseudo() {
+                Some(_) => std::iter::once(element).chain(ancestors).collect(),
+                None => ancestors,
+            };
+            for ancestor in chain {
+                if ancestor == element && source.pseudo().is_none() {
+                    continue;
+                }
+                let Ok(ancestor_style) = self.element_style(ancestor) else {
+                    continue;
+                };
+                let contains_element = if fixed {
+                    ancestor_style.contains_fixed()
+                } else {
+                    ancestor_style.contains_absolute()
+                };
+                if contains_element
+                    && let Some(box_id) = self.node_boxes.get(&ancestor).copied()
+                    && let Ok(box_) = self.box_ref(box_id)
+                {
+                    containing_block = box_.padding_box();
+                    parent_box = Some(box_id);
+                    break;
                 }
             }
             let edges = resolve_edges(&style, containing_block.width);
@@ -219,7 +228,7 @@ impl Builder<'_> {
             // Where it would be without `position`, for a side without offsets.
             let (origin, to_right, to_bottom) = self.static_place(&item, containing_block)?;
 
-            let is_replaced = self.is_replaced(&style, element)?;
+            let is_replaced = self.is_replaced_source(&style, source)?;
             let shape = Shape::of(&style, containing_block.width).filter(|_| !is_replaced);
             let has_width = style.width != Size::Auto || left.is_some() && right.is_some();
             // Images keep their own size, and a shape follows from the width.
@@ -250,15 +259,15 @@ impl Builder<'_> {
                 // A drawing without a size of its own fills the space.
                 let fills = own_height.is_none() && self.view_box_size(element).is_some();
                 if fills {
-                    Some(self.intrinsic_width(element, available, 0)?)
+                    Some(self.intrinsic_width_source(source, available, 0)?)
                 } else {
                     None
                 }
             } else if has_width {
                 Some(available)
             } else if let (Some(shape), Some(height)) = (shape, own_height) {
-                Some(self.shaped_width(
-                    element,
+                Some(self.shaped_width_source(
+                    source,
                     &style,
                     shape,
                     height,
@@ -267,14 +276,14 @@ impl Builder<'_> {
                     0,
                 )?)
             } else {
-                let widest = self.intrinsic_width(element, available, 0)?;
+                let widest = self.intrinsic_width_source(source, available, 0)?;
                 // Its longest word fits even if there is no space.
-                let narrowest = self.content_widths(element, 0)?.min;
+                let narrowest = self.content_widths_source(source, 0)?.min;
                 Some(widest.min(available.max(narrowest)))
             };
 
-            let child = self.layout_element(
-                element,
+            let child = self.layout_subject(
+                source,
                 ContainingBlock::new(containing_block, Some(containing_block.height)),
                 Point::default(),
                 forced_width,

@@ -314,7 +314,10 @@ impl Renderer {
             .boxes()
             .iter()
             .filter(|layout_box| layout_box.kind != BoxKind::Text)
-            .filter_map(|layout_box| styles.get(layout_box.node?))
+            .filter_map(|layout_box| match layout_box.pseudo {
+                Some(kind) => styles.pseudo_style(layout_box.node?, kind),
+                None => styles.get(layout_box.node?),
+            })
             .filter(|style| style.visible || style.mask.has_images())
         {
             for url in [&style.background, &style.mask]

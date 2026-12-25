@@ -417,8 +417,8 @@ impl PageLayout for Surface {
         self.renderer.elements_at(x, y)
     }
 
-    fn style_value(&self, node: NodeId, property: &str) -> Option<String> {
-        measure::style_value(&self.renderer, node, property)
+    fn style_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
+        measure::style_value(&self.renderer, node, property, pseudo)
     }
 }
 

@@ -94,10 +94,24 @@ Didukung:
   `:target`) tidak pernah match.
 - `appearance: none` menghapus gambar bawaan kotak centang, radio, dan panah `<select>`.
   Dari `outline` hanya dibaca apakah ada: `outline: none` menghapus garis fokus.
-- Pseudo-element (`::before`, `::after`, dll., juga dengan satu titik dua untuk nama
-  lama seperti `:after`) diparse ke AST, tetapi isinya tidak ditampilkan. Satu-satunya
-  yang berpengaruh adalah "clearfix": `clear` pada `::after` yang punya `content` dan
-  `display` block atau table membuat elemennya mencakup float di dalamnya.
+- Pseudo-element:
+  - `::before` dan `::after` (juga dengan satu titik dua untuk nama lama seperti
+    `:after`) menghasilkan box nyata bila `content`-nya ada dan `display` bukan
+    `none`. Isi `content`: string, `attr(nama[, "fallback"])` dari atribut elemen
+    pemiliknya, `url(...)` (box-nya ada, gambarnya tidak digambar sebagai isi),
+    `counter(...)`/`counters(...)` (dihitung kosong, counter belum disimpan), dan
+    `open-quote`/`close-quote`/`no-open-quote`/`no-close-quote` (tanda kutip biasa).
+    Maksimum 64 bagian. Box ini ikut alur layout biasa: sebagai isi block/inline,
+    item flex dan grid, float, atau posisi absolute/fixed. `display: flex`/`grid`
+    pada pseudo-element ditata sebagai block. Gaya pseudo mewarisi dari elemen
+    pemiliknya. `clear` pada `::after` tanpa `content` tetap membuat elemennya
+    mencakup float di dalamnya ("clearfix").
+  - Pseudo-element lain (`::marker`, `::selection`, dll.) diparse, tetapi tidak
+    ditampilkan.
+- `position: sticky` dengan inset (`top`/`right`/`bottom`/`left`): box tetap pada
+  tempatnya di layout, lalu digeser saat painting mengikuti scroll, dibatasi isi
+  parent-nya. Scrollport-nya adalah ancestor yang dapat digulir pada sisi itu,
+  atau viewport. Tanpa inset, perilakunya seperti `relative` tanpa geseran.
 
 ## 4. Cascade, inheritance, dan CSS variables
 
@@ -153,7 +167,7 @@ tidak dikenal diabaikan tanpa menggeser pemenang valid lainnya.
 - Tumpukan: `z-index`, `visibility` (`collapse` sama dengan `hidden`), `opacity`,
   `translate`, dan dari `transform` hanya fungsi geser (`translate*()` dan `matrix()`).
   Fungsi lain sah tetapi tidak berpengaruh, dan geseran sesudahnya diabaikan.
-- Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `inset`, `width`,
+- Box: `display`, `position`, `top`, `right`, `bottom`, `left`, `inset`, `content`, `width`,
   `height`, `min-width`, `max-width`, `min-height`, `max-height`, `box-sizing`,
   `margin` (+ longhand), `padding` (+ longhand), `border`,
   `border-top/right/bottom/left`,

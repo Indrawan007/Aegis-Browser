@@ -4,7 +4,7 @@ use aegis_core::{Point, Rect, Size};
 use aegis_dom::NodeId;
 use aegis_layout::{BoxKind, LayoutBox, LayoutTree};
 use aegis_renderer::Renderer;
-use aegis_style::{ComputedStyle, Display, Overflow, Position, UsedSizes};
+use aegis_style::{ComputedStyle, Display, Overflow, Position, PseudoKind, UsedSizes};
 use aegis_webapi::ElementBox;
 
 /// The state of an element as of the last layout. `None` if the page does not show
@@ -80,11 +80,35 @@ pub(crate) fn visible_area(
     Some(area)
 }
 
-/// The value of a CSS property for an element of the page.
-pub(crate) fn style_value(renderer: &Renderer, node: NodeId, property: &str) -> Option<String> {
-    let style = renderer.styles()?.get(node)?;
+/// The value of a CSS property for an element of the page, or for its
+/// `::before` or `::after` box when `pseudo` names one.
+pub(crate) fn style_value(
+    renderer: &Renderer,
+    node: NodeId,
+    property: &str,
+    pseudo: Option<&str>,
+) -> Option<String> {
+    let styles = renderer.styles()?;
+    let kind = match pseudo {
+        None => None,
+        Some("::before") => Some(PseudoKind::Before),
+        Some("::after") => Some(PseudoKind::After),
+        Some(_) => return None,
+    };
+    let style = match kind {
+        Some(kind) => styles.pseudo_style(node, kind)?,
+        None => styles.get(node)?,
+    };
     let boxes = Measure::new(renderer).map(|measure| measure.boxes(node));
-    let first = boxes.as_ref().and_then(|boxes| boxes.first());
+    let first = match kind {
+        Some(kind) => renderer.layout().and_then(|layout| {
+            layout
+                .boxes()
+                .iter()
+                .find(|layout_box| layout_box.node == Some(node) && layout_box.pseudo == Some(kind))
+        }),
+        None => boxes.as_ref().and_then(|boxes| boxes.first().copied()),
+    };
     let used = first.map(|first| UsedSizes {
         has_size: first.kind != BoxKind::Inline,
         content: [first.content_rect.width, first.content_rect.height],

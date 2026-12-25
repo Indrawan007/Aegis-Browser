@@ -441,10 +441,11 @@ const LAYOUT: &[(&str, Function)] = &[
     ("styleValue", |state, args| {
         let node = args.node(state, 0)?;
         let property = args.text(1)?;
+        let pseudo = args.text(2).ok();
         let Some(layout) = state.current_layout() else {
             return Ok(HostValue::Undefined);
         };
-        let value = layout.borrow().style_value(node, property);
+        let value = layout.borrow().style_value(node, pseudo, property);
         Ok(value.into())
     }),
     ("styleNames", |_, _| {

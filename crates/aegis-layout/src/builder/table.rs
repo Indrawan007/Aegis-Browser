@@ -13,8 +13,8 @@ use aegis_style::{
 
 use super::widths::ContentWidths;
 use super::{
-    Builder, ContainingBlock, ResolvedEdges, finite_extent, finite_nonneg, is_blank, limit_width,
-    resolve_edges, resolve_size_height,
+    Builder, ContainingBlock, ResolvedEdges, Source, finite_extent, finite_nonneg, is_blank,
+    limit_width, resolve_edges, resolve_size_height,
 };
 use crate::error::LayoutError;
 use crate::geometry::Edges;
@@ -716,7 +716,7 @@ impl Builder<'_> {
         depth: usize,
     ) -> Result<f32, LayoutError> {
         for &element in &table.out_of_flow {
-            self.leave_out(id, element, content, style, content.rect.y)?;
+            self.leave_out(id, Source::Element(element), content, style, content.rect.y)?;
         }
         self.bump_inline_items(table.cells.len() + table.rows.len())?;
         if table.is_empty() {
@@ -900,7 +900,13 @@ impl Builder<'_> {
                 let id = self.alloc_box(BoxKind::TableCell, Some(*node))?;
                 self.node_boxes.entry(*node).or_insert(id);
                 let height = self.with_own_floats(content.rect.y, |builder| {
-                    builder.layout_block_children(id, *node, &style, content, depth + 1)
+                    builder.layout_block_children(
+                        id,
+                        Source::Element(*node),
+                        &style,
+                        content,
+                        depth + 1,
+                    )
                 })?;
                 let smallest = [&style.height, &style.min_height]
                     .into_iter()

@@ -39,7 +39,7 @@ pub trait PageLayout {
 
     /// The value of a CSS property. `None` for one that is not known, and for
     /// elements outside of the page.
-    fn style_value(&self, node: NodeId, property: &str) -> Option<String>;
+    fn style_value(&self, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
 }
 
 /// Where an element is, in CSS pixels.

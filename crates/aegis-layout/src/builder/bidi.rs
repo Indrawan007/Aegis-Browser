@@ -121,8 +121,8 @@ impl Builder<'_> {
                         text.push_str(start);
                     }
                 }
-                FlowItem::InlineStart { element, .. } => {
-                    let style = self.element_style(*element)?;
+                FlowItem::InlineStart { source, .. } => {
+                    let style = self.style_of(*source)?;
                     let controls = controls(style.unicode_bidi, style.direction);
                     text.push_str(controls.0);
                     open.push(controls);
@@ -184,8 +184,8 @@ impl Builder<'_> {
                     }
                     before = last.is_some_and(joins_next).then_some(index);
                 }
-                FlowItem::InlineStart { element, has_edges } => {
-                    let style = self.element_style(*element)?;
+                FlowItem::InlineStart { source, has_edges } => {
+                    let style = self.style_of(*source)?;
                     if *has_edges || style.unicode_bidi != UnicodeBidi::Normal {
                         before = None;
                     }

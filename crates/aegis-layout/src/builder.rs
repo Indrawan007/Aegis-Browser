@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use aegis_core::{Point, Rect};
 use aegis_dom::{Document, NodeId, NodeKind};
 use aegis_style::{
-    AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, Direction, Display,
-    FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
-    MarginValue, Overflow, PaddingValue, Position, Size, TextAlign, TrackSize, WhiteSpace,
+    AlignItems, AlignSelf, BorderCollapse, BoxSizing, Clear, ComputedStyle, ContentPart, Direction,
+    Display, FlexBasis, FlexDirection, FlexWrap, Float, GridAutoFlow, GridTemplate, JustifyContent,
+    MarginValue, Overflow, PaddingValue, Position, PseudoKind, Size, TextAlign, TrackSize,
+    WhiteSpace,
 };
 
 use crate::ImageSizes;
@@ -24,7 +25,7 @@ use crate::error::LayoutError;
 use crate::geometry::{Edges, Viewport, sanitize_extent};
 use crate::limits::LayoutLimits;
 use crate::text::{TextMetrics, TextShaper};
-use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree};
+use crate::tree::{BoxKind, LayoutBox, LayoutBoxId, LayoutTree, StickyBox};
 
 pub use bidi::text_directions;
 pub use controls::SELECT_ARROW_WIDTH;
@@ -61,15 +62,37 @@ impl ContainingBlock {
     }
 }
 
+/// An element, or the generated box of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    Element(NodeId),
+    Pseudo { owner: NodeId, kind: PseudoKind },
+}
+
+impl Source {
+    const fn node(self) -> NodeId {
+        match self {
+            Self::Element(node) | Self::Pseudo { owner: node, .. } => node,
+        }
+    }
+
+    const fn pseudo(self) -> Option<PseudoKind> {
+        match self {
+            Self::Element(_) => None,
+            Self::Pseudo { kind, .. } => Some(kind),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum FlowItem {
     Text {
-        owner: NodeId,
+        source: Source,
         text: String,
         white_space: WhiteSpace,
     },
     Atomic {
-        element: NodeId,
+        source: Source,
     },
     Break,
     /// A place where a line can end.
@@ -78,19 +101,19 @@ enum FlowItem {
     Clear(Clear),
     /// A box that the lines after it flow around.
     Float {
-        element: NodeId,
+        source: Source,
     },
     Element {
-        element: NodeId,
+        source: Source,
     },
     /// An element with `position: absolute` or `fixed`.
     OutOfFlow {
-        element: NodeId,
+        source: Source,
     },
     /// Start of an inline element. `has_edges` tells whether it takes up space
     /// without any content.
     InlineStart {
-        element: NodeId,
+        source: Source,
         has_edges: bool,
     },
     InlineEnd {
@@ -126,6 +149,10 @@ impl ResolvedEdges {
 #[derive(Clone, Debug)]
 enum ItemSource {
     Element(NodeId),
+    Pseudo {
+        owner: NodeId,
+        kind: PseudoKind,
+    },
     /// Bare text inside a flex/grid container becomes an anonymous item.
     Text {
         owner: NodeId,
@@ -136,6 +163,25 @@ enum ItemSource {
 impl ItemSource {
     const fn is_anonymous_text(&self) -> bool {
         matches!(self, Self::Text { .. })
+    }
+
+    const fn from_source(source: Source) -> Self {
+        match source {
+            Source::Element(node) => Self::Element(node),
+            Source::Pseudo { owner, kind } => Self::Pseudo { owner, kind },
+        }
+    }
+
+    /// The element or pseudo-element behind this item. `None` for bare text.
+    fn as_source(&self) -> Option<Source> {
+        match self {
+            Self::Element(node) => Some(Source::Element(*node)),
+            Self::Pseudo { owner, kind } => Some(Source::Pseudo {
+                owner: *owner,
+                kind: *kind,
+            }),
+            Self::Text { .. } => None,
+        }
     }
 }
 
@@ -198,7 +244,7 @@ struct CollapsedMargins {
 enum FlowChild {
     Inline,
     Float,
-    Block(NodeId),
+    Block(Source),
 }
 
 pub(crate) struct Builder<'a> {
@@ -210,10 +256,10 @@ pub(crate) struct Builder<'a> {
     limits: LayoutLimits,
     boxes: Vec<LayoutBox>,
     node_boxes: HashMap<NodeId, LayoutBoxId>,
-    collapsed_margins: HashMap<NodeId, CollapsedMargins>,
+    collapsed_margins: HashMap<Source, CollapsedMargins>,
     content_widths: HashMap<NodeId, ContentWidths>,
     /// Content heights, by the width of the container and a forced width.
-    measured_heights: HashMap<(NodeId, u32, Option<u32>), f32>,
+    measured_heights: HashMap<(Source, u32, Option<u32>), f32>,
     /// Number of boxes that were only created to measure them.
     measured_boxes: usize,
     /// Numbers of list items.
@@ -334,6 +380,8 @@ impl<'a> Builder<'a> {
             scrollable_x: false,
             scrollable_y: false,
             border_sources: None,
+            pseudo: None,
+            sticky: None,
         });
         Ok(id)
     }
@@ -356,6 +404,23 @@ impl<'a> Builder<'a> {
             .or_else(|| self.styles.get(node))
             .cloned()
             .ok_or(LayoutError::MissingStyle(node))
+    }
+
+    /// The style of an element or of one of its pseudo-elements.
+    fn style_of(&self, source: Source) -> Result<ComputedStyle, LayoutError> {
+        match source {
+            Source::Element(node) => self.element_style(node),
+            Source::Pseudo { owner, kind } => self
+                .styles
+                .pseudo_style(owner, kind)
+                .cloned()
+                .ok_or(LayoutError::MissingStyle(owner)),
+        }
+    }
+
+    /// The style of a pseudo-element, if the element has that box.
+    fn pseudo_style_of(&self, owner: NodeId, kind: PseudoKind) -> Option<ComputedStyle> {
+        self.styles.pseudo_style(owner, kind).cloned()
     }
 
     fn tag_name(&self, node: NodeId) -> Result<&str, LayoutError> {
@@ -388,16 +453,39 @@ impl<'a> Builder<'a> {
         forced_content_height: Option<f32>,
         depth: usize,
     ) -> Result<LayoutBoxId, LayoutError> {
+        self.layout_subject(
+            Source::Element(element),
+            containing,
+            margin_origin,
+            forced_content_width,
+            forced_content_height,
+            depth,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_subject(
+        &mut self,
+        source: Source,
+        containing: ContainingBlock,
+        margin_origin: Point,
+        forced_content_width: Option<f32>,
+        forced_content_height: Option<f32>,
+        depth: usize,
+    ) -> Result<LayoutBoxId, LayoutError> {
         if depth > self.limits.max_depth {
             return Err(LayoutError::LimitExceeded("layout depth"));
         }
-        let style = self.element_style(element)?;
+        let style = self.style_of(source)?;
         if style.display == Display::None {
-            let id = self.alloc_box(BoxKind::Block, Some(element))?;
-            self.node_boxes.entry(element).or_insert(id);
+            let id = self.alloc_box(BoxKind::Block, Some(source.node()))?;
+            self.box_mut(id)?.pseudo = source.pseudo();
+            if let Source::Element(node) = source {
+                self.node_boxes.entry(node).or_insert(id);
+            }
             return Ok(id);
         }
-        let replaced = self.is_replaced(&style, element)?;
+        let replaced = self.is_replaced_source(&style, source)?;
         let edges = resolve_edges(&style, containing.rect.width);
         let mut margin = edges.margin;
 
@@ -411,15 +499,18 @@ impl<'a> Builder<'a> {
         });
         let replaced_size = replaced.then(|| {
             self.replaced_size(
-                element,
+                source.node(),
                 &style,
                 containing.rect.width,
                 forced_content_width,
                 own_height,
             )
         });
-        let table = if !replaced && matches!(style.display, Display::Table | Display::InlineTable) {
-            Some(self.build_table(element, &style)?)
+        let table = if source.pseudo().is_none()
+            && !replaced
+            && matches!(style.display, Display::Table | Display::InlineTable)
+        {
+            Some(self.build_table(source.node(), &style)?)
         } else {
             None
         };
@@ -428,8 +519,8 @@ impl<'a> Builder<'a> {
             (Some(shape), Some(height))
                 if forced_content_width.is_none() && style.width == Size::Auto =>
             {
-                Some(self.shaped_width(
-                    element,
+                Some(self.shaped_width_source(
+                    source,
                     &style,
                     shape,
                     height,
@@ -451,12 +542,13 @@ impl<'a> Builder<'a> {
             finite_extent(width)
         } else if let Some(width) = width_from_height {
             finite_extent(width)
-        } else if self.is_button(element)?
+        } else if source.pseudo().is_none()
+            && self.is_button(source.node())?
             && !matches!(style.position, Position::Absolute | Position::Fixed)
         {
             // Unlike other blocks, it is only as wide as its label.
             let space = containing.rect.width - edges.horizontal_outer();
-            let width = self.intrinsic_width(element, containing.rect.width, depth + 1)?;
+            let width = self.intrinsic_width(source.node(), containing.rect.width, depth + 1)?;
             finite_extent(width.min(space))
         } else if is_block_level_display(style.display) {
             (containing.rect.width
@@ -505,7 +597,7 @@ impl<'a> Builder<'a> {
                 - edges.padding.horizontal()
                 - fixed;
             let available = free.max(0.0);
-            let parent_style = self.block_container_style(element, &style)?;
+            let parent_style = self.block_container_style(source.node(), &style)?;
             if auto_count == 0 || free < 0.0 {
                 shift = match parent_style.map(|parent| (parent.text_align, parent.direction)) {
                     Some((TextAlign::LegacyLeft, _)) => 0.0,
@@ -531,22 +623,30 @@ impl<'a> Builder<'a> {
         let content_x = border_x + edges.border.left + edges.padding.left;
         let content_y = border_y + edges.border.top + edges.padding.top;
 
-        let kind = if self.control_kind(element).is_some() && replaced {
+        let kind = if source.pseudo().is_none()
+            && self.control_kind(source.node()).is_some()
+            && replaced
+        {
             BoxKind::Control
         } else if replaced {
             BoxKind::Replaced
         } else if table.is_some() {
             BoxKind::Table
         } else {
+            // A generated box with a flex or grid display lays its text out
+            // like a block.
             match style.display {
-                Display::Flex | Display::InlineFlex => BoxKind::Flex,
-                Display::Grid | Display::InlineGrid => BoxKind::Grid,
+                Display::Flex | Display::InlineFlex if source.pseudo().is_none() => BoxKind::Flex,
+                Display::Grid | Display::InlineGrid if source.pseudo().is_none() => BoxKind::Grid,
                 Display::InlineBlock => BoxKind::InlineBlock,
                 _ => BoxKind::Block,
             }
         };
-        let id = self.alloc_box(kind, Some(element))?;
-        self.node_boxes.entry(element).or_insert(id);
+        let id = self.alloc_box(kind, Some(source.node()))?;
+        self.box_mut(id)?.pseudo = source.pseudo();
+        if let Source::Element(node) = source {
+            self.node_boxes.entry(node).or_insert(id);
+        }
 
         let [min_height, max_height] = [&style.min_height, &style.max_height].map(|limit| {
             content_height(
@@ -581,15 +681,15 @@ impl<'a> Builder<'a> {
 
         let outer_floats = (!containing.shares_floats).then(|| std::mem::take(&mut self.floats));
         let first_left_out = self.pending_out_of_flow.len();
-        let mut layout_height = match kind {
+        let layout_height = match kind {
             BoxKind::Replaced | BoxKind::Control => {
                 replaced_size.map_or(0.0, |(_, height)| finite_extent(height))
             }
             BoxKind::Flex => {
-                self.layout_flex_children(id, element, &style, child_content, depth + 1)?
+                self.layout_flex_children(id, source.node(), &style, child_content, depth + 1)?
             }
             BoxKind::Grid => {
-                self.layout_grid_children(id, element, &style, child_content, depth + 1)?
+                self.layout_grid_children(id, source.node(), &style, child_content, depth + 1)?
             }
             _ => match &table {
                 Some(table) => {
@@ -597,14 +697,74 @@ impl<'a> Builder<'a> {
                     specified_height = None;
                     self.layout_table(id, table, &style, child_content, depth + 1)?
                 }
-                None => {
-                    self.layout_block_children(id, element, &style, child_content, depth + 1)?
-                }
+                None => self.layout_block_children(id, source, &style, child_content, depth + 1)?,
             },
         };
-        if style.display == Display::ListItem && !replaced {
-            let content = child_content.rect;
-            layout_height = self.add_list_marker(id, element, &style, content, layout_height)?;
+        self.finish_subject(
+            source,
+            &style,
+            containing,
+            &edges,
+            margin,
+            min_height,
+            max_height,
+            &table,
+            id,
+            kind,
+            replaced,
+            content_width,
+            border_x,
+            border_y,
+            content_x,
+            content_y,
+            first_left_out,
+            height_from_width,
+            specified_height,
+            outer_floats,
+            layout_height,
+            depth,
+        )
+    }
+
+    /// Finish a box once its children are laid out: settle its height,
+    /// write its place, and record the offsets that painting applies to it.
+    /// Split from [`Self::layout_subject`] so that the recursive calls there
+    /// carry a smaller stack frame.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_subject(
+        &mut self,
+        source: Source,
+        style: &ComputedStyle,
+        containing: ContainingBlock,
+        edges: &ResolvedEdges,
+        margin: Edges<f32>,
+        min_height: f32,
+        max_height: Option<f32>,
+        table: &Option<table::Table>,
+        id: LayoutBoxId,
+        kind: BoxKind,
+        replaced: bool,
+        content_width: f32,
+        border_x: f32,
+        border_y: f32,
+        content_x: f32,
+        content_y: f32,
+        first_left_out: usize,
+        height_from_width: Option<f32>,
+        mut specified_height: Option<f32>,
+        outer_floats: Option<Floats>,
+        mut layout_height: f32,
+        depth: usize,
+    ) -> Result<LayoutBoxId, LayoutError> {
+        let limit = |height: f32| {
+            max_height
+                .map_or(height, |max_height| height.min(max_height))
+                .max(min_height)
+        };
+        if source.pseudo().is_none() && style.display == Display::ListItem && !replaced {
+            let content = Rect::new(content_x, content_y, content_width, 0.0);
+            layout_height =
+                self.add_list_marker(id, source.node(), style, content, layout_height)?;
         }
         if let Some(outer) = outer_floats {
             let own = std::mem::replace(&mut self.floats, outer);
@@ -624,7 +784,10 @@ impl<'a> Builder<'a> {
             BoxKind::Table => finite_extent(layout_height),
             _ => finite_extent(limit(layout_height)),
         });
-        if self.is_button(element)? && matches!(kind, BoxKind::Block | BoxKind::InlineBlock) {
+        if source.pseudo().is_none()
+            && self.is_button(source.node())?
+            && matches!(kind, BoxKind::Block | BoxKind::InlineBlock)
+        {
             // Its label is in the middle.
             let shift = (content_height - layout_height) / 2.0;
             for child in self.box_ref(id)?.children.clone() {
@@ -641,7 +804,7 @@ impl<'a> Builder<'a> {
         );
         let content_rect = Rect::new(content_x, content_y, content_width, content_height);
         let baseline = if kind == BoxKind::Control {
-            self.control_baseline(element, &style, content_rect)
+            self.control_baseline(source.node(), style, content_rect)
         } else {
             0.0
         };
@@ -660,10 +823,26 @@ impl<'a> Builder<'a> {
             }
             _ => id,
         };
-        if matches!(style.position, Position::Relative | Position::Sticky) {
-            let (dx, dy) = self.relative_offset(&style, containing);
+        if style.position == Position::Relative {
+            let (dx, dy) = self.relative_offset(style, containing);
             if dx != 0.0 || dy != 0.0 {
                 self.relative_offsets.push((id, (dx, dy)));
+            }
+        }
+        if style.position == Position::Sticky {
+            // The box keeps its place here. Painting moves it with the
+            // scrolling, within its parent; see `LayoutTree::sticky_shift`.
+            let sticky = StickyBox {
+                top: resolve_inset(&style.top, containing.definite_height),
+                bottom: resolve_inset(&style.bottom, containing.definite_height),
+                left: resolve_inset(&style.left, Some(containing.rect.width)),
+                right: resolve_inset(&style.right, Some(containing.rect.width)),
+            };
+            if [sticky.top, sticky.right, sticky.bottom, sticky.left]
+                .iter()
+                .any(Option::is_some)
+            {
+                self.box_mut(id)?.sticky = Some(sticky);
             }
         }
         if style.has_transform() {
@@ -712,13 +891,17 @@ impl<'a> Builder<'a> {
     fn layout_block_children(
         &mut self,
         parent: LayoutBoxId,
-        parent_element: NodeId,
+        source: Source,
         style: &ComputedStyle,
         content: ContainingBlock,
         depth: usize,
     ) -> Result<f32, LayoutError> {
-        let items = self.collect_flow_items(parent_element, depth)?;
-        let open_edges = self.open_edges(parent_element, style, content.rect.width)?;
+        let items = match source {
+            Source::Element(element) => self.collect_flow_items(element, depth)?,
+            // A generated box contains only its generated text.
+            Source::Pseudo { .. } => self.pseudo_text_items(source)?,
+        };
+        let open_edges = self.open_edges(source, style, content.rect.width)?;
         let height = self.layout_flow(parent, items, open_edges, style, content, depth)?;
         let bottom = self.floats.bottom(style.clear_after, style);
         Ok(height.max(bottom.map_or(0.0, |bottom| finite_nonneg(bottom - content.rect.y))))
@@ -743,8 +926,8 @@ impl<'a> Builder<'a> {
         let mut at_open_top = top_open;
 
         for item in items {
-            let element = match item {
-                FlowItem::Element { element } => element,
+            let source = match item {
+                FlowItem::Element { source } => source,
                 _ => {
                     inline_run.push(item);
                     continue;
@@ -767,13 +950,13 @@ impl<'a> Builder<'a> {
             }
             inline_run.clear();
 
-            let margins = self.collapsed_margins(element, content.rect.width, depth + 1)?;
+            let margins = self.collapsed_margins(source, content.rect.width, depth + 1)?;
             let gap = if at_open_top {
                 0.0
             } else {
                 collapse_margins(pending_margin, margins.top)
             };
-            let child_style = self.element_style(element)?;
+            let child_style = self.style_of(source)?;
             let mut top = cursor_y + gap;
             if let Some(bottom) = self.floats.bottom(child_style.clear, style) {
                 top = top.max(bottom);
@@ -783,16 +966,16 @@ impl<'a> Builder<'a> {
                 ..content
             };
             let mut forced_width = None;
-            if self.encloses_floats(element, &child_style)? {
+            if self.encloses_floats(source, &child_style)? {
                 place.shares_floats = false;
                 (top, place.rect, forced_width) =
-                    self.avoid_floats(element, &child_style, content.rect, top, depth + 1)?;
+                    self.avoid_floats(source, &child_style, content.rect, top, depth + 1)?;
             }
             let moved = top > cursor_y + gap;
             // `layout_element` adds the element's own margin.
             let own_top = resolve_margin_value(&child_style.margin_top, place.rect.width);
-            let child = self.layout_element(
-                element,
+            let child = self.layout_subject(
+                source,
                 place,
                 Point {
                     x: place.rect.x,
@@ -845,8 +1028,12 @@ impl<'a> Builder<'a> {
         parent: NodeId,
         depth: usize,
     ) -> Result<Vec<FlowItem>, LayoutError> {
-        let children = self.document.node(parent)?.children();
-        self.collect_flow_items_of(parent, children, depth)
+        let children: Vec<NodeId> = self.document.node(parent)?.children().to_vec();
+        let mut out = Vec::new();
+        self.pseudo_flow_items(parent, PseudoKind::Before, &mut out)?;
+        out.extend(self.collect_flow_items_of(parent, &children, depth)?);
+        self.pseudo_flow_items(parent, PseudoKind::After, &mut out)?;
+        Ok(out)
     }
 
     fn collect_flow_items_of(
@@ -864,7 +1051,7 @@ impl<'a> Builder<'a> {
             match node.kind() {
                 NodeKind::Text(text) => {
                     let white_space = self.element_style(parent)?.white_space;
-                    push_text(&mut out, parent, text, white_space);
+                    push_text(&mut out, Source::Element(parent), text, white_space);
                 }
                 NodeKind::Element(_) => {
                     let style = self.element_style(child)?;
@@ -872,11 +1059,15 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     if matches!(style.position, Position::Absolute | Position::Fixed) {
-                        out.push(FlowItem::OutOfFlow { element: child });
+                        out.push(FlowItem::OutOfFlow {
+                            source: Source::Element(child),
+                        });
                         continue;
                     }
                     if style.float != Float::None {
-                        out.push(FlowItem::Float { element: child });
+                        out.push(FlowItem::Float {
+                            source: Source::Element(child),
+                        });
                         continue;
                     }
                     match self.tag_name(child)? {
@@ -898,7 +1089,7 @@ impl<'a> Builder<'a> {
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
                             out.push(FlowItem::InlineStart {
-                                element: child,
+                                source: Source::Element(child),
                                 has_edges,
                             });
                             out.extend(self.collect_inline_items(child, depth + 1)?);
@@ -911,12 +1102,18 @@ impl<'a> Builder<'a> {
                         | Display::InlineFlex
                         | Display::InlineGrid
                         | Display::InlineTable => {
-                            out.push(FlowItem::Atomic { element: child });
+                            out.push(FlowItem::Atomic {
+                                source: Source::Element(child),
+                            });
                         }
                         _ if replaced && is_inline_display(style.display) => {
-                            out.push(FlowItem::Atomic { element: child });
+                            out.push(FlowItem::Atomic {
+                                source: Source::Element(child),
+                            });
                         }
-                        _ => out.push(FlowItem::Element { element: child }),
+                        _ => out.push(FlowItem::Element {
+                            source: Source::Element(child),
+                        }),
                     }
                 }
                 _ => {}
@@ -936,12 +1133,13 @@ impl<'a> Builder<'a> {
         }
         let children: Vec<NodeId> = self.document.node(element)?.children().to_vec();
         let mut out = Vec::new();
+        self.pseudo_inline_items(element, PseudoKind::Before, &mut out)?;
         for child in children {
             let node = self.document.node(child)?;
             match node.kind() {
                 NodeKind::Text(text) => {
                     let white_space = self.element_style(element)?.white_space;
-                    push_text(&mut out, element, text, white_space);
+                    push_text(&mut out, Source::Element(element), text, white_space);
                 }
                 NodeKind::Element(_) => {
                     let style = self.element_style(child)?;
@@ -949,11 +1147,15 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     if matches!(style.position, Position::Absolute | Position::Fixed) {
-                        out.push(FlowItem::OutOfFlow { element: child });
+                        out.push(FlowItem::OutOfFlow {
+                            source: Source::Element(child),
+                        });
                         continue;
                     }
                     if style.float != Float::None {
-                        out.push(FlowItem::Float { element: child });
+                        out.push(FlowItem::Float {
+                            source: Source::Element(child),
+                        });
                         continue;
                     }
                     match self.tag_name(child)? {
@@ -978,20 +1180,150 @@ impl<'a> Builder<'a> {
                         Display::Inline if !replaced => {
                             let has_edges = self.has_inline_edges(&style);
                             out.push(FlowItem::InlineStart {
-                                element: child,
+                                source: Source::Element(child),
                                 has_edges,
                             });
                             out.extend(self.collect_inline_items(child, depth + 1)?);
                             out.push(FlowItem::InlineEnd { has_edges });
                         }
-                        _ => out.push(FlowItem::Atomic { element: child }),
+                        _ => out.push(FlowItem::Atomic {
+                            source: Source::Element(child),
+                        }),
                     }
                 }
                 _ => {}
             }
         }
+        self.pseudo_inline_items(element, PseudoKind::After, &mut out)?;
         self.bump_inline_items(out.len())?;
         Ok(out)
+    }
+
+    /// The `::before` or `::after` box of a block's element, as flow items.
+    fn pseudo_flow_items(
+        &mut self,
+        parent: NodeId,
+        kind: PseudoKind,
+        out: &mut Vec<FlowItem>,
+    ) -> Result<(), LayoutError> {
+        let Some(style) = self.pseudo_style_of(parent, kind) else {
+            return Ok(());
+        };
+        let source = Source::Pseudo {
+            owner: parent,
+            kind,
+        };
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            out.push(FlowItem::OutOfFlow { source });
+            return Ok(());
+        }
+        if style.float != Float::None {
+            out.push(FlowItem::Float { source });
+            return Ok(());
+        }
+        let text_items = self.pseudo_text_items(source)?;
+        match style.display {
+            Display::Inline => {
+                let has_edges = self.has_inline_edges(&style);
+                out.push(FlowItem::InlineStart { source, has_edges });
+                out.extend(text_items);
+                out.push(FlowItem::InlineEnd { has_edges });
+            }
+            Display::Contents => out.extend(text_items),
+            Display::InlineBlock
+            | Display::InlineFlex
+            | Display::InlineGrid
+            | Display::InlineTable => out.push(FlowItem::Atomic { source }),
+            _ => out.push(FlowItem::Element { source }),
+        }
+        Ok(())
+    }
+
+    /// The `::before` or `::after` box of an inline element, inside the lines
+    /// around it.
+    fn pseudo_inline_items(
+        &mut self,
+        parent: NodeId,
+        kind: PseudoKind,
+        out: &mut Vec<FlowItem>,
+    ) -> Result<(), LayoutError> {
+        let Some(style) = self.pseudo_style_of(parent, kind) else {
+            return Ok(());
+        };
+        let source = Source::Pseudo {
+            owner: parent,
+            kind,
+        };
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            out.push(FlowItem::OutOfFlow { source });
+            return Ok(());
+        }
+        if style.float != Float::None {
+            out.push(FlowItem::Float { source });
+            return Ok(());
+        }
+        let text_items = self.pseudo_text_items(source)?;
+        match style.display {
+            Display::Inline => {
+                let has_edges = self.has_inline_edges(&style);
+                out.push(FlowItem::InlineStart { source, has_edges });
+                out.extend(text_items);
+                out.push(FlowItem::InlineEnd { has_edges });
+            }
+            Display::Contents => out.extend(text_items),
+            _ => out.push(FlowItem::Atomic { source }),
+        }
+        Ok(())
+    }
+
+    /// The text a pseudo-element generates, with the attributes of its element
+    /// filled in. Counters count as nothing, and quotes are the usual ones.
+    fn pseudo_text(&self, owner: NodeId, kind: PseudoKind) -> String {
+        let Some(style) = self.styles.pseudo_style(owner, kind) else {
+            return String::new();
+        };
+        let Some(parts) = &style.content else {
+            return String::new();
+        };
+        let mut text = String::new();
+        for part in parts {
+            match part {
+                ContentPart::Text(text_part) => text.push_str(text_part),
+                ContentPart::Attr { name, fallback } => {
+                    let value = self
+                        .document
+                        .attribute(owner, name)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(fallback);
+                    text.push_str(value);
+                }
+                ContentPart::Url(_) | ContentPart::Counter(_) => {}
+                ContentPart::OpenQuote => text.push('\u{201c}'),
+                ContentPart::CloseQuote => text.push('\u{201d}'),
+                ContentPart::NoOpenQuote | ContentPart::NoCloseQuote => {}
+            }
+        }
+        text
+    }
+
+    /// The generated text of a pseudo-element as flow items, for the inside
+    /// of its box.
+    fn pseudo_text_items(&mut self, source: Source) -> Result<Vec<FlowItem>, LayoutError> {
+        let (owner, kind) = match source {
+            Source::Pseudo { owner, kind } => (owner, kind),
+            Source::Element(_) => return Ok(Vec::new()),
+        };
+        let text = self.pseudo_text(owner, kind);
+        let mut items = Vec::new();
+        if !text.is_empty() {
+            let white_space = self
+                .styles
+                .pseudo_style(owner, kind)
+                .map_or(WhiteSpace::Normal, |style| style.white_space);
+            push_text(&mut items, source, &text, white_space);
+        }
+        Ok(items)
     }
 
     /// Lay out bare text as an anonymous block box with inline line boxes.
@@ -1011,7 +1343,7 @@ impl<'a> Builder<'a> {
         let id = self.alloc_box(BoxKind::AnonymousBlock, None)?;
         let content = ContainingBlock::new(Rect::new(0.0, 0.0, width, 0.0), None);
         let mut items = Vec::new();
-        push_text(&mut items, owner, text, style.white_space);
+        push_text(&mut items, Source::Element(owner), text, style.white_space);
         let height = self.layout_inline_run(id, content, style, 0.0, &items, depth + 1)?;
         let rect = Rect::new(0.0, 0.0, width, finite_nonneg(height));
         let anonymous = self.box_mut(id)?;
@@ -1224,14 +1556,15 @@ impl<'a> Builder<'a> {
                     }
                     child
                 } else {
-                    let ItemSource::Element(element) = &item.source else {
-                        return Err(LayoutError::InvalidGeometry);
-                    };
+                    let source = item
+                        .source
+                        .as_source()
+                        .ok_or(LayoutError::InvalidGeometry)?;
                     let forced_width = if row {
                         Some(item.final_main)
                     } else {
                         self.column_item_width(
-                            *element,
+                            source,
                             &item.style,
                             style,
                             (line_cross_size - item.cross_edges).max(0.0),
@@ -1248,8 +1581,8 @@ impl<'a> Builder<'a> {
                     } else {
                         Some(item.final_main)
                     };
-                    self.layout_element(
-                        *element,
+                    self.layout_subject(
+                        source,
                         content,
                         Point::default(),
                         forced_width,
@@ -1317,6 +1650,17 @@ impl<'a> Builder<'a> {
         let available_width = content.rect.width;
         let mut out = Vec::new();
         let mut dom_order = 0_usize;
+        self.push_flex_pseudo(
+            parent_element,
+            PseudoKind::Before,
+            container_style,
+            content,
+            row,
+            available_width,
+            &mut out,
+            &mut dom_order,
+            depth,
+        )?;
         for child in children {
             let node = self.document.node(child)?;
             if let NodeKind::Text(text) = node.kind() {
@@ -1369,182 +1713,260 @@ impl<'a> Builder<'a> {
                 continue;
             }
             if matches!(style.position, Position::Absolute | Position::Fixed) {
-                self.pending_out_of_flow.push(OutOfFlow::new(child));
+                self.pending_out_of_flow
+                    .push(OutOfFlow::new(Source::Element(child)));
                 continue;
             }
-            let edges = resolve_edges(&style, content.rect.width);
-            let main_edges = if row {
-                edges.horizontal_outer()
-            } else {
-                edges.vertical_outer()
-            };
-            let cross_edges = if row {
-                edges.vertical_outer()
-            } else {
-                edges.horizontal_outer()
-            };
-            let (specified_main, min_size, max_size) = if row {
-                let width = |size| content_width(&style, size, available_width);
-                (
-                    width(&style.width),
-                    width(&style.min_width),
-                    width(&style.max_width),
-                )
-            } else {
-                let height =
-                    |size| content_height(&style, size, content.definite_height, available_width);
-                (
-                    height(&style.height),
-                    height(&style.min_height),
-                    height(&style.max_height),
-                )
-            };
-            let extra = box_sizing_extra(&style, available_width);
-            let basis = |size: f32| {
-                let extra = if row {
-                    extra.horizontal()
-                } else {
-                    extra.vertical()
-                };
-                Some(finite_nonneg(size - extra))
-            };
-            let container_main = if row {
-                Some(available_width)
-            } else {
-                content.definite_height
-            };
-            let basis = match &style.flex_basis {
-                FlexBasis::Px(value) => basis(*value),
-                FlexBasis::Percent(percent) => {
-                    container_main.and_then(|main| basis(main * percent / 100.0))
-                }
-                FlexBasis::Calc(calc) => container_main.and_then(|main| basis(calc.resolve(main))),
-                FlexBasis::Content => None,
-                FlexBasis::Auto => specified_main,
-            };
-            // Unless it is told otherwise, an item is no smaller than its content.
-            let needs_minimum = min_size.is_none()
-                && if row {
-                    style.overflow_x == Overflow::Visible
-                } else {
-                    style.overflow_y == Overflow::Visible
-                };
-            // An item that is as high as the line has a width that fits its shape.
-            let is_stretched = row
-                && basis.is_none()
-                && container_style.flex_wrap == FlexWrap::NoWrap
-                && style.height == Size::Auto
-                && resolve_align(style.align_self, container_style.align_items)
-                    == AlignItems::Stretch;
-            let stretched_height = content
-                .definite_height
-                .filter(|_| is_stretched)
-                .map(|height| finite_nonneg(height - cross_edges));
-            let stretched_width = match stretched_height {
-                Some(height) if self.is_replaced(&style, child)? => {
-                    let is_drawn = self.control_kind(child).is_none();
-                    is_drawn.then(|| {
-                        self.replaced_size(child, &style, available_width, None, Some(height))
-                            .0
-                    })
-                }
-                Some(height) => match Shape::of(&style, available_width) {
-                    Some(shape) => Some(self.shaped_width(
-                        child,
-                        &style,
-                        shape,
-                        height,
-                        content.definite_height,
-                        available_width,
-                        depth + 1,
-                    )?),
-                    None => None,
-                },
-                None => None,
-            };
-            let content_main = if row {
-                match basis {
-                    Some(_) => None,
-                    None if stretched_width.is_some() => stretched_width,
-                    None => Some(self.intrinsic_width(child, available_width, depth + 1)?),
-                }
-            } else if basis.is_none() || needs_minimum && specified_main.is_none() {
-                let width = self.column_item_width(
-                    child,
-                    &style,
-                    container_style,
-                    (available_width - cross_edges).max(0.0),
-                    available_width,
-                    depth + 1,
-                )?;
-                Some(if self.is_replaced(&style, child)? {
-                    self.replaced_size(child, &style, available_width, width, None)
-                        .1
-                } else {
-                    self.measured_height(child, available_width, width, depth + 1)?
-                })
-            } else {
-                None
-            };
-            let min_main = if let Some(size) = min_size {
-                size
-            } else if !needs_minimum {
-                0.0
-            } else if row {
-                self.smallest_width(child, depth + 1)?
-                    .min(specified_main.unwrap_or(f32::INFINITY))
-                    .min(stretched_width.unwrap_or(f32::INFINITY))
-            } else {
-                content_main
-                    .filter(|_| specified_main.is_none())
-                    .unwrap_or(0.0)
-            };
-            let max_main = max_size.unwrap_or(f32::INFINITY);
-            let estimated_cross = if row {
-                0.0
-            } else {
-                self.intrinsic_width(child, available_width, depth + 1)? + cross_edges
-            };
-            out.push(FlexItem {
-                source: ItemSource::Element(child),
-                dom_order,
-                base_main: finite_extent(basis.or(content_main).unwrap_or(0.0)),
-                min_main: if min_size.is_some() {
-                    min_main
-                } else {
-                    min_main.min(max_main)
-                },
-                max_main,
-                final_main: 0.0,
-                grow: style.flex_grow.max(0.0),
-                shrink: style.flex_shrink.max(0.0),
-                order: style.order,
-                align_self: style.align_self,
+            let item = self.flex_item_for(
+                Source::Element(child),
                 style,
-                main_edges,
-                cross_edges,
-                estimated_cross: finite_nonneg(estimated_cross),
-            });
+                container_style,
+                content,
+                row,
+                available_width,
+                dom_order,
+                depth,
+            )?;
+            out.push(item);
             dom_order += 1;
         }
+        self.push_flex_pseudo(
+            parent_element,
+            PseudoKind::After,
+            container_style,
+            content,
+            row,
+            available_width,
+            &mut out,
+            &mut dom_order,
+            depth,
+        )?;
         Ok(out)
     }
 
-    /// Smallest content width of a flex item that does not shrink further.
-    fn smallest_width(&mut self, element: NodeId, depth: usize) -> Result<f32, LayoutError> {
-        let style = self.element_style(element)?;
-        if self.is_replaced(&style, element)? {
-            let edges = resolve_edges(&style, 0.0).horizontal_outer();
-            return Ok((self.outer_widths(element, depth)?.min - edges).max(0.0));
+    /// One flex item: an element, or a generated box of the container.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn flex_item_for(
+        &mut self,
+        source: Source,
+        style: ComputedStyle,
+        container_style: &ComputedStyle,
+        content: ContainingBlock,
+        row: bool,
+        available_width: f32,
+        dom_order: usize,
+        depth: usize,
+    ) -> Result<FlexItem, LayoutError> {
+        let edges = resolve_edges(&style, content.rect.width);
+        let main_edges = if row {
+            edges.horizontal_outer()
+        } else {
+            edges.vertical_outer()
+        };
+        let cross_edges = if row {
+            edges.vertical_outer()
+        } else {
+            edges.horizontal_outer()
+        };
+        let (specified_main, min_size, max_size) = if row {
+            let width = |size| content_width(&style, size, available_width);
+            (
+                width(&style.width),
+                width(&style.min_width),
+                width(&style.max_width),
+            )
+        } else {
+            let height =
+                |size| content_height(&style, size, content.definite_height, available_width);
+            (
+                height(&style.height),
+                height(&style.min_height),
+                height(&style.max_height),
+            )
+        };
+        let extra = box_sizing_extra(&style, available_width);
+        let basis = |size: f32| {
+            let extra = if row {
+                extra.horizontal()
+            } else {
+                extra.vertical()
+            };
+            Some(finite_nonneg(size - extra))
+        };
+        let container_main = if row {
+            Some(available_width)
+        } else {
+            content.definite_height
+        };
+        let basis = match &style.flex_basis {
+            FlexBasis::Px(value) => basis(*value),
+            FlexBasis::Percent(percent) => {
+                container_main.and_then(|main| basis(main * percent / 100.0))
+            }
+            FlexBasis::Calc(calc) => container_main.and_then(|main| basis(calc.resolve(main))),
+            FlexBasis::Content => None,
+            FlexBasis::Auto => specified_main,
+        };
+        // Unless it is told otherwise, an item is no smaller than its content.
+        let needs_minimum = min_size.is_none()
+            && if row {
+                style.overflow_x == Overflow::Visible
+            } else {
+                style.overflow_y == Overflow::Visible
+            };
+        // An item that is as high as the line has a width that fits its shape.
+        let is_stretched = row
+            && basis.is_none()
+            && container_style.flex_wrap == FlexWrap::NoWrap
+            && style.height == Size::Auto
+            && resolve_align(style.align_self, container_style.align_items) == AlignItems::Stretch;
+        let stretched_height = content
+            .definite_height
+            .filter(|_| is_stretched)
+            .map(|height| finite_nonneg(height - cross_edges));
+        let stretched_width = match stretched_height {
+            Some(height) if self.is_replaced_source(&style, source)? => {
+                let is_drawn = self.control_kind(source.node()).is_none();
+                is_drawn.then(|| {
+                    self.replaced_size(source.node(), &style, available_width, None, Some(height))
+                        .0
+                })
+            }
+            Some(height) => match Shape::of(&style, available_width) {
+                Some(shape) => Some(self.shaped_width_source(
+                    source,
+                    &style,
+                    shape,
+                    height,
+                    content.definite_height,
+                    available_width,
+                    depth + 1,
+                )?),
+                None => None,
+            },
+            None => None,
+        };
+        let content_main = if row {
+            match basis {
+                Some(_) => None,
+                None if stretched_width.is_some() => stretched_width,
+                None => Some(self.intrinsic_width_source(source, available_width, depth + 1)?),
+            }
+        } else if basis.is_none() || needs_minimum && specified_main.is_none() {
+            let width = self.column_item_width(
+                source,
+                &style,
+                container_style,
+                (available_width - cross_edges).max(0.0),
+                available_width,
+                depth + 1,
+            )?;
+            Some(if self.is_replaced_source(&style, source)? {
+                self.replaced_size(source.node(), &style, available_width, width, None)
+                    .1
+            } else {
+                self.measured_height_source(source, available_width, width, depth + 1)?
+            })
+        } else {
+            None
+        };
+        let min_main = if let Some(size) = min_size {
+            size
+        } else if !needs_minimum {
+            0.0
+        } else if row {
+            self.smallest_width(source, depth + 1)?
+                .min(specified_main.unwrap_or(f32::INFINITY))
+                .min(stretched_width.unwrap_or(f32::INFINITY))
+        } else {
+            content_main
+                .filter(|_| specified_main.is_none())
+                .unwrap_or(0.0)
+        };
+        let max_main = max_size.unwrap_or(f32::INFINITY);
+        let estimated_cross = if row {
+            0.0
+        } else {
+            self.intrinsic_width_source(source, available_width, depth + 1)? + cross_edges
+        };
+        Ok(FlexItem {
+            source: ItemSource::from_source(source),
+            dom_order,
+            base_main: finite_extent(basis.or(content_main).unwrap_or(0.0)),
+            min_main: if min_size.is_some() {
+                min_main
+            } else {
+                min_main.min(max_main)
+            },
+            max_main,
+            final_main: 0.0,
+            grow: style.flex_grow.max(0.0),
+            shrink: style.flex_shrink.max(0.0),
+            order: style.order,
+            align_self: style.align_self,
+            style,
+            main_edges,
+            cross_edges,
+            estimated_cross: finite_nonneg(estimated_cross),
+        })
+    }
+
+    /// A generated box of a flex container as a flex item, if it has one.
+    #[allow(clippy::too_many_arguments)]
+    fn push_flex_pseudo(
+        &mut self,
+        parent: NodeId,
+        kind: PseudoKind,
+        container_style: &ComputedStyle,
+        content: ContainingBlock,
+        row: bool,
+        available_width: f32,
+        out: &mut Vec<FlexItem>,
+        dom_order: &mut usize,
+        depth: usize,
+    ) -> Result<(), LayoutError> {
+        let Some(style) = self.pseudo_style_of(parent, kind) else {
+            return Ok(());
+        };
+        let source = Source::Pseudo {
+            owner: parent,
+            kind,
+        };
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            self.pending_out_of_flow.push(OutOfFlow::new(source));
+            return Ok(());
         }
-        Ok(self.content_widths(element, depth)?.min)
+        let item = self.flex_item_for(
+            source,
+            style,
+            container_style,
+            content,
+            row,
+            available_width,
+            *dom_order,
+            depth,
+        )?;
+        out.push(item);
+        *dom_order += 1;
+        Ok(())
+    }
+
+    /// Smallest content width of a flex item that does not shrink further.
+    fn smallest_width(&mut self, source: Source, depth: usize) -> Result<f32, LayoutError> {
+        let style = self.style_of(source)?;
+        if self.is_replaced_source(&style, source)? {
+            let edges = resolve_edges(&style, 0.0).horizontal_outer();
+            return Ok((self.outer_widths_source(source, depth)?.min - edges).max(0.0));
+        }
+        Ok(self.content_widths_source(source, depth)?.min)
     }
 
     /// Content width of an item in a column, or `None` if its own `width` counts.
     /// `space` is the width it has without its edges.
     fn column_item_width(
         &mut self,
-        element: NodeId,
+        source: Source,
         style: &ComputedStyle,
         container_style: &ComputedStyle,
         space: f32,
@@ -1557,7 +1979,7 @@ impl<'a> Builder<'a> {
         if resolve_align(style.align_self, container_style.align_items) == AlignItems::Stretch {
             return Ok(Some(space));
         }
-        let width = self.intrinsic_width(element, container_width, depth)?;
+        let width = self.intrinsic_width_source(source, container_width, depth)?;
         Ok(Some(width.min(space)))
     }
 
@@ -1570,26 +1992,63 @@ impl<'a> Builder<'a> {
     ) -> Result<f32, LayoutError> {
         let style = &item.style;
         let width = item.final_main;
-        let element = match &item.source {
-            ItemSource::Element(element) => *element,
+        let source = match &item.source {
             ItemSource::Text { owner, text } => {
                 return self.text_height(*owner, text, width, style, depth);
             }
+            other => other.as_source().ok_or(LayoutError::InvalidGeometry)?,
         };
         let basis = content.definite_height;
         let container_width = content.rect.width;
         let height =
             if let Some(height) = content_height(style, &style.height, basis, container_width) {
                 height
-            } else if self.is_replaced(style, element)? {
+            } else if self.is_replaced_source(style, source)? {
                 // An image that grew or shrank changes its height as well.
-                self.replaced_size(element, style, container_width, Some(width), None)
+                self.replaced_size(source.node(), style, container_width, Some(width), None)
                     .1
             } else {
-                self.measured_height(element, container_width, Some(width), depth)?
+                self.measured_height_source(source, container_width, Some(width), depth)?
             };
         let height = limit_height(height, style, basis, container_width);
         Ok(finite_nonneg(height + item.cross_edges))
+    }
+
+    /// A generated box of a grid container as a grid item, if it has one.
+    fn pseudo_grid_entry(
+        &mut self,
+        parent: NodeId,
+        kind: PseudoKind,
+        available_width: f32,
+        depth: usize,
+    ) -> Result<Option<(ItemSource, ComputedStyle, ContentWidths)>, LayoutError> {
+        let Some(style) = self.pseudo_style_of(parent, kind) else {
+            return Ok(None);
+        };
+        let source = Source::Pseudo {
+            owner: parent,
+            kind,
+        };
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            self.pending_out_of_flow.push(OutOfFlow::new(source));
+            return Ok(None);
+        }
+        let edges = resolve_edges(&style, available_width);
+        let max =
+            self.intrinsic_width_source(source, available_width, depth)? + edges.horizontal_outer();
+        let min = if style.overflow_x == Overflow::Visible {
+            self.outer_widths_source(source, depth)?.min.min(max)
+        } else {
+            0.0
+        };
+        Ok(Some((
+            ItemSource::Pseudo {
+                owner: parent,
+                kind,
+            },
+            style,
+            ContentWidths { min, max },
+        )))
     }
 
     fn layout_grid_children(
@@ -1605,6 +2064,14 @@ impl<'a> Builder<'a> {
         }
         let children: Vec<NodeId> = self.document.node(parent_element)?.children().to_vec();
         let mut elements: Vec<(ItemSource, ComputedStyle, ContentWidths)> = Vec::new();
+        if let Some(entry) = self.pseudo_grid_entry(
+            parent_element,
+            PseudoKind::Before,
+            content.rect.width,
+            depth + 1,
+        )? {
+            elements.push(entry);
+        }
         let first_left_out = self.pending_out_of_flow.len();
         for child in children {
             let node = self.document.node(child)?;
@@ -1629,7 +2096,8 @@ impl<'a> Builder<'a> {
                 continue;
             }
             if matches!(child_style.position, Position::Absolute | Position::Fixed) {
-                self.pending_out_of_flow.push(OutOfFlow::new(child));
+                self.pending_out_of_flow
+                    .push(OutOfFlow::new(Source::Element(child)));
                 continue;
             }
             let edges = resolve_edges(&child_style, content.rect.width);
@@ -1645,6 +2113,14 @@ impl<'a> Builder<'a> {
                 child_style,
                 ContentWidths { min, max },
             ));
+        }
+        if let Some(entry) = self.pseudo_grid_entry(
+            parent_element,
+            PseudoKind::After,
+            content.rect.width,
+            depth + 1,
+        )? {
+            elements.push(entry);
         }
         let to_right = f32::from(u8::from(style.direction.is_rtl()));
         self.align_left_out(first_left_out, parent, style.align_items, |cross| {
@@ -1716,8 +2192,9 @@ impl<'a> Builder<'a> {
                 ItemSource::Text { owner, text } => {
                     self.text_height(*owner, text, column_width, &item.style, depth + 1)?
                 }
-                ItemSource::Element(element) => {
-                    let (element, style) = (*element, &item.style);
+                other => {
+                    let source = other.as_source().ok_or(LayoutError::InvalidGeometry)?;
+                    let style = &item.style;
                     let edges = resolve_edges(style, column_width);
                     let space = (column_width - edges.horizontal_outer()).max(0.0);
                     let basis = content.definite_height;
@@ -1725,15 +2202,15 @@ impl<'a> Builder<'a> {
                         content_height(style, &style.height, basis, column_width)
                     {
                         height
-                    } else if self.is_replaced(style, element)? {
+                    } else if self.is_replaced_source(style, source)? {
                         let width = self
-                            .intrinsic_width(element, column_width, depth + 1)?
+                            .intrinsic_width_source(source, column_width, depth + 1)?
                             .min(space);
-                        self.replaced_size(element, style, column_width, Some(width), None)
+                        self.replaced_size(source.node(), style, column_width, Some(width), None)
                             .1
                     } else {
                         let width = (style.width == Size::Auto).then_some(space);
-                        self.measured_height(element, column_width, width, depth + 1)?
+                        self.measured_height_source(source, column_width, width, depth + 1)?
                     };
                     limit_height(height, style, basis, column_width) + edges.vertical_outer()
                 }
@@ -1778,7 +2255,7 @@ impl<'a> Builder<'a> {
                     };
                     let replaced = match &item.source {
                         ItemSource::Element(element) => self.is_replaced(&item.style, *element)?,
-                        ItemSource::Text { .. } => false,
+                        ItemSource::Pseudo { .. } | ItemSource::Text { .. } => false,
                     };
                     // There is no justify-items support yet, so grid items with
                     // an automatic width always stretch to their column. Images
@@ -1794,7 +2271,7 @@ impl<'a> Builder<'a> {
                                 ItemSource::Text { text, .. } => {
                                     self.measure(text, &item.style).width
                                 }
-                                ItemSource::Element(_) => 0.0,
+                                ItemSource::Element(_) | ItemSource::Pseudo { .. } => 0.0,
                             };
                             Some(metrics.min(available_width))
                         }
@@ -1802,11 +2279,12 @@ impl<'a> Builder<'a> {
                         if stretch_horizontal {
                             Some(available_width)
                         } else {
-                            let ItemSource::Element(element) = &item.source else {
-                                return Err(LayoutError::InvalidGeometry);
-                            };
+                            let source = item
+                                .source
+                                .as_source()
+                                .ok_or(LayoutError::InvalidGeometry)?;
                             Some(
-                                self.intrinsic_width(*element, column_width, depth + 1)?
+                                self.intrinsic_width_source(source, column_width, depth + 1)?
                                     .min(available_width),
                             )
                         }
@@ -1845,14 +2323,20 @@ impl<'a> Builder<'a> {
                             }
                             child
                         }
-                        ItemSource::Element(element) => self.layout_element(
-                            *element,
-                            ContainingBlock::new(area, Some(row_height)),
-                            Point::default(),
-                            forced_width,
-                            forced_height,
-                            depth + 1,
-                        )?,
+                        ItemSource::Element(_) | ItemSource::Pseudo { .. } => {
+                            let source = item
+                                .source
+                                .as_source()
+                                .ok_or(LayoutError::InvalidGeometry)?;
+                            self.layout_subject(
+                                source,
+                                ContainingBlock::new(area, Some(row_height)),
+                                Point::default(),
+                                forced_width,
+                                forced_height,
+                                depth + 1,
+                            )?
+                        }
                     };
                     let child_box = self.box_ref(child)?;
                     let outer_height = child_box.outer_height();
@@ -2050,16 +2534,16 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn intrinsic_width(
+    fn intrinsic_width_source(
         &mut self,
-        element: NodeId,
+        source: Source,
         available: f32,
         depth: usize,
     ) -> Result<f32, LayoutError> {
         if depth > self.limits.max_depth {
             return Err(LayoutError::LimitExceeded("intrinsic width depth"));
         }
-        let style = self.element_style(element)?;
+        let style = self.style_of(source)?;
         if style.display == Display::None {
             return Ok(0.0);
         }
@@ -2067,26 +2551,38 @@ impl<'a> Builder<'a> {
         if let Some(width) = content_width(&style, &style.width, available).filter(|_| !is_table) {
             return Ok(limit_width(width, &style, available));
         }
-        if self.is_replaced(&style, element)? {
-            return Ok(self.replaced_size(element, &style, available, None, None).0);
+        if self.is_replaced_source(&style, source)? {
+            return Ok(self
+                .replaced_size(source.node(), &style, available, None, None)
+                .0);
         }
         if let Some(shape) = Shape::of(&style, available)
             && let Some(height) = content_height(&style, &style.height, None, available)
         {
             let width =
-                self.shaped_width(element, &style, shape, height, None, available, depth)?;
+                self.shaped_width_source(source, &style, shape, height, None, available, depth)?;
             return Ok(limit_width(width, &style, available));
         }
-        let widths = self.content_widths(element, depth)?;
+        let widths = self.content_widths_source(source, depth)?;
         Ok(limit_width(widths.max, &style, available))
+    }
+
+    /// The width an element wants at most: see [`Self::intrinsic_width_source`].
+    fn intrinsic_width(
+        &mut self,
+        element: NodeId,
+        available: f32,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
+        self.intrinsic_width_source(Source::Element(element), available, depth)
     }
 
     /// The content width that follows from the content height of a box with an
     /// `aspect-ratio`.
     #[allow(clippy::too_many_arguments)]
-    fn shaped_width(
+    fn shaped_width_source(
         &mut self,
-        element: NodeId,
+        source: Source,
         style: &ComputedStyle,
         shape: Shape,
         height: f32,
@@ -2099,20 +2595,43 @@ impl<'a> Builder<'a> {
             return Ok(width);
         }
         // Unless it is told otherwise, a shape is no smaller than its content.
-        Ok(width.max(self.content_widths(element, depth)?.min))
+        Ok(width.max(self.content_widths_source(source, depth)?.min))
+    }
+
+    /// The width that follows from a height: see [`Self::shaped_width_source`].
+    #[allow(clippy::too_many_arguments)]
+    fn shaped_width(
+        &mut self,
+        element: NodeId,
+        style: &ComputedStyle,
+        shape: Shape,
+        height: f32,
+        height_basis: Option<f32>,
+        width_basis: f32,
+        depth: usize,
+    ) -> Result<f32, LayoutError> {
+        self.shaped_width_source(
+            Source::Element(element),
+            style,
+            shape,
+            height,
+            height_basis,
+            width_basis,
+            depth,
+        )
     }
 
     /// The content height of an element, found by laying it out and discarding
     /// the result.
-    fn measured_height(
+    fn measured_height_source(
         &mut self,
-        element: NodeId,
+        source: Source,
         container_width: f32,
         forced_width: Option<f32>,
         depth: usize,
     ) -> Result<f32, LayoutError> {
         let key = (
-            element,
+            source,
             container_width.to_bits(),
             forced_width.map(f32::to_bits),
         );
@@ -2120,15 +2639,15 @@ impl<'a> Builder<'a> {
             return Ok(*height);
         }
         let height = self.measure_layout(|builder| {
-            let id = builder.layout_element(
-                element,
+            let id = builder.layout_subject(
+                source,
                 ContainingBlock::new(Rect::new(0.0, 0.0, container_width, 0.0), None),
                 Point::default(),
                 forced_width,
                 None,
                 depth + 1,
             )?;
-            let style = builder.element_style(element)?;
+            let style = builder.style_of(source)?;
             let edges = resolve_edges(&style, container_width);
             Ok(builder.box_ref(id)?.rect.height
                 - edges.border.vertical()
@@ -2154,6 +2673,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Run a part of the layout for its height and undo its effects.
+    #[inline(always)]
     fn measure_layout(
         &mut self,
         layout: impl FnOnce(&mut Self) -> Result<f32, LayoutError>,
@@ -2186,6 +2706,18 @@ impl<'a> Builder<'a> {
         self.text_fragments = text_fragments;
         self.inline_items = inline_items;
         Ok(height)
+    }
+
+    /// Whether a box is replaced: elements can be, generated boxes are not.
+    fn is_replaced_source(
+        &self,
+        style: &ComputedStyle,
+        source: Source,
+    ) -> Result<bool, LayoutError> {
+        match source {
+            Source::Element(node) => self.is_replaced(style, node),
+            Source::Pseudo { .. } => Ok(false),
+        }
     }
 
     fn is_replaced(&self, style: &ComputedStyle, element: NodeId) -> Result<bool, LayoutError> {
@@ -2316,7 +2848,7 @@ impl<'a> Builder<'a> {
     /// and last block children, so that they collapse.
     fn open_edges(
         &self,
-        element: NodeId,
+        source: Source,
         style: &ComputedStyle,
         width_basis: f32,
     ) -> Result<(bool, bool), LayoutError> {
@@ -2325,13 +2857,17 @@ impl<'a> Builder<'a> {
             && style.float == Float::None
             && style.overflow_x == Overflow::Visible
             && style.overflow_y == Overflow::Visible
-            && !self.is_replaced(style, element)?;
+            && !self.is_replaced_source(style, source)?;
         // The root element, and flex and grid items, keep margins inside.
-        let parent_style = self
-            .document
-            .node(element)?
-            .parent()
-            .and_then(|parent| self.styles.get(parent));
+        let parent_style = match source {
+            Source::Element(node) => self
+                .document
+                .node(node)?
+                .parent()
+                .and_then(|parent| self.styles.get(parent)),
+            // A generated box belongs to its element.
+            Source::Pseudo { owner, .. } => self.styles.get(owner),
+        };
         let isolated = parent_style.is_none_or(|parent| {
             matches!(
                 parent.display,
@@ -2356,32 +2892,43 @@ impl<'a> Builder<'a> {
     /// the container width of the first request, which can be an ancestor's.
     fn collapsed_margins(
         &mut self,
-        element: NodeId,
+        source: Source,
         width_basis: f32,
         depth: usize,
     ) -> Result<CollapsedMargins, LayoutError> {
-        if let Some(margins) = self.collapsed_margins.get(&element) {
+        if let Some(margins) = self.collapsed_margins.get(&source) {
             return Ok(*margins);
         }
         if depth > self.limits.max_depth {
             return Err(LayoutError::LimitExceeded("margin collapsing depth"));
         }
-        let style = self.element_style(element)?;
+        let style = self.style_of(source)?;
         let mut margins = CollapsedMargins {
             top: resolve_margin_value(&style.margin_top, width_basis),
             bottom: resolve_margin_value(&style.margin_bottom, width_basis),
             through: false,
         };
-        let (top_open, bottom_open) = self.open_edges(element, &style, width_basis)?;
+        let (top_open, bottom_open) = self.open_edges(source, &style, width_basis)?;
         if top_open || bottom_open {
             let mut children = Vec::new();
-            self.collect_flow_children(element, false, depth + 1, &mut children)?;
+            match source {
+                Source::Element(node) => {
+                    self.collect_flow_children(node, false, depth + 1, &mut children)?;
+                }
+                // A generated box holds only its text, so its margins meet
+                // nothing inside.
+                Source::Pseudo { owner, kind } => {
+                    if is_visible(&self.pseudo_text(owner, kind), style.white_space) {
+                        children.push(FlowChild::Inline);
+                    }
+                }
+            }
             let mut only_empty_children = true;
             // The margins of an element that is moved below a floating box do not
             // meet those of its parent.
             let first_float = children.iter().position(|child| *child == FlowChild::Float);
-            let is_cleared = |builder: &Self, index: usize, child: NodeId| {
-                let style = builder.element_style(child)?;
+            let is_cleared = |builder: &Self, index: usize, child: Source| {
+                let style = builder.style_of(child)?;
                 Ok::<_, LayoutError>(
                     style.clear != Clear::None && first_float.is_some_and(|float| float < index),
                 )
@@ -2424,8 +2971,47 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        self.collapsed_margins.insert(element, margins);
+        self.collapsed_margins.insert(source, margins);
         Ok(margins)
+    }
+
+    /// The kind of a generated box of `parent` for margin collapsing.
+    fn flow_child_pseudo(
+        &self,
+        parent: NodeId,
+        kind: PseudoKind,
+        inside_inline: bool,
+        out: &mut Vec<FlowChild>,
+    ) -> Result<(), LayoutError> {
+        let Some(style) = self.pseudo_style_of(parent, kind) else {
+            return Ok(());
+        };
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            return Ok(());
+        }
+        let source = Source::Pseudo {
+            owner: parent,
+            kind,
+        };
+        let found = if style.float != Float::None {
+            FlowChild::Float
+        } else if style.display == Display::Inline {
+            if self.has_inline_edges(&style) {
+                out.push(FlowChild::Inline);
+            }
+            FlowChild::Inline
+        } else if style.display == Display::Contents
+            || inside_inline
+            || is_inline_display(style.display)
+        {
+            FlowChild::Inline
+        } else {
+            FlowChild::Block(source)
+        };
+        if found != FlowChild::Inline || out.last() != Some(&FlowChild::Inline) {
+            out.push(found);
+        }
+        Ok(())
     }
 
     /// List the in-flow children like [`Self::collect_flow_items`], leaving out
@@ -2440,6 +3026,7 @@ impl<'a> Builder<'a> {
         if depth > self.limits.max_depth {
             return Err(LayoutError::LimitExceeded("inline collection depth"));
         }
+        self.flow_child_pseudo(parent, PseudoKind::Before, inside_inline, out)?;
         for &child in self.document.node(parent)?.children() {
             let found = match self.document.node(child)?.kind() {
                 NodeKind::Text(text)
@@ -2471,7 +3058,7 @@ impl<'a> Builder<'a> {
                     } else if inside_inline || is_inline_display(style.display) {
                         FlowChild::Inline
                     } else {
-                        FlowChild::Block(child)
+                        FlowChild::Block(Source::Element(child))
                     }
                 }
                 _ => continue,
@@ -2480,6 +3067,7 @@ impl<'a> Builder<'a> {
                 out.push(found);
             }
         }
+        self.flow_child_pseudo(parent, PseudoKind::After, inside_inline, out)?;
         Ok(())
     }
 

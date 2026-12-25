@@ -21,10 +21,10 @@ pub mod engine;
 
 pub use computed::{
     AlignItems, AlignSelf, AspectRatio, BorderCollapse, BorderSpacing, BorderStyle, BoxSizing,
-    Clear, ComputedStyle, ContentSize, Direction, Display, FlexBasis, FlexDirection, FlexWrap,
-    Float, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight, ListStyleType,
-    MarginValue, ObjectFit, Overflow, PaddingValue, Position, Size, TextAlign, TextDecorationLine,
-    TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
+    Clear, ComputedStyle, ContentPart, ContentSize, Direction, Display, FlexBasis, FlexDirection,
+    FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate, JustifyContent, LineHeight,
+    ListStyleType, MarginValue, ObjectFit, Overflow, PaddingValue, Position, PseudoKind, Size,
+    TextAlign, TextDecorationLine, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
 };
 pub use engine::{StyleEngine, StyledDocument};
 pub use gradient::{Gradient, GradientShape, GradientSize, GradientStop};

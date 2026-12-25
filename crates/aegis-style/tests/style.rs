@@ -5,7 +5,8 @@ use aegis_style::{
     AlignItems, AlignSelf, BorderStyle, BoxArea, BoxSizing, Clear, ComputedStyle, Direction,
     Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, GridAutoFlow, GridTemplate,
     ImageRepeat, ImageSize, JustifyContent, LineHeight, ListStyleType, MarginValue, Overflow,
-    PaddingValue, Size, StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign, WhiteSpace,
+    PaddingValue, PseudoKind, Size, StyleEngine, TextAlign, TrackSize, UnicodeBidi, VerticalAlign,
+    WhiteSpace,
 };
 
 fn parse(html: &str) -> Document {
@@ -1640,4 +1641,54 @@ fn corners_and_shadows_are_parsed_and_serialized() {
     ] {
         assert_eq!(value(css, "box-shadow"), expected, "{css}");
     }
+}
+
+#[test]
+fn generated_boxes_get_their_own_styles() {
+    let document = parse("<div id=a data-x='Q'>text</div><span id=b></span>");
+    let mut engine = StyleEngine::new();
+    engine.add_author_css(
+        "#a { color: rgb(1, 2, 3); font-size: 10px; content: 'own' } \
+         #a::before { content: '[' attr(data-x) \"-\" attr(missing, 'none') ']'; \
+         color: rgb(9, 8, 7) } \
+         #a::after { content: open-quote 'x' close-quote } \
+         #b::before { content: none } \
+         #b::after { display: block }",
+    );
+    let styles = engine.compute_styles(&document).expect("styles");
+
+    let a = by_id(&document, "a");
+    let before = styles
+        .pseudo_style(a, PseudoKind::Before)
+        .expect("before box");
+    assert_eq!(
+        before.css_value("content", None).expect("content"),
+        "\"[\" attr(data-x) \"-\" attr(missing, \"none\") \"]\""
+    );
+    assert_eq!(
+        before.css_value("color", None).expect("color"),
+        "rgb(9, 8, 7)"
+    );
+    // Inherited from the element it belongs to.
+    assert_eq!(
+        before.css_value("font-size", None).expect("font-size"),
+        "10px"
+    );
+    let after = styles
+        .pseudo_style(a, PseudoKind::After)
+        .expect("after box");
+    assert_eq!(
+        after.css_value("content", None).expect("content"),
+        "open-quote \"x\" close-quote"
+    );
+
+    // The element reports its own `content` but gains no box from it.
+    let own = styles.get(a).expect("element style");
+    assert_eq!(own.css_value("content", None).expect("content"), "\"own\"");
+
+    // `content: none` and a missing `content` generate no box.
+    let b = by_id(&document, "b");
+    assert!(styles.pseudo_style(b, PseudoKind::Before).is_none());
+    assert!(styles.pseudo_style(b, PseudoKind::After).is_none());
+    assert_eq!(own.css_value("display", None).expect("display"), "block");
 }

@@ -1,7 +1,6 @@
 //! Lines of text, atomic inline boxes, and boxes of inline elements.
 
 use aegis_core::{Point, Rect};
-use aegis_dom::NodeId;
 use aegis_style::{ComputedStyle, Size, TextAlign, UnicodeBidi};
 use unicode_bidi::{BidiInfo, Level};
 
@@ -11,8 +10,8 @@ use super::controls::LinePlace;
 use super::floats::FloatingBox;
 use super::white_space::{Piece, expand_item_tabs, pieces};
 use super::{
-    Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, finite_nonneg, is_inline_display,
-    resolve_edges,
+    Builder, ContainingBlock, EPSILON, FlowItem, ResolvedEdges, Source, finite_nonneg,
+    is_inline_display, resolve_edges,
 };
 use crate::error::LayoutError;
 use crate::text::TextMetrics;
@@ -21,7 +20,7 @@ use crate::tree::{BoxKind, LayoutBoxId};
 /// An inline element.
 #[derive(Clone, Copy)]
 struct InlineElement {
-    element: NodeId,
+    source: Source,
     edges: ResolvedEdges,
     /// Whether it starts on the right.
     rtl: bool,
@@ -66,7 +65,7 @@ struct Opening {
 /// Something on a line, in the order of the document.
 enum InlineFrag {
     Text {
-        owner: NodeId,
+        source: Source,
         text: String,
         level: Level,
         width: f32,
@@ -280,7 +279,7 @@ struct LineLeaf {
 
 enum LeafContent {
     Text {
-        owner: NodeId,
+        source: Source,
         text: String,
         height: f32,
         ascent: f32,
@@ -334,7 +333,7 @@ impl LineContent {
             let parent = open.last().map(|&(element, _)| element);
             let (leaf, level, width) = match frag {
                 InlineFrag::Text {
-                    owner,
+                    source,
                     text,
                     level,
                     width,
@@ -342,7 +341,7 @@ impl LineContent {
                     ascent,
                 } => {
                     let text = LeafContent::Text {
-                        owner,
+                        source,
                         text,
                         height,
                         ascent,
@@ -487,11 +486,11 @@ impl Builder<'_> {
             let next = &items[index + 1..];
             match item {
                 FlowItem::Text {
-                    owner,
+                    source,
                     text,
                     white_space,
                 } => {
-                    let style = self.element_style(*owner)?;
+                    let style = self.style_of(*source)?;
                     let space_width = self.measure(" ", &style).width;
                     let wraps = white_space.wraps();
                     let pieces = pieces(bidi.text(index, text), *white_space);
@@ -529,10 +528,10 @@ impl Builder<'_> {
                             // It sticks out at the end of a line that is full.
                             self.make_room(&mut run, None)?;
                             let metrics = self.measure(text, &style);
-                            self.push_text(&mut run, *owner, &style, &word, metrics);
+                            self.push_text(&mut run, *source, &style, &word, metrics);
                             run.breaks.add_space(true);
                         } else {
-                            self.push_inline_word(&mut run, *owner, &style, &word, next)?;
+                            self.push_inline_word(&mut run, *source, &style, &word, next)?;
                         }
                     }
                 }
@@ -549,8 +548,8 @@ impl Builder<'_> {
                         self.fit_line(&mut run);
                     }
                 }
-                FlowItem::Float { element } => {
-                    let float = self.layout_float(*element, content, parent_style, depth + 1)?;
+                FlowItem::Float { source } => {
+                    let float = self.layout_float(*source, content, parent_style, depth + 1)?;
                     let used = run.line.used + run.width_before() + float.width;
                     let fits = !run.line.has_items || used <= run.available + EPSILON;
                     if run.floats.is_empty() && fits {
@@ -560,10 +559,10 @@ impl Builder<'_> {
                         run.floats.push(float);
                     }
                 }
-                FlowItem::OutOfFlow { element } => {
+                FlowItem::OutOfFlow { source } => {
                     let y = run.line.y;
-                    let left_out = self.leave_out(parent, *element, content, parent_style, y)?;
-                    if is_inline_display(self.element_style(*element)?.display) {
+                    let left_out = self.leave_out(parent, *source, content, parent_style, y)?;
+                    if is_inline_display(self.style_of(*source)?.display) {
                         let before = run.width_before();
                         let before = if bidi.rtl { -before } else { before };
                         run.line.frags.push(InlineFrag::LeftOut {
@@ -577,11 +576,11 @@ impl Builder<'_> {
                         run.blocks.push(left_out);
                     }
                 }
-                FlowItem::InlineStart { element, .. } => {
-                    let style = self.element_style(*element)?;
+                FlowItem::InlineStart { source, .. } => {
+                    let style = self.style_of(*source)?;
                     let edges = resolve_edges(&style, run.full_width());
                     run.start_element(InlineElement {
-                        element: *element,
+                        source: *source,
                         edges,
                         rtl: style.direction.is_rtl(),
                         isolated: matches!(
@@ -594,9 +593,9 @@ impl Builder<'_> {
                     });
                 }
                 FlowItem::InlineEnd { has_edges } => run.end_element(*has_edges),
-                FlowItem::Atomic { element } | FlowItem::Element { element } => {
+                FlowItem::Atomic { source } | FlowItem::Element { source } => {
                     let level = bidi.level(index, 0);
-                    self.push_atomic(&mut run, *element, level, next, depth)?;
+                    self.push_atomic(&mut run, *source, level, next, depth)?;
                 }
             }
         }
@@ -607,21 +606,22 @@ impl Builder<'_> {
     fn push_atomic(
         &mut self,
         run: &mut InlineRun<'_>,
-        element: NodeId,
+        source: Source,
         level: Level,
         next: &[FlowItem],
         depth: usize,
     ) -> Result<(), LayoutError> {
-        let style = self.element_style(element)?;
-        let forced_width = if style.width == Size::Auto && !self.is_replaced(&style, element)? {
-            let available = run.full_width();
-            let width = self.intrinsic_width(element, available, depth + 1)?;
-            Some(width.min(available))
-        } else {
-            None
-        };
-        let child = self.layout_element(
-            element,
+        let style = self.style_of(source)?;
+        let forced_width =
+            if style.width == Size::Auto && !self.is_replaced_source(&style, source)? {
+                let available = run.full_width();
+                let width = self.intrinsic_width_source(source, available, depth + 1)?;
+                Some(width.min(available))
+            } else {
+                None
+            };
+        let child = self.layout_subject(
+            source,
             run.content,
             Point::default(),
             forced_width,
@@ -633,7 +633,7 @@ impl Builder<'_> {
         let outer_height = child_box.outer_height();
         let (place, descent) = self.line_place(child, &style, run.parent_style)?;
 
-        let wraps = match self.document.node(element)?.parent() {
+        let wraps = match self.document.node(source.node())?.parent() {
             Some(parent) => self
                 .styles
                 .get(parent)
@@ -700,10 +700,10 @@ impl Builder<'_> {
         let mut started: Vec<f32> = Vec::new();
         for item in next {
             match item {
-                FlowItem::InlineStart { element, .. } => {
-                    let style = self.element_style(*element)?;
+                FlowItem::InlineStart { source, .. } => {
+                    let style = self.style_of(*source)?;
                     let inline = InlineElement {
-                        element: *element,
+                        source: *source,
                         edges: resolve_edges(&style, run.full_width()),
                         rtl: style.direction.is_rtl(),
                         isolated: None,
@@ -718,11 +718,11 @@ impl Builder<'_> {
                     });
                 }
                 FlowItem::Text {
-                    owner,
+                    source,
                     text,
                     white_space,
                 } => {
-                    let style = self.element_style(*owner)?;
+                    let style = self.style_of(*source)?;
                     let wraps = white_space.wraps();
                     for (_, piece) in pieces(text, *white_space) {
                         let text = match piece {
@@ -786,7 +786,7 @@ impl Builder<'_> {
     fn push_inline_word(
         &mut self,
         run: &mut InlineRun<'_>,
-        owner: NodeId,
+        source: Source,
         style: &ComputedStyle,
         word: &InlineWord<'_>,
         next: &[FlowItem],
@@ -797,9 +797,9 @@ impl Builder<'_> {
             self.needed_width(run, metrics.width, ends, word.wraps, word.trailing, next)?;
         self.make_room(run, needed)?;
         if word.wraps && metrics.width > run.available + EPSILON {
-            self.push_split_word(run, owner, style, word)?;
+            self.push_split_word(run, source, style, word)?;
         } else {
-            self.push_text(run, owner, style, word, metrics);
+            self.push_text(run, source, style, word, metrics);
         }
         run.breaks.add_text(ends.1, word.wraps);
         Ok(())
@@ -809,7 +809,7 @@ impl Builder<'_> {
     fn push_text(
         &self,
         run: &mut InlineRun<'_>,
-        owner: NodeId,
+        source: Source,
         style: &ComputedStyle,
         word: &InlineWord<'_>,
         metrics: TextMetrics,
@@ -840,7 +840,14 @@ impl Builder<'_> {
                 run.line.used += metrics.width;
                 continue;
             }
-            push_text_frag(&mut run.line, owner, part.to_owned(), level, metrics, style);
+            push_text_frag(
+                &mut run.line,
+                source,
+                part.to_owned(),
+                level,
+                metrics,
+                style,
+            );
         }
     }
 
@@ -848,7 +855,7 @@ impl Builder<'_> {
     fn push_split_word(
         &mut self,
         run: &mut InlineRun<'_>,
-        owner: NodeId,
+        source: Source,
         style: &ComputedStyle,
         word: &InlineWord<'_>,
     ) -> Result<(), LayoutError> {
@@ -874,7 +881,7 @@ impl Builder<'_> {
                 wraps: true,
                 trailing: 0.0,
             };
-            self.push_text(run, owner, style, &chunk, self.measure(text, style));
+            self.push_text(run, source, style, &chunk, self.measure(text, style));
             start = end;
             if start < word.text.len() {
                 self.finish_inline_line(run)?;
@@ -1015,7 +1022,8 @@ impl Builder<'_> {
             }
             for &index in &path[shared..] {
                 let element = &elements[index];
-                let box_id = self.alloc_box(BoxKind::Inline, Some(element.inline.element))?;
+                let box_id = self.alloc_box(BoxKind::Inline, Some(element.inline.source.node()))?;
+                self.box_mut(box_id)?.pseudo = element.inline.source.pseudo();
                 let parent = parts.last().map_or(line_id, |part| part.box_id);
                 self.box_mut(parent)?.children.push(box_id);
                 let left_edge = element.first_position == position && element.has_left_edge();
@@ -1032,7 +1040,7 @@ impl Builder<'_> {
 
             let child = match content {
                 LeafContent::Text {
-                    owner,
+                    source,
                     text,
                     height,
                     ascent,
@@ -1043,7 +1051,7 @@ impl Builder<'_> {
                         finite_nonneg(width),
                         finite_nonneg(height),
                     );
-                    let id = self.text_box(owner, text, rect, baseline)?;
+                    let id = self.text_box(source, text, rect, baseline)?;
                     self.box_mut(id)?.rtl = levels[index].is_rtl();
                     Some(id)
                 }
@@ -1078,7 +1086,7 @@ impl Builder<'_> {
 
     fn text_box(
         &mut self,
-        owner: NodeId,
+        source: Source,
         text: String,
         rect: Rect,
         baseline: f32,
@@ -1087,8 +1095,9 @@ impl Builder<'_> {
             return Err(LayoutError::LimitExceeded("text fragment count"));
         }
         self.text_fragments += 1;
-        let id = self.alloc_box(BoxKind::Text, Some(owner))?;
+        let id = self.alloc_box(BoxKind::Text, Some(source.node()))?;
         let text_box = self.box_mut(id)?;
+        text_box.pseudo = source.pseudo();
         text_box.rect = rect;
         text_box.content_rect = rect;
         text_box.text = Some(text);
@@ -1110,7 +1119,7 @@ impl Builder<'_> {
         x: &mut f32,
         baseline: f32,
     ) -> Result<(), LayoutError> {
-        let style = self.element_style(element.inline.element)?;
+        let style = self.style_of(element.inline.source)?;
         let metrics = self.measure("", &style);
         let mut edges = element.inline.edges;
         let right_edge = element.last_position < position && element.has_right_edge();
@@ -1161,7 +1170,7 @@ impl Builder<'_> {
 
 fn push_text_frag(
     line: &mut InlineLine,
-    owner: NodeId,
+    source: Source,
     text: String,
     level: Level,
     metrics: TextMetrics,
@@ -1172,7 +1181,7 @@ fn push_text_frag(
         .max(metrics.ascent + metrics.descent)
         .max(style.font_size.max(0.0));
     line.frags.push(InlineFrag::Text {
-        owner,
+        source,
         text,
         level,
         width: metrics.width,

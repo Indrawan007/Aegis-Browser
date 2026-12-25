@@ -56,7 +56,12 @@ impl Stacking {
         let Some((&main, extra)) = layout.roots().split_first() else {
             return stacking;
         };
-        let style_of = |layout_box: &LayoutBox| layout_box.node.and_then(|node| styles.get(node));
+        let style_of = |layout_box: &LayoutBox| {
+            layout_box.node.and_then(|node| match layout_box.pseudo {
+                Some(kind) => styles.pseudo_style(node, kind),
+                None => styles.get(node),
+            })
+        };
         let visit = |id, parent| Visit {
             entry: LayeredBox {
                 id,
@@ -95,6 +100,11 @@ impl Stacking {
             };
             let style = style_of(layout_box);
             let kind = layout_box.kind;
+            if layout_box.sticky.is_some() {
+                let shift = layout.sticky_shift(id);
+                entry.offset.x += shift.x;
+                entry.offset.y += shift.y;
+            }
             if id != main {
                 if is_extra_root || style.is_some_and(|style| is_layered(style, kind, is_item)) {
                     entry.z = style.and_then(|style| style.z_index).unwrap_or(0);
