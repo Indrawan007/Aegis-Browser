@@ -82,6 +82,31 @@ Isi halaman diproses di proses terpisah dalam **sandbox Linux**: tanpa akses ke 
 jaringan, atau program lain. Jika sandbox tidak dapat dipasang, program menolak
 berjalan. Ini berlaku untuk kedua program. `--no-sandbox` hanya ada di build debug. Ini masih eksperimental dan belum diaudit.
 
+## Paket Linux (.deb)
+
+Paket `.deb` untuk amd64 dan ARM64 dibangun oleh workflow **Package** dari tag
+versi (misalnya `v0.1.0`) dan diterbitkan di halaman Releases GitHub:
+
+```sh
+sudo apt install ./aegis-browser_0.1.0_amd64.deb
+```
+
+Isinya binary `aegis-browser` (jendela), `aegis-snapshot`, entri menu desktop,
+dan ikon. Dependensi runtime — termasuk yang dimuat program saat jalan —
+dideklarasikan di paket, jadi `apt` memasangnya bersamaan. Unduhan dirilis
+bersama berkas `SHA256SUMS`; verifikasi dengan `sha256sum -c SHA256SUMS`.
+
+Membangun paket sendiri dari sumber:
+
+```sh
+cargo build --release -p aegis-desktop -p aegis-snapshot
+packaging/linux/build-deb.sh   # menulis dist/aegis-browser_<versi>_<arsitektur>.deb
+```
+
+Membutuhkan `dpkg-deb` (paket `dpkg`) untuk merakitnya. Bila `dpkg-shlibdeps`
+(paket `dpkg-dev`) tersedia, dependensi dihitung darinya; jika tidak, skrip
+memakai tabel soname bawaan dan gagal bila ada soname yang belum dikenal.
+
 ## Verifikasi
 
 ```sh

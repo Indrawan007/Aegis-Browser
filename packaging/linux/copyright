@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Aegis Browser
+Source: https://github.com/Indrawan007/Aegis-Browser
+
+Files: *
+Copyright: The Aegis Browser contributors
+License: NOT-YET-DEFINED
+ This experimental preview is published in the repository above without a
+ license file yet. Until a license is chosen, treat the sources as
+ copyrighted by their contributors and not redistributable beyond viewing
+ them in the repository. This may change before any stable release.

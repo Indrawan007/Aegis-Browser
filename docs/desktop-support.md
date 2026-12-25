@@ -11,6 +11,11 @@ menyimpan data di tempat lain, `--block <domain>` dan `--allow <domain>` seperti
 `aegis-snapshot`, dan `--no-sandbox` yang hanya ada di build debug. Program membutuhkan Rust 1.95 atau lebih baru
 untuk dibangun, serta X11 atau Wayland dengan OpenGL untuk dijalankan.
 
+Paket `.deb` Linux (amd64 dan ARM64) dibangun oleh `packaging/linux/build-deb.sh`
+dan diterbitkan oleh workflow **Package** pada tag versi — lihat bagian
+"Paket Linux (.deb)" di README. Paket yang sama bisa dibangun lokal setelah
+`cargo build --release -p aegis-desktop -p aegis-snapshot`.
+
 ## Yang bisa dilakukan
 
 - Tab: buka, tutup, pindah, dan geser untuk mengubah urutan. `Ctrl`+klik atau klik tengah
@@ -164,6 +169,5 @@ situs: keadaan sambungannya, pelacak yang diblokir, izin yang ditolak, dan data 
 - Bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat
   seperti detik.com butuh lebih dari 20 detik.
-- `position: sticky`: elemennya ikut tergulir seperti elemen biasa.
 - Layar dengan kepadatan tinggi: halaman digambar satu pixel per pixel CSS, lalu diperbesar.
 - Pembaca layar.
