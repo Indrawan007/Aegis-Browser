@@ -1,0 +1,34 @@
+name: zz-fix
+
+on:
+  push:
+    branches:
+      - arena/05193e3d-aegis-browser
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Targeted test capture
+        run: |
+          cargo test -p aegis-browser --test browser_network public_pages_cannot_reach_local_servers_but_local_pages_can -- --nocapture > zz-test.txt 2>&1 || true
+          grep -a "panicked\|FAILED\|ok$\|test result" zz-test.txt | head -10 || true
+      - name: Commit back
+        run: |
+          git config user.name "zz-bot"
+          git config user.email "zz-bot@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "zz: targeted test capture [skip ci]"
+            git push origin HEAD:${GITHUB_REF_NAME}
+          fi
