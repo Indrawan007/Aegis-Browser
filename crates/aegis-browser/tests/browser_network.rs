@@ -1269,14 +1269,8 @@ async fn clearing_a_site_forgets_its_third_party_cache_entries() {
     let page = Origin::from_url(&page_url);
     let site_b = Site::from_url(&page_url).unwrap();
     let target = format!("http://127.0.0.1:{}/any", addr.port());
-    let fetch = || {
-        browser.fetch_for_script(
-            &top,
-            &page,
-            ResourceType::Fetch,
-            script_request(&target),
-        )
-    };
+    let fetch =
+        || browser.fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target));
 
     fetch().await.expect("first fetch");
     fetch().await.expect("second fetch");

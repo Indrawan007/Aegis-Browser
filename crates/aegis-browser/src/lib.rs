@@ -18,8 +18,8 @@ use aegis_core::{
     Site, UnixMillis, Url,
 };
 use aegis_network::{
-    CookieRequestMode, CookieStore, NetworkClient, NetworkError, NetworkRequest,
-    RequestInterceptor, NetworkResponse,
+    CookieRequestMode, CookieStore, NetworkClient, NetworkError, NetworkRequest, NetworkResponse,
+    RequestInterceptor,
 };
 use aegis_privacy::{PrivacyConfig, PrivacyEngine};
 use aegis_storage::{CookieRequestContext, StorageError, StorageService};

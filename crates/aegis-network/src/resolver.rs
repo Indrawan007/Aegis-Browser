@@ -230,10 +230,10 @@ mod tests {
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
             "::ffff:8.8.8.8",
-            "::808:808",           // IPv4-compatible spelling of 8.8.8.8
-            "64:ff9b::808:808",    // NAT64 /96 spelling of 8.8.8.8
+            "::808:808",             // IPv4-compatible spelling of 8.8.8.8
+            "64:ff9b::808:808",      // NAT64 /96 spelling of 8.8.8.8
             "64:ff9b:1:808:8:800::", // NAT64 /48 spelling of 8.8.8.8
-            "2002:0808:0808::1",   // 6to4 spelling of 8.8.8.8
+            "2002:0808:0808::1",     // 6to4 spelling of 8.8.8.8
         ];
         assert_eq!(classify(&global), vec![false; global.len()]);
     }
@@ -273,17 +273,17 @@ mod tests {
             "100::1",
             "::ffff:127.0.0.1",
             "::ffff:192.168.0.1",
-            "::a9fe:101",           // IPv4-compatible spelling of 169.254.1.1
-            "::2:808:808",          // in 0000::/8, not compatible/mapped: fails closed
-            "fec0::1",              // site-local fec0::/10
-            "feff::1",              // site-local fec0::/10, top of the range
-            "2001:20::1",           // ORCHIDv2 2001:20::/28
-            "64:ff9b::a9fe:101",    // NAT64 /96 spelling of 169.254.1.1
-            "64:ff9b:1:a9fe:1:100::", // NAT64 /48 spelling of 169.254.1.1
+            "::a9fe:101",              // IPv4-compatible spelling of 169.254.1.1
+            "::2:808:808",             // in 0000::/8, not compatible/mapped: fails closed
+            "fec0::1",                 // site-local fec0::/10
+            "feff::1",                 // site-local fec0::/10, top of the range
+            "2001:20::1",              // ORCHIDv2 2001:20::/28
+            "64:ff9b::a9fe:101",       // NAT64 /96 spelling of 169.254.1.1
+            "64:ff9b:1:a9fe:1:100::",  // NAT64 /48 spelling of 169.254.1.1
             "64:ff9b:1:c633:64:100::", // NAT64 /48 spelling of 198.51.100.1 (TEST-NET-2)
-            "64:ff9b:1:a9fe:100::", // NAT64 /48 with non-zero u octet: fails closed
-            "64:ff9b:2::1",         // unsupported NAT64 embedding: fails closed
-            "2002:a9fe:0101::1",    // 6to4 spelling of 169.254.1.1
+            "64:ff9b:1:a9fe:100::",    // NAT64 /48 with non-zero u octet: fails closed
+            "64:ff9b:2::1",            // unsupported NAT64 embedding: fails closed
+            "2002:a9fe:0101::1",       // 6to4 spelling of 169.254.1.1
         ];
         assert_eq!(classify(&special), vec![true; special.len()]);
     }
