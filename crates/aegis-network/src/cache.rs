@@ -165,9 +165,16 @@ impl ResponseCache {
         self.entries.retain(|key, _| &key.partition != partition);
     }
 
-    pub(crate) fn clear_site(&mut self, top_level_site: &Site) {
-        self.entries
-            .retain(|key, _| &key.partition.top_level_site != top_level_site);
+    pub(crate) fn clear_site(&mut self, site: &Site) {
+        // A site's responses can be cached under its own top-level
+        // partitions and under other sites' partitions, where it was the
+        // third party (its origin fetched from another site's page).
+        // Deleting the site forgets both.
+        self.entries.retain(|key, _| {
+            &key.partition.top_level_site != site
+                && !Site::from_origin(&key.partition.origin)
+                    .is_some_and(|origin_site| &origin_site == site)
+        });
     }
 
     fn evict(&mut self) {

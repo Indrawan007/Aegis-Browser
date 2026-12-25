@@ -1153,3 +1153,144 @@ async fn clearing_a_site_forgets_its_cached_responses() {
     assert_eq!(*hits.lock().unwrap(), 2);
     let _ = shutdown.send(());
 }
+
+/// Answers the first request with a redirect and lets the rest through: a
+/// public server that sends the browser on to a local address, without any
+/// real public server existing in the test.
+struct RedirectOnce {
+    status: u16,
+    location: String,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+impl aegis_network::RequestInterceptor for RedirectOnce {
+    fn intercept(
+        &self,
+        _request: &mut aegis_network::InterceptedRequest,
+    ) -> aegis_network::InterceptAction {
+        if self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            aegis_network::InterceptAction::Continue
+        } else {
+            aegis_network::InterceptAction::Respond(aegis_network::InterceptResponse {
+                status: self.status,
+                headers: vec![("location".into(), self.location.clone())],
+                body: Vec::new(),
+            })
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirects_from_public_pages_cannot_reach_local_servers() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::new(Full::new(Bytes::from_static(b"secret")))
+        }
+    })
+    .await;
+    let local = format!("http://127.0.0.1:{}/secret", addr.port());
+    let top = Site::parse("http://public.example").unwrap();
+    let source = Origin::parse("http://public.example").unwrap();
+    let browser_with_redirect = |status: u16| {
+        let storage = Arc::new(Mutex::new(
+            StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+        ));
+        BrowserNetwork::new_with_interceptor(
+            PrivacyConfig::default(),
+            NetworkConfig::default(),
+            storage,
+            Some(Arc::new(RedirectOnce {
+                status,
+                location: local.clone(),
+                fired: std::sync::atomic::AtomicBool::new(false),
+            })),
+        )
+        .unwrap()
+    };
+
+    // A public page navigates; the public server redirects to loopback.
+    // The rewritten initiator of the next hop must not launder trust.
+    let browser = browser_with_redirect(302);
+    let error = browser
+        .fetch(BrowserRequest::document_from(
+            top.clone(),
+            Url::parse("http://public.example/start").unwrap(),
+            &source,
+        ))
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+
+    // A public page submits a form; the answer redirects (307) to loopback.
+    let browser = browser_with_redirect(307);
+    let error = browser
+        .fetch(BrowserRequest::document_post(
+            top,
+            Url::parse("http://public.example/form").unwrap(),
+            &source,
+            "text/plain",
+            b"a=1".to_vec(),
+        ))
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+    assert_eq!(*hits.lock().unwrap(), 0, "the local server was contacted");
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_a_site_forgets_its_third_party_cache_entries() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("cache-control", "max-age=3600")
+                .header("access-control-allow-origin", "*")
+                .body(Full::new(Bytes::from_static(b"ok")))
+                .unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    // The top-level site is A; the page origin is B, served by this server.
+    // B's response is cached under A's partition, with B as third party.
+    let top = Site::parse("http://a.example").unwrap();
+    let page_url = Url::parse(&format!("http://127.0.0.1:{}/page", addr.port())).unwrap();
+    let page = Origin::from_url(&page_url);
+    let site_b = Site::from_url(&page_url).unwrap();
+    let target = format!("http://127.0.0.1:{}/any", addr.port());
+    let fetch = || {
+        browser.fetch_for_script(
+            &top,
+            &page,
+            ResourceType::Fetch,
+            script_request(&target),
+        )
+    };
+
+    fetch().await.expect("first fetch");
+    fetch().await.expect("second fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        1,
+        "second fetch should come from the cache"
+    );
+    browser.clear_cache_site(&site_b);
+    fetch().await.expect("third fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        2,
+        "third-party entry must be forgotten with the site"
+    );
+    let _ = shutdown.send(());
+}
