@@ -319,7 +319,7 @@ async fn third_party_subresource_does_not_send_lax_cookie() {
     {
         let store = storage.lock().unwrap();
         let top = Site::parse("https://app.example").unwrap();
-        let third_origin = Origin::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+        let third_origin = Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap();
         let partition = aegis_core::StoragePartitionKey::new(top, third_origin);
         let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
         store
@@ -345,7 +345,7 @@ async fn third_party_subresource_does_not_send_lax_cookie() {
     let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
     let req = BrowserRequest {
         top_level_site: Site::parse("https://app.example").unwrap(),
-        initiator: Origin::parse("https://app.example").unwrap(),
+        initiator: Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap(),
         url,
         method: RequestMethod::Get,
         resource_type: ResourceType::Image,
@@ -477,7 +477,7 @@ async fn third_party_samesite_none_cookie_not_attached_under_default_policy() {
     {
         let store = storage.lock().unwrap();
         let top = Site::parse("https://app.example").unwrap();
-        let third_origin = Origin::parse(&format!("http://localhost:{}", addr.port())).unwrap();
+        let third_origin = Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap();
         let partition = aegis_core::StoragePartitionKey::new(top, third_origin);
         let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
         store
@@ -499,7 +499,7 @@ async fn third_party_samesite_none_cookie_not_attached_under_default_policy() {
     let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
     let req = BrowserRequest {
         top_level_site: Site::parse("https://app.example").unwrap(),
-        initiator: Origin::parse("https://app.example").unwrap(),
+        initiator: Origin::parse(&format!("http://127.0.0.1:{}", addr.port())).unwrap(),
         url,
         method: RequestMethod::Get,
         resource_type: ResourceType::Image,
@@ -758,8 +758,10 @@ async fn scripts_only_read_other_origins_that_agree() {
     ));
     let privacy = PrivacyConfig::default().with_tracker_domains(["tracker.test"]);
     let browser = BrowserNetwork::new(privacy, NetworkConfig::default(), storage).unwrap();
-    let page = Origin::parse("http://page.test").unwrap();
-    let site = Site::parse("http://page.test").unwrap();
+    let page_url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let page = Origin::from_url(&page_url);
+    let site = Site::from_url(&page_url).unwrap();
+    let page_origin = page.ascii_serialization();
     let base = format!("http://localhost:{port}");
     let fetch = |request| browser.fetch_for_script(&site, &page, ResourceType::Fetch, request);
     let take = |seen: &Seen| std::mem::take(&mut *seen.lock().unwrap());
@@ -770,7 +772,7 @@ async fn scripts_only_read_other_origins_that_agree() {
     let plain = "cookie=- key=- ask=-";
     assert_eq!(
         take(&seen),
-        [format!("GET /no origin=http://page.test {plain}")]
+        [format!("GET /no origin={page_origin} {plain}")]
     );
 
     let response = fetch(script_request(&format!("{base}/any#part")))
@@ -831,8 +833,8 @@ async fn scripts_only_read_other_origins_that_agree() {
     assert_eq!(
         take(&seen),
         [
-            "OPTIONS /me origin=http://page.test cookie=- key=- ask=x-key",
-            "PUT /me origin=http://page.test cookie=- key=1 ask=-",
+            format!("OPTIONS /me origin={page_origin} cookie=- key=- ask=x-key"),
+            format!("PUT /me origin={page_origin} cookie=- key=1 ask=-"),
         ]
     );
     assert!(fetch(unusual("/any")).await.is_err());
@@ -979,4 +981,45 @@ async fn forms_of_other_sites_do_not_use_the_login() {
             "GET /home - - new=1 ",
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
+    let (port, seen, shutdown) = spawn_cors_server(None).await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+
+    // A public page starting a script fetch to a loopback server is blocked
+    // at resolve time. The server must not see a connection at all. (An
+    // https page would already be stopped as mixed content; plain http
+    // reaches the network layer, where the block must happen.)
+    let page = Origin::parse("http://public.example").unwrap();
+    let site = Site::parse("http://public.example").unwrap();
+    let target = format!("http://127.0.0.1:{port}/any");
+    let error = browser
+        .fetch_for_script(&site, &page, ResourceType::Fetch, script_request(&target))
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the local server was contacted"
+    );
+
+    // A page that is already local may fetch the same server.
+    let local = Origin::parse("http://localhost:9").unwrap();
+    let local_site = Site::parse("http://localhost").unwrap();
+    let response = browser
+        .fetch_for_script(
+            &local_site,
+            &local,
+            ResourceType::Fetch,
+            script_request(&target),
+        )
+        .await
+        .expect("local page may fetch local servers");
+    assert_eq!(response.body, b"data");
+    let _ = shutdown.send(());
 }

@@ -54,7 +54,12 @@ authorization before sending bytes.
 - Response body and header count are bounded. The body limit counts before and after
   decompression.
 - URLs with embedded credentials are rejected.
-- Request/response header values containing control bytes/CRLF are rejected.
+- When `NetworkConfig::allow_private_network` is false, resolve results are
+  filtered to globally routable addresses before connecting (loopback,
+  RFC 1918, link-local, CGNAT, documentation ranges, etc., including
+  IPv4-mapped/NAT64/6to4 spellings). The browser uses such a client for
+  page-initiated requests from non-local origins (Private Network Access);
+  top-level navigations and local pages keep the configured behavior.
 - Invalid URLs/schemes/redirects return typed errors; no panics on malformed
   input.
 

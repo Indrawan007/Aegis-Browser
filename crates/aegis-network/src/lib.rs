@@ -7,7 +7,9 @@
 //! never follows redirects automatically (especially HTTPS to HTTP downgrades),
 //! validates TLS certificates through rustls, bounds response sizes and
 //! timeouts, supports an optional RFC 8484 DNS-over-HTTPS resolver, and keeps
-//! an in-memory cache isolated by partition and `Vary` headers.
+//! an in-memory cache isolated by partition and `Vary` headers. When
+//! [`NetworkConfig::allow_private_network`] is false, non-global target
+//! addresses are filtered out at resolve time (Private Network Access).
 //!
 //! See `docs/network-support.md` for the supported feature set and explicit
 //! limitations.
@@ -21,7 +23,9 @@ mod resolver;
 
 pub use config::{DohConfig, NetworkConfig, TlsTrust};
 pub use error::NetworkError;
+pub use resolver::is_non_global_address;
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -253,8 +257,11 @@ impl NetworkClient {
         config.validate()?;
         let tls = build_tls_config(&config.tls_trust)?;
         let resolver = match &config.doh {
-            Some(doh) => NetworkResolver::doh(DohResolver::build(doh, tls.clone())?),
-            None => NetworkResolver::system(),
+            Some(doh) => NetworkResolver::doh(
+                DohResolver::build(doh, tls.clone())?,
+                config.allow_private_network,
+            ),
+            None => NetworkResolver::system(config.allow_private_network),
         };
         let mut http_connector = HttpConnector::new_with_resolver(resolver);
         http_connector.enforce_http(false);
@@ -392,6 +399,21 @@ impl NetworkClient {
         body: Vec<u8>,
         authorization: &RequestAuthorization,
     ) -> Result<NetworkResponse, NetworkError> {
+        // IP literals bypass the resolver (the connector connects directly),
+        // so enforce the private-network filter for them here as well.
+        if !self.config.allow_private_network
+            && let Some(ip) = url.host_str().and_then(|host| {
+                host.trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .ok()
+            })
+            && is_non_global_address(ip)
+        {
+            return Err(NetworkError::Connect(
+                "private network access blocked: target is a non-public IP address".into(),
+            ));
+        }
         let method_is_get = method == RequestMethod::Get;
         if method_is_get && self.config.cache_enabled && !request_bypasses_cache(&headers) {
             let partition = &authorization.cache_key;
