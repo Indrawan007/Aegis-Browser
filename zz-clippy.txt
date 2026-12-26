@@ -1,0 +1,85 @@
+[1m[92m    Updating[0m crates.io index
+[1m[92m    Checking[0m aegis-core v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-core)
+[1m[92m    Checking[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
+[1m[92m    Checking[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
+[1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
+[1m[92m    Checking[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
+[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+[1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
+[1m[92m    Checking[0m x11-dl v2.21.0
+[1m[92m    Checking[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
+[1m[92m    Checking[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
+[1m[92m    Checking[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+[1m[92m    Checking[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
+[1m[92m    Checking[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
+[1m[92m    Checking[0m aegis-security v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-security)
+[1m[92m    Checking[0m tiny-skia-path v0.11.4
+[1m[92m    Checking[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
+[1m[92m    Checking[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
+[1m[92m    Checking[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
+[1m[92m    Checking[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+[1m[92m    Checking[0m parking_lot v0.12.5
+[1m[92m    Checking[0m gethostname v1.1.0
+[1m[92m    Checking[0m emath v0.38.1
+[1m[92m    Checking[0m as-raw-xcb-connection v1.0.1
+[1m[92m    Checking[0m x11rb-protocol v0.13.2
+[1m[92m    Checking[0m ecolor v0.38.1
+[1m[92m    Checking[0m tiny-skia v0.11.4
+[1m[92m    Checking[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
+[1m[92m    Checking[0m vello_cpu v0.4.0
+[1m[92m    Checking[0m unicode-general-category v1.1.0
+[1m[92m    Checking[0m petgraph v0.8.3
+[1m[92m    Checking[0m skrifa v0.49.0
+[1m[92m    Checking[0m harfrust v0.15.0
+[1m[92m   Compiling[0m glutin_glx_sys v0.6.1
+[1m[92m   Compiling[0m glutin_egl_sys v0.7.1
+[1m[92m   Compiling[0m winit v0.30.13
+[1m[92m    Checking[0m tempfile v3.27.0
+[1m[92m    Checking[0m nom v8.0.0
+[1m[92m    Checking[0m unicode-segmentation v1.14.0
+[1m[92m    Checking[0m uuid v1.30.0
+[1m[92m    Checking[0m profiling v1.0.18
+[1m[92m    Checking[0m unicode-properties v0.1.5
+[1m[92m    Checking[0m self_cell v1.3.0
+[1m[92m    Checking[0m raw-window-handle v0.6.2
+[1m[92m    Checking[0m nohash-hasher v0.2.0
+[1m[92m    Checking[0m accesskit v0.25.2
+[1m[92m    Checking[0m epaint v0.38.1
+[1m[92m    Checking[0m sctk-adwaita v0.10.1
+[1m[92m    Checking[0m xkbcommon-dl v0.4.2
+[1m[92m   Compiling[0m glutin v0.32.3
+[1m[92m    Checking[0m wayland-protocols-plasma v0.3.12
+[1m[92m    Checking[0m os_pipe v1.2.4
+[1m[92m    Checking[0m dpi v0.1.2
+[1m[92m    Checking[0m smol_str v0.2.2
+[1m[92m    Checking[0m egui v0.38.1
+[1m[92m    Checking[0m tree_magic_mini v3.2.2
+[1m[92m    Checking[0m wl-clipboard-rs v0.9.5
+[1m[92m   Compiling[0m glutin-winit v0.5.0
+[1m[92m    Checking[0m smithay-clipboard v0.7.2
+[1m[92m    Checking[0m glow v0.17.0
+[1m[92m   Compiling[0m litrs v1.1.0
+[1m[92m    Checking[0m web-time v1.1.0
+[1m[92m   Compiling[0m document-features v0.2.12
+[1m[92m    Checking[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
+[1m[92m    Checking[0m x11rb v0.13.2
+[1m[92m    Checking[0m egui_glow v0.38.1
+[1m[91merror[E0062][0m[1m: field `allow_private_network` specified more than once[0m
+   [1m[94m--> [0mcrates/aegis-network/tests/network.rs:917:9
+    [1m[94m|[0m
+[1m[94m916[0m [1m[94m|[0m         allow_private_network: false,
+    [1m[94m|[0m         [1m[94m----------------------------[0m [1m[94mfirst use of `allow_private_network`[0m
+[1m[94m917[0m [1m[94m|[0m         allow_private_network: true,
+    [1m[94m|[0m         [1m[91m^^^^^^^^^^^^^^^^^^^^^[0m [1m[91mused more than once[0m
+
+[1m[91merror[E0062][0m[1m: field `allow_private_network` specified more than once[0m
+   [1m[94m--> [0mcrates/aegis-network/tests/network.rs:970:9
+    [1m[94m|[0m
+[1m[94m969[0m [1m[94m|[0m         allow_private_network: false,
+    [1m[94m|[0m         [1m[94m----------------------------[0m [1m[94mfirst use of `allow_private_network`[0m
+[1m[94m970[0m [1m[94m|[0m         allow_private_network: true,
+    [1m[94m|[0m         [1m[91m^^^^^^^^^^^^^^^^^^^^^[0m [1m[91mused more than once[0m
+
+[1mFor more information about this error, try `rustc --explain E0062`.[0m
+[1m[91merror[0m: could not compile `aegis-network` (test "network") due to 2 previous errors
+[1m[33mwarning[0m: build failed, waiting for other jobs to finish...
