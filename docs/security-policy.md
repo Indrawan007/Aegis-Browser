@@ -79,9 +79,10 @@ Status: initial, Phase 1 (M1). Dokumen ini mengikat kontribusi kode dan review.
 - [ ] Tidak ada `unsafe` baru tanpa `SAFETY:` dan review.
 - [ ] Tidak ada capability baru tanpa batas origin/site dan expiry.
 - [ ] API sensitif baru (device, notifikasi, dsb.) memeriksa permission tersimpan
-      lewat `aegis-storage` dan menolak secara default. Permission API tersebut
-      saat ini belum terhubung ke jalur produksi — jangan ekspos API sensitif
-      sebelum wiring-nya selesai.
+      lewat `aegis-storage` dan menolak secara default. Permission manager sudah
+      terhubung ke jalur produksi (panel situs, snapshot per origin, `host.decide`);
+      eksposur API sensitif baru tetap butuh keputusan eksplisit per permission,
+      batas origin/expiry yang jelas, dan test.
 - [ ] Tidak ada koneksi jaringan baru tanpa dokumentasi di `docs/network-endpoints.md`.
 - [ ] Tidak ada telemetry atau logging data sensitif.
 - [ ] Test/fuzz untuk jalur baru ditambahkan.

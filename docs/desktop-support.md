@@ -132,8 +132,13 @@ situs: keadaan sambungannya, pelacak yang diblokir, izin yang ditolak, dan data 
 - **Tanpa pemblokiran**, pelacak dimuat, tetapi tetap tanpa cookie.
 - **"Delete…"** menghapus cookie dan data situs itu, bukan riwayat dan pilihannya. Kalau situsnya
   dihapus di halaman "Data of sites", pilihannya ikut terhapus.
-- **Kamera, mikrofon, lokasi, notifikasi, dan papan klip** selalu ditolak. Halaman langsung
-  diberi tahu, jadi tidak menunggu, dan panel menyebutkan apa yang diminta.
+- **Kamera, mikrofon, lokasi, notifikasi, dan papan klip** ditolak secara default per
+  origin. Di panel situs pengguna dapat mengizinkannya (berlaku sampai dicabut, atau
+  satu hari) atau mencabutnya; perubahan dibaca ulang sebelum interaksi halaman
+  berikutnya, jadi pencabutan langsung berlaku tanpa muat ulang. Karena perangkatnya
+  belum ada, izin yang diberikan dijawab "tidak tersedia", bukan berhasil. Halaman
+  langsung diberi tahu saat ditolak, jadi tidak menunggu, dan panel menyebutkan apa
+  yang diminta.
 - Di jendela privat, pilihan hanya berlaku sampai jendelanya ditutup.
 
 ## Data yang disimpan
@@ -167,8 +172,8 @@ situs: keadaan sambungannya, pelacak yang diblokir, izin yang ditolak, dan data 
 - Memindahkan tab ke jendela lain, menyematkan tab, ikon situs, dan membuka lagi tab setelah
   browser ditutup. Skrip tidak bisa tahu bahwa tabnya sedang tidak terlihat.
 - Formulir POST dengan `target` tetap terbuka di tab yang sama.
-- Mengizinkan kamera, mikrofon, lokasi, atau notifikasi. Pilihan untuk satu subdomain saja, atau
-  untuk semua situs sekaligus. Panel tidak menyebutkan rincian sertifikat.
+- Pilihan untuk satu subdomain saja, atau untuk semua situs sekaligus. Panel tidak
+  menyebutkan rincian sertifikat.
 - Enkripsi data, mengubah masa simpan riwayat, dan menghapus data menurut waktu.
 - Bookmark, unduhan, pencarian, zoom, memilih dan menyalin teks halaman.
 - Tampilan bertahap: halaman baru muncul setelah semuanya selesai dimuat. Halaman berat

@@ -5,8 +5,8 @@
 //! lock, an information mark, or a small "Not secure" pill. The panel opens
 //! right below it (DESIGN.md section 5.4).
 
-use aegis_core::{Origin, Site, SiteSettings, Url};
-use aegis_page::{PageError, PermissionType, Session, SiteUsage};
+use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
+use aegis_page::{PageError, PermissionState, PermissionType, Session, SiteUsage};
 use eframe::egui::{
     Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, RichText, Sense, Stroke, Ui,
     vec2,
@@ -144,19 +144,28 @@ impl Tab {
         let mut change = show_switches(ui, site, settings, palette);
         show_permissions(ui, session, url, site, palette);
         if let Some(shown) = &self.shown {
-            let (summary, hosts) = blocked_parts(&shown.blocked.hosts());
-            if !summary.is_empty() {
-                ui.label(
-                    RichText::new(summary)
-                        .size(BODY_SIZE)
-                        .color(palette.text_secondary),
-                );
-                if !hosts.is_empty() {
+            for (hosts, singular, plural) in [
+                (shown.blocked.hosts(), "request blocked", "requests blocked"),
+                (
+                    shown.blocked.filtered_hosts(),
+                    "request blocked by a filter rule",
+                    "requests blocked by filter rules",
+                ),
+            ] {
+                let (summary, hosts) = blocked_parts(&hosts, singular, plural);
+                if !summary.is_empty() {
                     ui.label(
-                        RichText::new(hosts)
-                            .size(CAPTION_SIZE)
-                            .color(palette.text_muted),
+                        RichText::new(summary)
+                            .size(BODY_SIZE)
+                            .color(palette.text_secondary),
                     );
+                    if !hosts.is_empty() {
+                        ui.label(
+                            RichText::new(hosts)
+                                .size(CAPTION_SIZE)
+                                .color(palette.text_muted),
+                        );
+                    }
                 }
             }
             if !shown.refused.is_empty() {
@@ -257,8 +266,10 @@ fn show_switches(
 /// What this origin may do only with the user's agreement. Everything is
 /// denied until allowed here; revoking records the refusal. The browser
 /// has no device behind these yet, so allowing one only changes what the
-/// page is told ("unavailable" instead of "denied"), and changed choices
-/// apply from the next load of the page.
+/// page is told ("unavailable" instead of "denied"). Changed choices are
+/// re-read before the page's next interaction, so revoking stops a grant
+/// without reloading the page. "Allow" keeps the grant until revoked;
+/// "Allow for a day" expires it after 24 hours.
 fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, palette: Palette) {
     ui.label(
         RichText::new("Permissions of this page")
@@ -276,8 +287,8 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
     ];
     for (permission, name) in PermissionType::ALL.into_iter().zip(labels) {
         let granted = match session.permission_state(site, &origin, permission) {
-            Ok(Some(state)) => state == "granted",
-            Ok(None) => false,
+            Ok(Some(PermissionState::Granted)) => true,
+            Ok(_) => false,
             Err(error) => {
                 show_error(ui, &error, palette);
                 false
@@ -294,17 +305,25 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
                     .size(CAPTION_SIZE)
                     .color(palette.text_muted),
             );
-            if ui
-                .button(if granted { "Revoke" } else { "Allow" })
-                .clicked()
-            {
-                let result = if granted {
-                    session.revoke_permission(site, &origin, permission)
-                } else {
-                    session.grant_permission(site, &origin, permission, None)
-                };
-                if let Err(error) = result {
+            if granted {
+                if ui.button("Revoke").clicked()
+                    && let Err(error) = session.revoke_permission(site, &origin, permission)
+                {
                     show_error(ui, &error, palette);
+                }
+            } else {
+                if ui.button("Allow").clicked()
+                    && let Err(error) = session.grant_permission(site, &origin, permission, None)
+                {
+                    show_error(ui, &error, palette);
+                }
+                if ui.button("Allow for a day").clicked() {
+                    let until = UnixMillis::now().saturating_add_secs(24 * 60 * 60);
+                    if let Err(error) =
+                        session.grant_permission(site, &origin, permission, Some(until))
+                    {
+                        show_error(ui, &error, palette);
+                    }
                 }
             }
         });
@@ -326,7 +345,7 @@ fn connection(url: &Url, palette: Palette) -> (&'static str, Color32) {
 
 /// How many tracker requests were blocked, and the busiest hosts,
 /// as two lines: the summary, then the names joined.
-fn blocked_parts(hosts: &[(String, u32)]) -> (String, String) {
+fn blocked_parts(hosts: &[(String, u32)], singular: &str, plural: &str) -> (String, String) {
     let total: u64 = hosts.iter().map(|(_, count)| u64::from(*count)).sum();
     if total == 0 {
         return (String::new(), String::new());
@@ -342,13 +361,13 @@ fn blocked_parts(hosts: &[(String, u32)]) -> (String, String) {
     if let Some(more @ 1..) = hosts.len().checked_sub(MAX_HOSTS) {
         names.push_str(&format!(", and {more} more"));
     }
-    (count(total, "request blocked", "requests blocked"), names)
+    (count(total, singular, plural), names)
 }
 
 /// How often a page asked for trackers, and for which ones, as one line.
 #[cfg(test)]
 fn blocked_text(hosts: &[(String, u32)]) -> String {
-    let (summary, names) = blocked_parts(hosts);
+    let (summary, names) = blocked_parts(hosts, "request blocked", "requests blocked");
     if summary.is_empty() {
         String::new()
     } else {
@@ -368,10 +387,7 @@ fn refused_text(permissions: &[PermissionType]) -> String {
             PermissionType::ClipboardWrite => "changing the clipboard",
         })
         .collect();
-    format!(
-        "The page asked for {}. This was refused, as this browser never allows it.",
-        names.join(", ")
-    )
+    format!("The page asked for {}. This was refused.", names.join(", "))
 }
 
 #[cfg(test)]
@@ -391,7 +407,7 @@ mod tests {
             "28 requests blocked: 7.example, 6.example, 5.example, 4.example, 3.example, \
              and 2 more"
         );
-        let (summary, names) = blocked_parts(&hosts);
+        let (summary, names) = blocked_parts(&hosts, "request blocked", "requests blocked");
         assert_eq!(summary, "28 requests blocked");
         assert!(!names.is_empty());
         let text = refused_text(&[PermissionType::Camera, PermissionType::Geolocation]);

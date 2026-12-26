@@ -204,6 +204,67 @@ async fn browser_network_applies_privacy_and_cookie_store() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn filter_rules_block_requests_before_the_network() {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Response::builder()
+                .status(StatusCode::OK)
+                .body(Full::new(Bytes::from_static(b"ad")))
+                .unwrap()
+        }
+    })
+    .await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
+    ));
+    let mut privacy = PrivacyConfig::default().with_filter_text("||127.0.0.1^");
+    privacy.block_mixed_content = false; // isolate the filter assertion (the server is http)
+    let browser = BrowserNetwork::new(
+        privacy,
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
+        storage,
+    )
+    .expect("browser");
+
+    let req = BrowserRequest {
+        top_level_site: Site::parse("https://app.example").expect("site"),
+        initiator: Origin::parse("https://app.example").expect("origin"),
+        url: Url::parse(&format!("http://127.0.0.1:{}/ad.js", addr.port())).expect("url"),
+        method: RequestMethod::Get,
+        resource_type: ResourceType::Script,
+        is_user_initiated: false,
+        is_top_level_navigation: false,
+        is_from_other_site: false,
+        credentials: CredentialMode::Omit,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let result = browser.fetch(req).await;
+    assert!(
+        matches!(
+            result,
+            Err(BrowserError::Blocked(aegis_core::BlockReason::Filter))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the server was never reached"
+    );
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browser_network_blocks_tracker_domain() {
     let (addr, shutdown) = spawn_http_server(|_req| async move {
         Response::builder()

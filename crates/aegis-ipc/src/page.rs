@@ -305,6 +305,10 @@ pub enum BrowserToPage {
         /// Requests that ended since then. The page can wait for them now, without
         /// losing time.
         finished: Vec<u32>,
+        /// Permissions the user grants this origin, re-read before the
+        /// page continues: revoking one takes effect at the next
+        /// interaction, without a reload.
+        granted: Vec<PermissionType>,
     },
     /// Ask a rendered page where the link at a point of the viewport leads.
     FindLink {

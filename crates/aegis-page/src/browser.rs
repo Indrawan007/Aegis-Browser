@@ -340,28 +340,48 @@ fn max_payload(message: &PageToBrowser) -> u64 {
     }
 }
 
-/// Requests of a page to trackers that were blocked. Copies stay up to date.
+/// Requests of a page that policy blocked: trackers, and filter rules,
+/// counted apart. Copies stay up to date.
 #[derive(Clone, Debug, Default)]
-pub struct BlockedTrackers(Arc<Mutex<BTreeMap<String, u32>>>);
+pub struct BlockedTrackers {
+    trackers: Arc<Mutex<BTreeMap<String, u32>>>,
+    filtered: Arc<Mutex<BTreeMap<String, u32>>>,
+}
 
 impl BlockedTrackers {
-    fn add(&self, url: &Url) {
-        let mut hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    fn add(&self, url: &Url, filtered: bool) {
+        let hosts = if filtered {
+            &self.filtered
+        } else {
+            &self.trackers
+        };
+        let mut hosts = hosts.lock().unwrap_or_else(PoisonError::into_inner);
         let host = url.host_str().unwrap_or_default();
         if hosts.len() < MAX_BLOCKED_HOSTS || hosts.contains_key(host) {
             *hosts.entry(host.to_owned()).or_default() += 1;
         }
     }
 
-    /// The hosts with the number of requests to each of them.
+    /// The hosts with the number of tracker requests blocked to each.
     #[must_use]
     pub fn hosts(&self) -> Vec<(String, u32)> {
-        let hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        hosts
-            .iter()
-            .map(|(host, &count)| (host.clone(), count))
-            .collect()
+        hosts_of(&self.trackers)
     }
+
+    /// The hosts with the number of filter-blocked requests to each.
+    #[must_use]
+    pub fn filtered_hosts(&self) -> Vec<(String, u32)> {
+        hosts_of(&self.filtered)
+    }
+}
+
+fn hosts_of(hosts: &Arc<Mutex<BTreeMap<String, u32>>>) -> Vec<(String, u32)> {
+    hosts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|(host, &count)| (host.clone(), count))
+        .collect()
 }
 
 /// The network, as one page may use it.
@@ -453,13 +473,19 @@ impl PageNetwork {
     /// Why there is no answer from an address. It can also be one that only leads to
     /// a tracker.
     fn load_error(&self, url: &Url, error: &BrowserError) -> LoadError {
-        let is_tracker = matches!(error, BrowserError::Blocked(BlockReason::Tracker));
-        if is_tracker {
-            self.blocked.add(url);
+        // A blocked subresource fails quietly either way; the count
+        // keeps trackers and filter rules apart for the site panel.
+        let (is_blocked, is_filtered) = match error {
+            BrowserError::Blocked(BlockReason::Tracker) => (true, false),
+            BrowserError::Blocked(BlockReason::Filter) => (true, true),
+            _ => (false, false),
+        };
+        if is_blocked {
+            self.blocked.add(url, is_filtered);
         }
         LoadError {
             reason: error.to_string(),
-            is_tracker,
+            is_tracker: is_blocked,
         }
     }
 }

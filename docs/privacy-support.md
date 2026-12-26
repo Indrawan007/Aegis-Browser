@@ -24,10 +24,14 @@ owns no storage.
   `$third-party`, `$domain=`, `$script`/`$image`/..., `$important`) and returns
   parse stats. A matching rule returns `Block(Filter)` before any DNS query,
   including on the page's own domain (first-party ad servers are what the lists
-  are for); a top-level navigation is never filtered. Cosmetic rules
+  are for); a top-level navigation is never filtered. Rules are indexed by
+  host, so matching does not scan the whole list per request. A rule whose
+  pattern or `$` options the parser does not implement is rejected whole
+  (counted as unsupported), never widened into a plain block. Cosmetic rules
   (`##`/`#@#`) and scriptlets are counted and skipped, not applied. Nothing
-  downloads or updates a list by itself; the embedder supplies the text
-  (`PrivacyConfig::with_filter_text`).
+  downloads or updates a list by itself. A `Session` loads the small bundled
+  list by default; embedders supply their own text instead
+  (`SessionOptions::filters`, or `PrivacyConfig::with_filter_text`).
 - **FR-PRIVACY-006 mixed-content protection (active baseline):** secure
   top-level sites block insecure `http` active resource types (script,
   stylesheet, document/fetch/xhr/other). Passive-image handling can be tightened
@@ -48,8 +52,11 @@ owns no storage.
   (top-level site, origin, permission) with optional expiry; expired decisions
   count as absent and the default is deny. The desktop site panel grants and
   revokes camera, microphone, location, notifications, and clipboard access
-  for the page's origin (`Session::grant_permission` / `revoke_permission`);
-  a snapshot of the grants rides along when a page loads. Without a grant a
+  for the page's origin (`Session::grant_permission` / `revoke_permission`).
+  Panel grants either keep applying until revoked or expire after 24 hours
+  ("Allow for a day"); the API sets any expiry. Grants ride along when a page
+  loads and are re-read before every interaction, so revoking takes effect on
+  an open page at its next interaction, without a reload. Without a grant a
   page is refused at once, in the way the standards define, and the browser
   window tells the user (`docs/desktop-support.md`). With a grant the page
   learns "unavailable" instead of "denied": there is still no device behind

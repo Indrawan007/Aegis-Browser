@@ -172,9 +172,15 @@ This document records the JavaScript runtime and Web API subset implemented by
 ### Permissions
 
 - `navigator.geolocation`, `navigator.mediaDevices`, `navigator.permissions`,
-  `navigator.clipboard`, and `Notification` exist and refuse everything at once with
-  the error that the standards define. `take_refused` tells the host what the page
-  asked for.
+  `navigator.clipboard`, and `Notification` exist. Without a user grant for
+  the origin they refuse at once with the error that the standards define, and
+  `take_refused` tells the host what the page asked for. With a grant there is
+  no device behind it yet, so the page learns "unavailable" instead:
+  `getUserMedia` rejects with `NotFoundError`, geolocation answers
+  `POSITION_UNAVAILABLE`, and `Notification.permission` /
+  `permissions.query()` report the stored decision. Grants come from the host
+  (`WebContext::set_granted_permissions`) and are re-read before the page
+  continues, so revoking applies to an open page at its next interaction.
 - `mediaDevices` and `clipboard` only exist in secure contexts: `https` pages and
   those of the own computer. `isSecureContext` tells which ones these are.
 - With `WebConfig::runs_scripts` off, no script, event attribute, or `javascript:`

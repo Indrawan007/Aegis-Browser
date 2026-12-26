@@ -1,0 +1,21 @@
+# Ad servers Aegis blocks by filter rules, on any site (also their own).
+#
+# Written for this project; not copied from another list. One network rule
+# per line: `||host^` blocks the host and its subdomains. These rules only
+# stop subresource requests: typing the address yourself always works, and
+# a page that merely links to an ad server still loads. Embedders can supply
+# their own list instead (see `SessionOptions::filters`).
+
+# Ad networks and exchanges
+||adnxs.com^
+||ads.yahoo.com^
+||amazon-adsystem.com^
+||casalemedia.com^
+||doubleclick.net^
+||googleadservices.com^
+||googlesyndication.com^
+||outbrain.com^
+||pubmatic.com^
+||rubiconproject.com^
+||smartadserver.com^
+||taboola.com^

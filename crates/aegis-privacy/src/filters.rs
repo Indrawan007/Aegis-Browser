@@ -1,18 +1,30 @@
 //! Filter lists: the network-rule subset of EasyList/uBlock syntax.
 //!
 //! A list is text lines. `||ads.example.com^` blocks that host and its
-//! subdomains; `||example.com/banner` blocks a path prefix;
+//! subdomains; `||example.com/banner` blocks a path prefix; `^` in a path
+//! matches a separator character (or the end of the path); matching is on
+//! the URL path, without the query;
 //! `@@||ads.example.com^` is an exception; `$` options restrict a rule
 //! (`$third-party`, `$~third-party`, `$domain=news.site`, `$script`,
-//! `$important`). Patterns with wildcards in the middle and cosmetic
-//! rules (`##`, `#@#`) or scriptlets are counted and skipped: they are
-//! not applied. Nothing is fetched or updated from the network; the
-//! embedder supplies the text.
+//! `$important`). Matching is against the page's actual host for
+//! `$domain=`, never against a guessed parent domain.
+//!
+//! Strictness matters: a rule with an option this parser does not implement
+//! is rejected whole (counted as unsupported), never silently widened to a
+//! plain block. Cosmetic rules (`##`, `#@#`) and scriptlets are likewise
+//! counted and skipped. Nothing is fetched or updated from the network; the
+//! embedder supplies the text, or not: [`FilterList::bundled`] is the small
+//! list that ships with Aegis.
 
-use aegis_core::{ResourceType, Site};
+use std::collections::HashMap;
+
+use aegis_core::ResourceType;
 use url::Url;
 
 use crate::trackers::normalize_domain;
+
+/// Rules that come with Aegis. The file describes its format.
+const BUNDLED: &str = include_str!("filters.txt");
 
 /// What parsing a filter list found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,11 +35,13 @@ pub struct FilterStats {
     pub exceptions: usize,
     /// Cosmetic rules and scriptlets: seen, not applied.
     pub cosmetic: usize,
-    /// Rules skipped for unsupported pattern syntax.
+    /// Rules skipped: unsupported pattern syntax, or an option this
+    /// parser does not implement (the whole rule is dropped, never
+    /// reinterpreted as a plain block).
     pub unsupported: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Block,
     Exception,
@@ -35,6 +49,7 @@ enum Kind {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Options {
+    important: bool,
     third_party: Option<bool>,
     types: Vec<ResourceType>,
     negated_types: Vec<ResourceType>,
@@ -45,23 +60,35 @@ struct Options {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Rule {
     kind: Kind,
-    important: bool,
     /// Normalized host, or empty to match any host.
     host: String,
-    /// Path prefix, when the rule only covers part of a host.
+    /// Path pattern (with `^` separators), when the rule only covers
+    /// part of a host.
     path: Option<String>,
     options: Options,
 }
 
 /// Network rules from a filter list, checked before tracker blocking.
+///
+/// Rules are indexed by host (plus one any-host bucket), so matching a
+/// request only visits the rules for its host, its parent domains, and
+/// the any-host rules — not the whole list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilterList {
     rules: Vec<Rule>,
+    by_host: HashMap<String, Vec<usize>>,
+    any_host: Vec<usize>,
 }
 
 impl FilterList {
+    /// The small list that comes with Aegis.
+    #[must_use]
+    pub fn bundled() -> Self {
+        Self::parse(BUNDLED).0
+    }
+
     /// Parse filter list text. The returned stats say what was kept,
-    /// what was cosmetic-only, and what used unsupported syntax.
+    /// what was cosmetic-only, and what was rejected.
     #[must_use]
     pub fn parse(text: &str) -> (Self, FilterStats) {
         let mut list = Self::default();
@@ -86,12 +113,22 @@ impl FilterList {
                     } else {
                         stats.rules += 1;
                     }
-                    list.rules.push(rule);
+                    list.index(rule);
                 }
                 Err(()) => stats.unsupported += 1,
             }
         }
         (list, stats)
+    }
+
+    fn index(&mut self, rule: Rule) {
+        let at = self.rules.len();
+        if rule.host.is_empty() {
+            self.any_host.push(at);
+        } else {
+            self.by_host.entry(rule.host.clone()).or_default().push(at);
+        }
+        self.rules.push(rule);
     }
 
     #[must_use]
@@ -100,31 +137,48 @@ impl FilterList {
     }
 
     /// Whether any rule blocks this request. Important block rules beat
-    /// exceptions; other exceptions beat plain block rules.
+    /// exceptions; other exceptions beat plain block rules. `page_host`
+    /// is the host of the page that starts the request (for `$domain=`).
     #[must_use]
     pub fn matches(
         &self,
         url: &Url,
         is_third_party: bool,
-        top_level_site: &Site,
+        page_host: &str,
         resource_type: ResourceType,
     ) -> bool {
-        let blocked = |rule: &Rule| {
-            rule.kind == Kind::Block
-                && rule_applies(rule, url, is_third_party, top_level_site, resource_type)
-        };
-        if self
-            .rules
+        if self.rules.is_empty() {
+            return false;
+        }
+        let page_host = normalize_domain(page_host);
+        let host = url.host_str().map_or_else(String::new, normalize_domain);
+        let mut candidates: Vec<&Rule> = Vec::new();
+        let mut domain = host.as_str();
+        loop {
+            if let Some(at) = self.by_host.get(domain) {
+                candidates.extend(at.iter().map(|&i| &self.rules[i]));
+            }
+            match domain.split_once('.') {
+                Some((_, parent)) => domain = parent,
+                None => break,
+            }
+        }
+        candidates.extend(self.any_host.iter().map(|&i| &self.rules[i]));
+        let applies =
+            |rule: &Rule| rule_applies(rule, url, is_third_party, &page_host, resource_type);
+        if candidates
             .iter()
-            .any(|rule| rule.important && blocked(rule))
+            .any(|rule| rule.kind == Kind::Block && rule.options.important && applies(rule))
         {
             return true;
         }
-        let excepted = self.rules.iter().any(|rule| {
-            rule.kind == Kind::Exception
-                && rule_applies(rule, url, is_third_party, top_level_site, resource_type)
-        });
-        !excepted && self.rules.iter().any(blocked)
+        let excepted = candidates
+            .iter()
+            .any(|rule| rule.kind == Kind::Exception && applies(rule));
+        !excepted
+            && candidates
+                .iter()
+                .any(|rule| rule.kind == Kind::Block && applies(rule))
     }
 }
 
@@ -147,29 +201,21 @@ fn parse_rule(line: &str) -> Result<Rule, ()> {
     };
     let (pattern, options) = match body.split_once('$') {
         Some((pattern, options)) => (pattern, parse_options(options)?),
-        None => (body, ParsedOptions::default()),
+        None => (body, Options::default()),
     };
     let (host, path) = parse_pattern(pattern)?;
     Ok(Rule {
         kind,
-        important: options.important,
         host,
         path,
-        options: options.rest,
+        options,
     })
 }
 
-#[derive(Default)]
-struct ParsedOptions {
-    important: bool,
-    rest: Options,
-}
-
-fn parse_options(text: &str) -> Result<ParsedOptions, ()> {
-    let mut parsed = ParsedOptions {
-        important: false,
-        rest: Options::default(),
-    };
+/// Parse `$` options. Anything not implemented here rejects the whole
+/// rule: guessing would turn a narrow rule into a broad block.
+fn parse_options(text: &str) -> Result<Options, ()> {
+    let mut options = Options::default();
     for option in text.split(',') {
         let option = option.trim();
         let (negated, name) = match option.strip_prefix('~') {
@@ -177,8 +223,8 @@ fn parse_options(text: &str) -> Result<ParsedOptions, ()> {
             None => (false, option),
         };
         match name {
-            "third-party" => parsed.rest.third_party = Some(!negated),
-            "important" => parsed.important = !negated,
+            "third-party" => options.third_party = Some(!negated),
+            "important" => options.important = !negated,
             _ if name.starts_with("domain=") => {
                 if negated {
                     return Err(());
@@ -186,25 +232,26 @@ fn parse_options(text: &str) -> Result<ParsedOptions, ()> {
                 for domain in name["domain=".len()..].split('|') {
                     let domain = domain.trim();
                     match domain.strip_prefix('~') {
-                        Some(domain) => parsed.rest.negated_domains.push(normalize_domain(domain)),
-                        None => parsed.rest.domains.push(normalize_domain(domain)),
+                        Some(domain) => {
+                            options.negated_domains.push(normalize_domain(domain));
+                        }
+                        None => options.domains.push(normalize_domain(domain)),
                     }
                 }
             }
-            _ if name.starts_with("scriptlet") => return Err(()),
             _ => {
-                if let Some(resource_type) = resource_type_of(name) {
-                    if negated {
-                        parsed.rest.negated_types.push(resource_type);
-                    } else {
-                        parsed.rest.types.push(resource_type);
-                    }
+                let Some(resource_type) = resource_type_of(name) else {
+                    return Err(());
+                };
+                if negated {
+                    options.negated_types.push(resource_type);
+                } else {
+                    options.types.push(resource_type);
                 }
-                // Unknown options are ignored: the rule still counts.
             }
         }
     }
-    Ok(parsed)
+    Ok(options)
 }
 
 fn resource_type_of(name: &str) -> Option<ResourceType> {
@@ -222,7 +269,7 @@ fn resource_type_of(name: &str) -> Option<ResourceType> {
     })
 }
 
-/// The host and optional path prefix a pattern covers. An empty host
+/// The host and optional path pattern a pattern covers. An empty host
 /// matches every host.
 fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
     let pattern = pattern.trim();
@@ -233,13 +280,13 @@ fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
         Some((host, path)) => (host, Some(format!("/{path}"))),
         None => (rest, None),
     };
+    // A `^` right after the host is the usual separator spelling.
     let host = host.strip_suffix('^').unwrap_or(host);
     let host = normalize_domain(host);
     if !host.is_empty() && !is_host_chars(&host) {
         return Err(());
     }
     let path = path.and_then(|path| {
-        let path = path.strip_suffix('^').unwrap_or(&path).to_owned();
         // `/*` (or a lone `*`) covers the whole host.
         (path != "/*" && path != "*").then_some(path)
     });
@@ -268,7 +315,7 @@ fn rule_applies(
     rule: &Rule,
     url: &Url,
     is_third_party: bool,
-    top_level_site: &Site,
+    page_host: &str,
     resource_type: ResourceType,
 ) -> bool {
     let options = &rule.options;
@@ -284,32 +331,56 @@ fn rule_applies(
     if options.negated_types.contains(&resource_type) {
         return false;
     }
-    let top_level_host = top_level_site.host();
     if !options.domains.is_empty()
         && !options
             .domains
             .iter()
-            .any(|domain| host_or_subdomain(top_level_host, domain))
+            .any(|domain| host_or_subdomain(page_host, domain))
     {
         return false;
     }
     if options
         .negated_domains
         .iter()
-        .any(|domain| host_or_subdomain(top_level_host, domain))
+        .any(|domain| host_or_subdomain(page_host, domain))
     {
         return false;
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if !rule.host.is_empty() && !host_or_subdomain(&normalize_domain(host), &rule.host) {
-        return false;
-    }
     match &rule.path {
-        Some(path) => url.path().starts_with(path.as_str()),
+        Some(pattern) => path_matches(pattern, url.path()),
         None => true,
     }
+}
+
+/// Whether `path` starts with `pattern`, where `^` in the pattern
+/// matches one separator character or the end of the path. A separator
+/// is anything that is not a letter, digit, or one of `_-.%`: so a
+/// pattern `/ads^` covers `/ads`, `/ads/x`, and `/ads?v=1`, but not
+/// `/adsense`.
+fn path_matches(pattern: &str, path: &str) -> bool {
+    let mut rest = path;
+    let mut tokens = pattern.chars().peekable();
+    while let Some(token) = tokens.next() {
+        if token == '^' {
+            match rest.chars().next() {
+                // The end of the path satisfies a trailing separator,
+                // but not one with more pattern behind it.
+                None => return tokens.peek().is_none(),
+                Some(c) if is_separator(c) => rest = &rest[c.len_utf8()..],
+                Some(_) => return false,
+            }
+            continue;
+        }
+        let Some(stripped) = rest.strip_prefix(token) else {
+            return false;
+        };
+        rest = stripped;
+    }
+    true
+}
+
+fn is_separator(c: char) -> bool {
+    !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | '%')
 }
 
 fn host_or_subdomain(host: &str, domain: &str) -> bool {
@@ -327,17 +398,15 @@ mod tests {
         Url::parse(text).expect("url")
     }
 
-    fn site(text: &str) -> Site {
-        Site::from_url(&url(text)).expect("site")
-    }
+    const PAGE: &str = "news.example";
 
     fn check(list: &FilterList, cases: &[(&str, bool, ResourceType)]) {
-        let top = site("https://news.example/");
         for (target, expected, resource_type) in cases {
             let target_url = url(target);
-            let third_party = Site::from_url(&target_url) != Some(top.clone());
+            let host = target_url.host_str().expect("host");
+            let third_party = normalize_domain(host) != PAGE;
             assert_eq!(
-                list.matches(&target_url, third_party, &top, *resource_type),
+                list.matches(&target_url, third_party, PAGE, *resource_type),
                 *expected,
                 "{target} ({resource_type:?})"
             );
@@ -400,6 +469,34 @@ mod tests {
     }
 
     #[test]
+    fn separator_in_path_is_a_boundary_not_a_wildcard() {
+        let (list, stats) = FilterList::parse("||cdn.example.net/ads^\n||cdn.example.net/b^foo\n");
+        assert_eq!(stats.rules, 2);
+        check(
+            &list,
+            &[
+                ("https://cdn.example.net/ads", true, ResourceType::Fetch),
+                (
+                    "https://cdn.example.net/ads/x.js",
+                    true,
+                    ResourceType::Fetch,
+                ),
+                ("https://cdn.example.net/ads?v=1", true, ResourceType::Fetch),
+                (
+                    "https://cdn.example.net/adsense",
+                    false,
+                    ResourceType::Fetch,
+                ),
+                ("https://cdn.example.net/ads-2", false, ResourceType::Fetch),
+                ("https://cdn.example.net/b/foo", true, ResourceType::Fetch),
+                // The query string is not part of the path being matched.
+                ("https://cdn.example.net/b?foo", false, ResourceType::Fetch),
+                ("https://cdn.example.net/bfoo", false, ResourceType::Fetch),
+            ],
+        );
+    }
+
+    #[test]
     fn important_rules_beat_exceptions() {
         let (list, _) = FilterList::parse("||ads.example.com^$important\n@@||ads.example.com^\n");
         check(
@@ -414,30 +511,93 @@ mod tests {
             "\
 ||tracker.example.net^
 ||ads.example.net^$third-party
-||own.example.com^$~third-party
+||own.example^$~third-party
 ||scoped.example.net^$domain=news.example
 ||typed.example.net^$script
 ||nottype.example.net^$~image
 ",
         );
-        let top = site("https://news.example/");
-        let third = |target: &str, resource_type| {
-            let target_url = url(target);
-            list.matches(&target_url, true, &top, resource_type)
+        let matches = |target: &str, third_party: bool, resource_type: ResourceType| {
+            list.matches(&url(target), third_party, PAGE, resource_type)
         };
-        let first = |target: &str, resource_type| {
-            let target_url = url(target);
-            list.matches(&target_url, false, &top, resource_type)
-        };
-        assert!(first("https://tracker.example.net/a", ResourceType::Fetch));
-        assert!(third("https://ads.example.net/a", ResourceType::Fetch));
-        assert!(!first("https://ads.example.net/a", ResourceType::Fetch));
-        assert!(!third("https://own.example.com/a", ResourceType::Fetch));
-        assert!(third("https://scoped.example.net/a", ResourceType::Fetch));
-        assert!(third("https://typed.example.net/a", ResourceType::Script));
-        assert!(!third("https://typed.example.net/a", ResourceType::Image));
-        assert!(third("https://nottype.example.net/a", ResourceType::Fetch));
-        assert!(!third("https://nottype.example.net/a", ResourceType::Image));
+        assert!(matches(
+            "https://tracker.example.net/a",
+            false,
+            ResourceType::Fetch
+        ));
+        assert!(matches(
+            "https://ads.example.net/a",
+            true,
+            ResourceType::Fetch
+        ));
+        assert!(!matches(
+            "https://ads.example.net/a",
+            false,
+            ResourceType::Fetch
+        ));
+        assert!(!matches("https://own.example/a", true, ResourceType::Fetch));
+        assert!(matches("https://own.example/a", false, ResourceType::Fetch));
+        assert!(matches(
+            "https://scoped.example.net/a",
+            true,
+            ResourceType::Fetch
+        ));
+        assert!(matches(
+            "https://typed.example.net/a",
+            true,
+            ResourceType::Script
+        ));
+        assert!(!matches(
+            "https://typed.example.net/a",
+            true,
+            ResourceType::Image
+        ));
+        assert!(matches(
+            "https://nottype.example.net/a",
+            true,
+            ResourceType::Fetch
+        ));
+        assert!(!matches(
+            "https://nottype.example.net/a",
+            true,
+            ResourceType::Image
+        ));
+    }
+
+    #[test]
+    fn unknown_options_reject_the_whole_rule() {
+        let (list, stats) = FilterList::parse(
+            "\
+||a.example.com^$badfilter
+||b.example.com^$redirect=ad.js
+||c.example.com^$xhr
+||d.example.com^$popup
+||e.example.com^$~websocket
+||f.example.com^$scriptlet=foo
+||g.example.com^$removeparam=/x
+||ok.example.com^
+",
+        );
+        assert_eq!(stats.unsupported, 7, "unsupported: {stats:?}");
+        assert_eq!(stats.rules, 1);
+        assert!(!list.is_empty());
+        for host in ["a", "b", "c", "d", "e", "f", "g"] {
+            assert!(
+                !list.matches(
+                    &url(&format!("https://{host}.example.com/x")),
+                    true,
+                    PAGE,
+                    ResourceType::Fetch
+                ),
+                "{host} must not be blocked by a rejected rule"
+            );
+        }
+        assert!(list.matches(
+            &url("https://ok.example.com/x"),
+            true,
+            PAGE,
+            ResourceType::Fetch
+        ));
     }
 
     #[test]
@@ -454,48 +614,110 @@ example.com#@#.good
         assert_eq!(stats.cosmetic, 2, "cosmetic: {stats:?}");
         assert_eq!(stats.unsupported, 2, "unsupported: {stats:?}");
         assert_eq!(stats.rules, 1);
-        let top = site("https://news.example/");
         assert!(list.matches(
             &url("https://ok.example.com/x"),
             true,
-            &top,
+            PAGE,
             ResourceType::Fetch
         ));
         assert!(!list.matches(
             &url("https://anything.example/banner1.gif"),
             true,
-            &top,
+            PAGE,
             ResourceType::Image
         ));
     }
 
     #[test]
-    fn domain_option_requires_the_top_level_site() {
+    fn domain_option_uses_the_page_host() {
         let (list, _) =
             FilterList::parse("||ads.example.net^$domain=news.example|~sport.example\n");
         let target = url("https://ads.example.net/a.js");
+        assert!(list.matches(&target, true, "news.example", ResourceType::Script));
+        assert!(list.matches(&target, true, "www.news.example", ResourceType::Script));
+        assert!(!list.matches(&target, true, "sport.example", ResourceType::Script));
+        assert!(!list.matches(&target, true, "www.sport.example", ResourceType::Script));
+        assert!(!list.matches(&target, true, "other.example", ResourceType::Script));
+    }
+
+    #[test]
+    fn the_host_index_finds_rules_in_a_large_list() {
+        let mut text = String::new();
+        for i in 0..20_000 {
+            text.push_str(&format!("||ad{i}.example.com^\n"));
+        }
+        text.push_str("||zzlast.example.com^\n@@||ad7.example.com^\n");
+        let (list, stats) = FilterList::parse(&text);
+        assert_eq!(stats.rules, 20_001);
+        assert_eq!(stats.exceptions, 1);
         assert!(list.matches(
-            &target,
+            &url("https://zzlast.example.com/x"),
             true,
-            &site("https://news.example/"),
-            ResourceType::Script
+            PAGE,
+            ResourceType::Fetch
         ));
         assert!(list.matches(
-            &target,
+            &url("https://ad12345.example.com/x"),
             true,
-            &site("https://www.news.example/"),
-            ResourceType::Script
+            PAGE,
+            ResourceType::Fetch
+        ));
+        // The exception still wins over the plain block for ad7.
+        assert!(!list.matches(
+            &url("https://ad7.example.com/x"),
+            true,
+            PAGE,
+            ResourceType::Fetch
         ));
         assert!(!list.matches(
-            &target,
+            &url("https://miss.example.com/x"),
             true,
-            &site("https://sport.example/"),
+            PAGE,
+            ResourceType::Fetch
+        ));
+    }
+
+    #[test]
+    fn parsing_garbage_never_panics() {
+        // Deterministic pseudo-random lines from the filter alphabet:
+        // the parser must reject or accept, never crash.
+        let alphabet: &[u8] = b"ab.|^$@/.,#~*%_-=:";
+        let mut state: u64 = 0x51ab_2eed_1234;
+        let mut text = String::new();
+        for _ in 0..2_000 {
+            let len = (state >> 17) % 48 + 1;
+            let mut line = String::with_capacity(len as usize);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                line.push(alphabet[(state >> 33) as usize % alphabet.len()] as char);
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+        let (list, stats) = FilterList::parse(&text);
+        let total = stats.rules + stats.exceptions + stats.cosmetic + stats.unsupported;
+        assert!(total <= 2_000, "every line counted at most once: {stats:?}");
+        // And matching whatever survived must not panic either.
+        let _ = list.matches(&url("https://a.b/c"), true, PAGE, ResourceType::Fetch);
+        let _ = list.matches(&url("https://x.y/z^w"), false, "", ResourceType::Other);
+    }
+
+    #[test]
+    fn the_bundled_list_parses_and_blocks_ad_servers() {
+        let list = FilterList::bundled();
+        assert!(!list.is_empty());
+        assert!(list.matches(
+            &url("https://www.googlesyndication.com/ads.js"),
+            true,
+            PAGE,
             ResourceType::Script
         ));
-        assert!(!list.matches(
-            &target,
-            true,
-            &site("https://other.example/"),
+        assert!(list.matches(
+            &url("https://tpc.googlesyndication.com/sodar.js"),
+            false,
+            "doubleclick.net",
             ResourceType::Script
         ));
     }
