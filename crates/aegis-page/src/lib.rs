@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork};
+pub use aegis_browser::RequestInterceptor;
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
 use aegis_ipc::IpcError;
@@ -197,6 +198,19 @@ impl FormData {
 
 impl Session {
     pub fn new(options: SessionOptions) -> Result<Self, PageError> {
+        Self::new_with_interceptor(options, None)
+    }
+
+    /// Create a session whose requests also pass through `interceptor`
+    /// (see `aegis_network::RequestInterceptor`): the hook sees every
+    /// navigation and subresource request of every page of the session,
+    /// after the privacy policy has allowed it, and may replace the
+    /// answer. This is the embedder's place in the request lifecycle;
+    /// withholding it leaves the privacy policy as the only gate.
+    pub fn new_with_interceptor(
+        options: SessionOptions,
+        interceptor: Option<Arc<dyn RequestInterceptor>>,
+    ) -> Result<Self, PageError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -210,7 +224,18 @@ impl Session {
         let privacy = PrivacyConfig::default()
             .with_tracker_domains(&options.blocked_domains)
             .with_allowed_domains(&options.allowed_domains);
-        let network = BrowserNetwork::new(privacy, NetworkConfig::default(), Arc::clone(&storage))?;
+        let mut network_config = NetworkConfig::default();
+        // A session serves user-typed navigations, including local ones,
+        // so its navigation client may reach private addresses. The
+        // browser layer still forces a strict client for page-initiated
+        // requests from non-local origins (Private Network Access).
+        network_config.allow_private_network = true;
+        let network = BrowserNetwork::new_with_interceptor(
+            privacy,
+            network_config,
+            Arc::clone(&storage),
+            interceptor,
+        )?;
         Ok(Self {
             options,
             runtime: Arc::new(runtime),

@@ -159,7 +159,10 @@ async fn browser_network_applies_privacy_and_cookie_store() {
 
     let browser = BrowserNetwork::new(
         PrivacyConfig::default(),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage.clone(),
     )
     .expect("browser");
@@ -216,7 +219,10 @@ async fn browser_network_blocks_tracker_domain() {
     ));
     let mut privacy = PrivacyConfig::default().with_tracker_domains(["localhost"]);
     privacy.block_mixed_content = false; // isolate tracker-block assertion (localhost request is http)
-    let browser = BrowserNetwork::new(privacy, NetworkConfig::default(), storage).expect("browser");
+    let browser = BrowserNetwork::new(privacy, NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).expect("browser");
     let url = Url::parse(&format!("http://localhost:{}/track.js", addr.port())).unwrap();
     let req = BrowserRequest {
         top_level_site: Site::parse("https://app.example").unwrap(),
@@ -254,7 +260,10 @@ async fn sites_get_no_cookies_if_the_user_turned_them_off() {
     ));
     let browser = BrowserNetwork::new(
         PrivacyConfig::default(),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage.clone(),
     )
     .expect("browser");
@@ -338,7 +347,10 @@ async fn third_party_subresource_does_not_send_lax_cookie() {
 
     let browser = BrowserNetwork::new(
         PrivacyConfig::default(),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage.clone(),
     )
     .expect("browser");
@@ -393,7 +405,10 @@ async fn browser_network_follows_safe_redirect_and_rechecks_policy() {
     ));
     let browser = BrowserNetwork::new(
         PrivacyConfig::default(),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage.clone(),
     )
     .expect("browser");
@@ -437,7 +452,10 @@ async fn browser_network_returns_redirect_response_for_post() {
     let storage = Arc::new(Mutex::new(
         StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
     ));
-    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage)
         .expect("browser");
     let top = Site::parse(&format!("http://localhost:{}", addr.port())).unwrap();
     let url = Url::parse(&format!("http://localhost:{}/start", addr.port())).unwrap();
@@ -494,7 +512,10 @@ async fn third_party_samesite_none_cookie_not_attached_under_default_policy() {
             .unwrap();
     }
 
-    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage)
         .expect("browser");
     let url = Url::parse(&format!("http://localhost:{}/img.png", addr.port())).unwrap();
     let req = BrowserRequest {
@@ -534,7 +555,10 @@ async fn browser_network_blocks_https_to_http_downgrade_redirect() {
         PrivacyConfig::default(),
         NetworkConfig {
             tls_trust: TlsTrust::Custom(vec![CA_DER.to_vec()]),
+            ..NetworkConfig {
+            allow_private_network: true,
             ..NetworkConfig::default()
+        }
         },
         storage,
     )
@@ -559,7 +583,10 @@ async fn blocked_request_event_does_not_persist_url_secrets() {
     ));
     let browser = BrowserNetwork::new(
         PrivacyConfig::default().with_tracker_domains(["tracker.example"]),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage.clone(),
     )
     .expect("browser");
@@ -641,7 +668,10 @@ async fn navigate_with_credentials(addr: SocketAddr) {
     let storage = Arc::new(Mutex::new(
         StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
     ));
-    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage)
         .expect("browser");
     let url = Url::parse(&format!("http://localhost:{}/start", addr.port())).unwrap();
     let mut req = BrowserRequest::document_get(Site::from_url(&url).unwrap(), url);
@@ -757,7 +787,10 @@ async fn scripts_only_read_other_origins_that_agree() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let privacy = PrivacyConfig::default().with_tracker_domains(["tracker.test"]);
-    let browser = BrowserNetwork::new(privacy, NetworkConfig::default(), storage).unwrap();
+    let browser = BrowserNetwork::new(privacy, NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let page_url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
     let page = Origin::from_url(&page_url);
     let site = Site::from_url(&page_url).unwrap();
@@ -866,7 +899,10 @@ async fn scripts_send_cookies_only_to_the_origin_of_the_page() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let own = Url::parse(&format!("http://127.0.0.1:{port}/me")).unwrap();
     let (site, page) = (Site::from_url(&own).unwrap(), Origin::from_url(&own));
     let fetch = |request| browser.fetch_for_script(&site, &page, ResourceType::Fetch, request);
@@ -935,7 +971,10 @@ async fn send_form(path: &'static str, from_other_site: bool) -> Vec<String> {
     let storage = Arc::new(Mutex::new(
         StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
     ));
-    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+    let browser = BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage)
         .expect("browser");
     let page = Url::parse(&format!("http://localhost:{}/form", addr.port())).unwrap();
     let site = Site::from_url(&page).unwrap();
@@ -994,7 +1033,10 @@ async fn public_pages_cannot_reach_local_servers_but_local_pages_can() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
 
     // A public page starting a script fetch to a loopback server is blocked
     // at resolve time. The server must not see a connection at all. (An
@@ -1067,7 +1109,10 @@ async fn page_initiated_navigations_cannot_reach_local_servers() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let top = Site::parse("http://public.example").unwrap();
     let source = Origin::parse("http://public.example").unwrap();
     let local =
@@ -1129,7 +1174,10 @@ async fn clearing_a_site_forgets_its_cached_responses() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
     let site = Site::from_url(&url).unwrap();
 
@@ -1206,7 +1254,10 @@ async fn redirects_from_public_pages_cannot_reach_local_servers() {
         ));
         BrowserNetwork::new_with_interceptor(
             PrivacyConfig::default(),
-            NetworkConfig::default(),
+            NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
             storage,
             Some(Arc::new(RedirectOnce {
                 status,
@@ -1266,7 +1317,10 @@ async fn clearing_a_site_forgets_its_third_party_cache_entries() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     // The top-level site is A; the page origin is B, served by this server.
     // B's response is cached under A's partition, with B as third party.
     let top = Site::parse("http://a.example").unwrap();
@@ -1318,7 +1372,10 @@ async fn clearing_a_site_forgets_resources_other_pages_fetched() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let page_url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
     let page = Origin::from_url(&page_url);
     let top = Site::from_url(&page_url).unwrap();
@@ -1369,7 +1426,10 @@ async fn script_redirects_from_public_pages_cannot_reach_local_servers() {
     ));
     let browser = BrowserNetwork::new_with_interceptor(
         PrivacyConfig::default(),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage,
         Some(Arc::new(RedirectOnce {
             status: 302,
@@ -1409,7 +1469,10 @@ async fn script_preflights_from_public_pages_cannot_reach_local_servers() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let page = Origin::parse("http://public.example").unwrap();
     let site = Site::parse("http://public.example").unwrap();
     // A non-simple header makes this a preflighted request: the OPTIONS
@@ -1456,7 +1519,10 @@ async fn preflights_from_local_pages_can_reach_local_servers() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser =
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap();
     let page = Origin::parse("http://localhost").unwrap();
     let site = Site::parse("http://localhost").unwrap();
     let request = FetchRequest {
@@ -1495,7 +1561,10 @@ async fn script_redirects_from_local_pages_can_reach_local_servers() {
     ));
     let browser = BrowserNetwork::new_with_interceptor(
         PrivacyConfig::default(),
-        NetworkConfig::default(),
+        NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        },
         storage,
         Some(Arc::new(RedirectOnce {
             status: 302,
@@ -1565,7 +1634,10 @@ async fn responses_in_flight_when_a_site_is_cleared_are_not_cached() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser = Arc::new(
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap(),
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        }, storage).unwrap(),
     );
     let page_url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
     let page = Origin::from_url(&page_url);

@@ -99,11 +99,12 @@ pub struct NetworkConfig {
     /// documentation, and other special-purpose ranges are filtered out at
     /// resolve time.
     ///
-    /// The default (`true`) keeps direct library use — including local
-    /// development servers — working. The browser layer (`aegis-browser`)
-    /// builds a second client with this set to `false` for page-initiated
-    /// traffic from non-local origins, so a public web page cannot reach
-    /// the local network (Private Network Access).
+    /// The default is `false`, so a direct library user is fail-closed and
+    /// must opt in explicitly (for example to talk to a local development
+    /// server). The browser layer (`aegis-browser`) additionally builds a
+    /// second client forced to `false` for page-initiated traffic from
+    /// non-local origins, so a public web page cannot reach the local
+    /// network (Private Network Access) whatever this setting allows.
     pub allow_private_network: bool,
 }
 
@@ -121,7 +122,7 @@ impl Default for NetworkConfig {
             cache_enabled: true,
             user_agent: Some("Aegis/0.1".into()),
             doh: None,
-            allow_private_network: true,
+            allow_private_network: false,
         }
     }
 }
