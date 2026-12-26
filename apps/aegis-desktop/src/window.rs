@@ -253,7 +253,10 @@ impl BrowserWindow {
         let mut opens_private = false;
         let mut section = None;
         Popup::menu(&button).show(|ui| {
-            ui.set_min_width(220.0);
+            // 220 pt wide (DESIGN.md section 4.2), but never wider
+            // than the window itself on a narrow one.
+            let width = (ui.ctx().content_rect().width() - 16.0).clamp(120.0, 220.0);
+            ui.set_min_width(width);
             let mut item = |name: &str, keys: &str| {
                 let button = egui::Button::new(name).shortcut_text(keys);
                 ui.add(button).clicked()
@@ -581,6 +584,13 @@ fn show_private_badge(ui: &mut Ui, palette: Palette) {
     painter.galley(place.min + vec2(8.0, 3.0), text, palette.text_primary);
 }
 
+/// Whether a tab shows its close mark: always on the active tab, and
+/// on a hovered one only when it is wider than 88 pt, so a narrow tab
+/// stays clickable for selecting (DESIGN.md section 4.1).
+fn close_mark_visible(is_active: bool, is_hovered: bool, tab_width: f32) -> bool {
+    is_active || (is_hovered && tab_width > 88.0)
+}
+
 /// Draw a tab in the strip. Returns whether the user closes it, and
 /// whether it is hovered (for the next tab's divider).
 fn show_tab(
@@ -635,9 +645,7 @@ fn show_tab(
     }
     let mut right = rect.right() - 8.0;
     let mut is_closed = false;
-    // The close mark shows on the active tab, or on a hovered tab that
-    // is wide enough to still be selectable (DESIGN.md section 4.1).
-    if is_active || (is_hovered && rect.width() > 88.0) {
+    if close_mark_visible(is_active, is_hovered, rect.width()) {
         let place = Rect::from_center_size(pos2(right - 7.0, rect.center().y), vec2(20.0, 20.0));
         let close = ui.interact(place, Id::unique(("close tab", tab.id)), Sense::click());
         if close.hovered() {
@@ -682,4 +690,22 @@ fn use_own_fonts(context: &Context) {
         }
     }
     context.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_close_mark_follows_the_tab_width_rule() {
+        // The active tab always shows it, however narrow.
+        assert!(close_mark_visible(true, false, 10.0));
+        assert!(close_mark_visible(true, true, 10.0));
+        // A hovered tab shows it only past 88 pt.
+        assert!(!close_mark_visible(false, true, 88.0));
+        assert!(close_mark_visible(false, true, 88.5));
+        assert!(close_mark_visible(false, true, 220.0));
+        // A plain tab never shows it.
+        assert!(!close_mark_visible(false, false, 220.0));
+    }
 }
