@@ -82,7 +82,7 @@ impl Tab {
                     let hint = RichText::new("Type an address, for example example.com")
                         .size(BODY_SIZE)
                         .color(palette.text_muted);
-                    let mut layouter = move |ui, text, wrap_width| {
+                    let mut layouter = move |ui: &Ui, text, wrap_width| {
                         ui.painter()
                             .layout_job(address_job(text.as_str(), wrap_width, palette))
                     };
@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn address_text_is_colored_by_part() {
         use crate::theme::LIGHT;
-        let parts = |text: &str| {
+        fn parts<'a>(text: &'a str) -> Vec<(&'a str, Color32)> {
             address_job(text, 400.0, LIGHT)
                 .sections
                 .iter()
@@ -539,8 +539,8 @@ mod tests {
                         section.format.color,
                     )
                 })
-                .collect::<Vec<_>>()
-        };
+                .collect()
+        }
         assert_eq!(
             parts("https://example.com/a/b?x=1#frag"),
             [
