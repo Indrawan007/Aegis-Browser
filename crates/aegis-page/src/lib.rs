@@ -22,6 +22,7 @@ mod typing;
 mod view;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -138,6 +139,10 @@ pub struct Session {
     runtime: Arc<tokio::runtime::Runtime>,
     network: Arc<BrowserNetwork>,
     storage: Arc<Mutex<StorageService>>,
+    /// Bumped whenever a permission decision changes, so open pages can
+    /// cache their grants and only re-read storage after a change (or
+    /// when the earliest grant expires).
+    permission_generation: Arc<AtomicU64>,
 }
 
 /// Where a page comes from.
@@ -204,22 +209,38 @@ impl FormData {
 /// Permissions the user granted this origin, unexpired, for the page
 /// process. Used for the snapshot at load time and re-read before every
 /// interaction, so granting and revoking apply to open pages too.
-fn granted_permissions_of(storage: &StorageService, url: &Url) -> Vec<PermissionType> {
+fn granted_permissions_of(
+    storage: &StorageService,
+    url: &Url,
+) -> (Vec<PermissionType>, Option<UnixMillis>) {
     let Some(site) = Site::from_url(url) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let origin = Origin::from_url(url);
     let now = UnixMillis::now();
-    PermissionType::ALL
-        .into_iter()
-        .filter(|permission| {
-            storage
-                .get_permission(&site, &origin, permission.name(), now)
-                .is_ok_and(|decision| {
-                    decision.is_some_and(|(state, _)| state == PermissionState::Granted.name())
-                })
-        })
-        .collect()
+    let mut granted = Vec::new();
+    // When the earliest included grant expires: a cache of this answer
+    // is only valid until then.
+    let mut valid_until: Option<UnixMillis> = None;
+    for permission in PermissionType::ALL {
+        let Ok(Some((state, expires))) =
+            storage.get_permission(&site, &origin, permission.name(), now)
+        else {
+            continue;
+        };
+        if state != PermissionState::Granted.name() {
+            continue;
+        }
+        if let Some(expires) = expires {
+            valid_until = Some(match valid_until {
+                None => expires,
+                Some(until) if expires.0 < until.0 => expires,
+                Some(until) => until,
+            });
+        }
+        granted.push(permission);
+    }
+    (granted, valid_until)
 }
 
 impl Session {
@@ -280,6 +301,7 @@ impl Session {
             runtime: Arc::new(runtime),
             network: Arc::new(network),
             storage,
+            permission_generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -351,13 +373,15 @@ impl Session {
         permission: PermissionType,
         expires_at: Option<UnixMillis>,
     ) -> Result<(), PageError> {
-        Ok(self.storage().set_permission(
+        self.storage().set_permission(
             site,
             origin,
             permission.name(),
             PermissionState::Granted.name(),
             expires_at,
-        )?)
+        )?;
+        self.permission_generation.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Take a permission back. The refusal is recorded, so the origin
@@ -368,20 +392,22 @@ impl Session {
         origin: &Origin,
         permission: PermissionType,
     ) -> Result<(), PageError> {
-        Ok(self.storage().set_permission(
+        self.storage().set_permission(
             site,
             origin,
             permission.name(),
             PermissionState::Denied.name(),
             None,
-        )?)
+        )?;
+        self.permission_generation.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Permissions the user granted this origin, for the page process.
     /// Re-read on every interaction, so revoking a permission while the
     /// page is open takes effect at the next one, without a reload.
     fn granted_permissions(&self, url: &Url) -> Vec<PermissionType> {
-        granted_permissions_of(&self.storage(), url)
+        granted_permissions_of(&self.storage(), url).0
     }
 
     /// What one site stores.
@@ -494,6 +520,8 @@ impl Session {
             clock: now,
             rest_end: now,
             storage: Arc::clone(&self.storage),
+            permission_generation: Arc::clone(&self.permission_generation),
+            granted_cache: None,
         };
         if !size.full_page {
             page.check_image()?;
@@ -532,6 +560,12 @@ pub struct Page {
     /// Shared with the session, so interactions can re-read what the
     /// user granted this origin (see `granted_permissions_of`).
     storage: Arc<Mutex<StorageService>>,
+    /// Bumped by the session whenever a permission decision changes.
+    permission_generation: Arc<AtomicU64>,
+    /// The grants last sent to this page with the generation and
+    /// earliest expiry they were read at: interactions reuse them until
+    /// either moves, instead of querying storage on every frame.
+    granted_cache: Option<(u64, Url, Vec<PermissionType>, Option<UnixMillis>)>,
 }
 
 impl Page {
@@ -667,6 +701,27 @@ impl Page {
         std::mem::take(&mut self.navigations)
     }
 
+    /// What the user grants this page's origin now. Cached between
+    /// interactions: re-read from storage only when the session's
+    /// permission generation moved (a grant or revoke) or the earliest
+    /// included grant expired.
+    fn current_grants(&mut self) -> Vec<PermissionType> {
+        let generation = self.permission_generation.load(Ordering::Relaxed);
+        let now = UnixMillis::now();
+        let valid = self.granted_cache.as_ref().is_some_and(|(g, u, _, until)| {
+            *g == generation && *u == self.url && until.is_none_or(|until| now.0 < until.0)
+        });
+        if valid {
+            return self.granted_cache.as_ref().expect("cache checked").2.clone();
+        }
+        let (granted, until) = granted_permissions_of(
+            &self.storage.lock().unwrap_or_else(PoisonError::into_inner),
+            &self.url,
+        );
+        self.granted_cache = Some((generation, self.url.clone(), granted.clone(), until));
+        granted
+    }
+
     fn act(&mut self, action: Action) -> Result<bool, PageError> {
         let start = Instant::now();
         let elapsed = start.saturating_duration_since(self.clock).as_millis();
@@ -674,10 +729,7 @@ impl Page {
         // Parts of a millisecond count the next time.
         self.clock += Duration::from_millis(elapsed_ms.into());
         let is_copy = matches!(action, Action::Copy { .. });
-        let granted = granted_permissions_of(
-            &self.storage.lock().unwrap_or_else(PoisonError::into_inner),
-            &self.url,
-        );
+        let granted = self.current_grants();
         let message = BrowserToPage::Continue {
             action,
             elapsed_ms,

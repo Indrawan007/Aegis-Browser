@@ -42,7 +42,8 @@ owns no storage.
 - **FR-PRIVACY-004 third-party cookie restriction (policy signal):** third-party
   requests get `CredentialMode::Omit` and header policy reflects that.
 - **Choices for single sites:** a `RequestContext` carries the `SiteSettings` of the
-  top-level site. Without tracker blocking, trackers load, but still without cookies.
+  top-level site. Without tracker blocking (the site panel's "Block trackers and
+  ads"), trackers and filter rules do not block, but requests still go without cookies.
   Without cookies, no request of the site sends or stores any. `aegis-browser` reads
   the settings for each request, and fails if it cannot. They never weaken security
   rules such as the one for mixed content. JavaScript is turned off in two places: the

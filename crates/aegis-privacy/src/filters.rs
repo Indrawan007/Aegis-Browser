@@ -95,10 +95,12 @@ impl FilterList {
         let mut stats = FilterStats::default();
         for raw in text.lines() {
             let line = raw.trim();
+            // A `#` starts a comment, unless the line is a generic
+            // cosmetic rule (`##...`, `#@#...`), which starts with `#` too.
             if line.is_empty()
                 || line.starts_with('!')
                 || line.starts_with('[')
-                || line.starts_with('#')
+                || (line.starts_with('#') && !is_cosmetic(line))
             {
                 continue;
             }
@@ -231,12 +233,14 @@ fn parse_options(text: &str) -> Result<Options, ()> {
                 }
                 for domain in name["domain=".len()..].split('|') {
                     let domain = domain.trim();
-                    match domain.strip_prefix('~') {
-                        Some(domain) => {
-                            options.negated_domains.push(normalize_domain(domain));
-                        }
-                        None => options.domains.push(normalize_domain(domain)),
+                    let (target, domain) = match domain.strip_prefix('~') {
+                        Some(domain) => (&mut options.negated_domains, domain),
+                        None => (&mut options.domains, domain),
+                    };
+                    if domain.is_empty() {
+                        return Err(());
                     }
+                    target.push(normalize_domain(domain));
                 }
             }
             _ => {
@@ -290,8 +294,18 @@ fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
         // `/*` (or a lone `*`) covers the whole host.
         (path != "/*" && path != "*").then_some(path)
     });
-    if path.as_deref().is_some_and(|path| path.contains('*')) {
-        return Err(());
+    // Path syntax this parser does not implement (wildcards anywhere but
+    // the `/*` whole-host case above, query markers, regex brackets and
+    // groups, a leading `/^` regex anchor) rejects the rule instead of
+    // being matched as literal text.
+    if let Some(path) = &path {
+        let unsupported = path
+            .chars()
+            .any(|c| matches!(c, '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'))
+            || (path.starts_with("/^") && path.len() > 2);
+        if unsupported {
+            return Err(());
+        }
     }
     // A bare word with no dot, slash, or `||` anchor is not a host
     // pattern we understand (it would be a substring match).
@@ -626,6 +640,66 @@ example.com#@#.good
             PAGE,
             ResourceType::Image
         ));
+    }
+
+    #[test]
+    fn generic_cosmetic_rules_are_counted() {
+        let (list, stats) = FilterList::parse(
+            "\
+# a comment
+##.ad-banner
+#@#.good
+! another comment
+[Adblock Plus 2.0]
+||ok.example.com^
+",
+        );
+        assert_eq!(stats.cosmetic, 2, "cosmetic: {stats:?}");
+        assert_eq!(stats.rules, 1);
+        assert!(!list.is_empty());
+    }
+
+    #[test]
+    fn unsupported_path_syntax_rejects_the_rule() {
+        let (list, stats) = FilterList::parse(
+            "\
+||a.example/ads?x=1
+||b.example/^banner/
+||c.example/ad[b]
+||d.example/a\\b
+||e.example.net/(ad)
+||f.example/x{1,2}
+||ok.example^/fine.js
+",
+        );
+        assert_eq!(stats.unsupported, 6, "unsupported: {stats:?}");
+        assert_eq!(stats.rules, 1);
+        assert!(list.matches(
+            &url("https://ok.example/fine.js"),
+            true,
+            PAGE,
+            ResourceType::Script
+        ));
+        assert!(!list.matches(
+            &url("https://a.example/ads"),
+            true,
+            PAGE,
+            ResourceType::Script
+        ));
+    }
+
+    #[test]
+    fn empty_domain_option_rejects_the_rule() {
+        let (_, stats) = FilterList::parse(
+            "\
+||a.example^$domain=
+||b.example^$domain=~
+||c.example^$domain=ok.example|
+||ok.example^$domain=news.example
+",
+        );
+        assert_eq!(stats.unsupported, 3, "unsupported: {stats:?}");
+        assert_eq!(stats.rules, 1);
     }
 
     #[test]

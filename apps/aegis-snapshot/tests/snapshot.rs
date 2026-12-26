@@ -909,6 +909,48 @@ fn trackers_can_be_allowed_for_a_site() {
     assert_eq!(tracker.requests(), ["/i", "/t.js"]);
 }
 
+#[test]
+fn filter_rules_block_page_subresources_before_the_network() {
+    let tracker = Server::start(vec![
+        ("/ad.js", "text/javascript", String::new()),
+        ("/ok.js", "text/javascript", String::new()),
+    ]);
+    let server = Server::page(&format!(
+        "<script src='http://localhost:{0}/ad.js'></script>\
+         <script src='http://localhost:{0}/ok.js'></script>",
+        tracker.port
+    ));
+    let session = Session::new(SessionOptions {
+        page_program: options().page_program,
+        filters: Some("/ad.js$script".to_owned()),
+        ..SessionOptions::default()
+    })
+    .expect("session");
+    let page = session
+        .open(&server.url(), SIZE, &Stopper::default())
+        .expect("page");
+    // Only the unfiltered script was fetched; the filtered one never
+    // reached the server, and the page reports it as filter-blocked.
+    assert_eq!(tracker.requests(), ["/ok.js"]);
+    assert_eq!(
+        page.blocked_trackers().filtered_hosts(),
+        [("localhost".to_owned(), 1)]
+    );
+
+    // Without `blocks_trackers` for the site, filter rules do not block.
+    let settings = SiteSettings {
+        blocks_trackers: false,
+        ..SiteSettings::default()
+    };
+    let site = Site::from_url(&server.url()).unwrap();
+    session.set_site_settings(&site, settings).unwrap();
+    let page = session
+        .open(&server.url(), SIZE, &Stopper::default())
+        .expect("page");
+    assert!(page.blocked_trackers().filtered_hosts().is_empty());
+    assert_eq!(tracker.requests(), ["/ad.js", "/ok.js", "/ok.js"]);
+}
+
 /// Writes its cookies and what is stored to the console, and then adds to it.
 const NOTES: &str = "<script>
     const count = (area) => {
