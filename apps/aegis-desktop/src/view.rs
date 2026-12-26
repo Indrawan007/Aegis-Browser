@@ -1,66 +1,122 @@
 //! Draws a tab: its address, its page, and what is on top of the page.
 
 use aegis_page::{Area, ClickKind, PageView, ViewChange};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, CursorIcon, EventFilter, FontId, Frame, IMEPurpose, Id,
-    Key, Layout, Margin, Order, PointerButton, Pos2, Rect, ScrollArea, Sense, TextEdit, Ui, Vec2,
-    pos2, vec2,
+    self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Frame,
+    IMEPurpose, Id, Key, Layout, Margin, Order, PointerButton, Pos2, Rect, RichText, ScrollArea,
+    Sense, Stroke, TextEdit, Ui, Vec2, pos2, vec2,
 };
 
 use crate::address::{MAX_ADDRESS_CHARS, short_text};
 use crate::history::Step;
-use crate::icons::{Icon, icon_button};
+use crate::icons::{Icon, draw_icon, icon_button};
 use crate::page::Command;
 use crate::tab::{Shared, Tab, address_id, page_id};
+use crate::theme::{
+    BODY_SIZE, CAPTION_SIZE, DISPLAY_SIZE, ERROR_TITLE_SIZE, ICON_STROKE, Palette, RADIUS_POPOVER,
+    stroke_rounded_rect,
+};
 
-pub const SCROLL_BAR_WIDTH: f32 = 12.0;
+pub const SCROLL_BAR_WIDTH: f32 = 10.0;
 /// The height of a list of options.
 const MAX_LIST_HEIGHT: f32 = 300.0;
 
 impl Tab {
     pub fn show_toolbar(&mut self, ui: &mut Ui, shared: &Shared) {
+        let palette = shared.palette();
         ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             for (icon, step, name) in [
                 (Icon::Back, Step::BACK, "Back"),
                 (Icon::Forward, Step::FORWARD, "Forward"),
             ] {
                 let can_go = self.history.target(step).is_some();
-                if icon_button(ui, icon, can_go, name).clicked() {
+                if icon_button(ui, icon, can_go, name, palette).clicked() {
                     self.go(shared, step);
                 }
             }
             if self.loading.is_some() {
-                if icon_button(ui, Icon::Stop, true, "Stop").clicked() {
+                if icon_button(ui, Icon::Stop, true, "Stop", palette).clicked() {
                     self.stop();
                 }
             } else {
                 let can_reload = self.history.current().is_some();
-                if icon_button(ui, Icon::Reload, can_reload, "Reload").clicked() {
+                if icon_button(ui, Icon::Reload, can_reload, "Reload", palette).clicked() {
                     self.go(shared, Step::RELOAD);
                 }
             }
-            self.show_site(ui, shared);
             self.show_address_bar(ui, shared);
         });
     }
 
+    /// The address bar is one pill (8 pt corners, 30 pt tall): the site
+    /// indicator at its left edge, then the editable text. At rest the
+    /// pill is `bg.input` and the text is colored by part (scheme and
+    /// path muted, host primary); focused it turns `bg.input.focus`
+    /// with a 1.5 pt `border.focus` ring and the whole text selected.
     fn show_address_bar(&mut self, ui: &mut Ui, shared: &Shared) {
-        let mut output = TextEdit::singleline(&mut self.address)
-            .id(address_id(self.id))
-            .hint_text("Type an address, for example example.com")
-            .desired_width(f32::INFINITY)
-            .margin(Margin::symmetric(8, 6))
-            .show(ui);
-        let response = &output.response.response;
-        if response.gained_focus() {
-            let all = egui::text::CCursorRange::select_all_str(&self.address);
-            output.state.cursor.set_char_range(Some(all));
-            output.state.store(&shared.context, address_id(self.id));
+        let palette = shared.palette();
+        let address = address_id(self.id);
+        let is_focused = ui.memory(|memory| memory.focused()) == Some(address);
+        let fill = if is_focused {
+            palette.input_focus
+        } else {
+            palette.input
+        };
+        let mut has_focus = false;
+        let mut lost_focus = false;
+        let frame = Frame::new()
+            .fill(fill)
+            .corner_radius(CornerRadius::same(RADIUS_POPOVER))
+            .inner_margin(Margin {
+                left: 6,
+                right: 8,
+                top: 3,
+                bottom: 3,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    self.show_site_indicator(ui, shared);
+                    let hint = RichText::new("Type an address, for example example.com")
+                        .size(BODY_SIZE)
+                        .color(palette.text_muted);
+                    let mut layouter =
+                        move |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                            ui.painter()
+                                .layout_job(address_job(text.as_str(), wrap_width, palette))
+                        };
+                    let mut output = TextEdit::singleline(&mut self.address)
+                        .id(address)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(4, 3))
+                        .background_color(Color32::TRANSPARENT)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    let response = &output.response.response;
+                    if response.gained_focus() {
+                        let all = egui::text::CCursorRange::select_all_str(&self.address);
+                        output.state.cursor.set_char_range(Some(all));
+                        output.state.store(&shared.context, address);
+                    }
+                    if response.changed() {
+                        self.notice = None;
+                    }
+                    has_focus = response.has_focus();
+                    lost_focus = response.lost_focus();
+                });
+            });
+        if has_focus {
+            stroke_rounded_rect(
+                ui.painter(),
+                frame.response.rect.shrink(1.0),
+                (RADIUS_POPOVER - 1) as f32,
+                Stroke::new(1.5, palette.border_focus),
+            );
         }
-        if response.changed() {
-            self.notice = None;
-        }
-        if response.lost_focus() {
+        if lost_focus {
             if ui.input(|input| input.key_pressed(Key::Enter)) {
                 self.open_address(shared);
             } else if ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -70,45 +126,80 @@ impl Tab {
     }
 
     pub fn show_content(&mut self, ui: &mut Ui, shared: &Shared) {
+        let palette = shared.palette();
         let area = ui.max_rect();
         if let Some(error) = self.error.clone() {
-            self.show_error(ui, shared, &error);
+            self.show_error(ui, shared, &error, palette);
             return;
         }
         if self.shown.is_none() {
-            let text = if self.loading.is_some() {
-                "Loading…"
+            let painter = ui.painter();
+            if self.loading.is_some() {
+                painter.text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    "Loading…",
+                    FontId::proportional(BODY_SIZE),
+                    palette.text_secondary,
+                );
             } else {
-                "Type an address above to open a page"
-            };
-            let gray = Color32::from_gray(110);
-            ui.painter().text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(18.0),
-                gray,
-            );
+                // New tab: a quiet wordmark a little above center
+                // (the optical center), nothing else. The address bar
+                // takes the focus on its own (window.rs).
+                let center = pos2(area.center().x, area.center().y - area.height() * 0.08);
+                painter.text(
+                    center,
+                    Align2::CENTER_TOP,
+                    "Aegis",
+                    FontId::proportional(DISPLAY_SIZE),
+                    palette.text_primary,
+                );
+                painter.text(
+                    center + vec2(0.0, 34.0),
+                    Align2::CENTER_TOP,
+                    "Private by design. Type an address above.",
+                    FontId::proportional(BODY_SIZE),
+                    palette.text_muted,
+                );
+            }
             return;
         }
         let bar = Rect::from_min_max(pos2(area.right() - SCROLL_BAR_WIDTH, area.top()), area.max);
         let area = Rect::from_min_max(area.min, pos2(bar.left(), area.bottom()));
-        self.show_scroll_bar(ui, bar);
+        self.show_scroll_bar(ui, bar, palette);
         self.show_page(ui, area);
-        self.show_list(ui, area);
+        self.show_list(ui, area, palette);
     }
 
-    fn show_error(&mut self, ui: &mut Ui, shared: &Shared, error: &str) {
+    fn show_error(&mut self, ui: &mut Ui, shared: &Shared, error: &str, palette: Palette) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.25);
-            ui.heading("This page could not be opened");
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            draw_icon(
+                ui.painter(),
+                Icon::Shield,
+                rect.center(),
+                1.5,
+                Stroke::new(ICON_STROKE, palette.text_muted),
+            );
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("This page could not be opened")
+                    .size(ERROR_TITLE_SIZE)
+                    .color(palette.text_primary),
+            );
             ui.add_space(8.0);
-            ui.label(error);
+            // The explanation stays a centered column at most 440 pt wide.
+            ui.set_max_width(440.0);
+            ui.label(
+                RichText::new(error)
+                    .size(BODY_SIZE)
+                    .color(palette.text_secondary),
+            );
             ui.add_space(16.0);
-            if ui
-                .add_enabled(self.loading.is_none(), Button::new("Try again"))
-                .clicked()
-            {
+            let retry =
+                Button::new(RichText::new("Try again").color(Color32::WHITE)).fill(palette.accent);
+            if ui.add_enabled(self.loading.is_none(), retry).clicked() {
                 self.go(shared, Step::RELOAD);
             }
         });
@@ -206,7 +297,7 @@ impl Tab {
     }
 
     /// Show the options of a list on top of the page, but never outside of it.
-    fn show_list(&mut self, ui: &Ui, page: Rect) {
+    fn show_list(&mut self, ui: &Ui, page: Rect, palette: Palette) {
         let pressed = ui.input(|input| {
             let is_pressed = input.pointer.any_pressed();
             input.pointer.interact_pos().filter(|_| is_pressed)
@@ -227,7 +318,13 @@ impl Tab {
         let show_options = |ui: &mut Ui| {
             for (index, option) in list.choices.options.iter().enumerate() {
                 let label = short_text(&option.label, MAX_ADDRESS_CHARS);
-                let button = Button::selectable(index == list.marked, label);
+                let is_marked = index == list.marked;
+                let fill = if is_marked {
+                    palette.hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let button = Button::selectable(is_marked, label).fill(fill);
                 let response = ui.add_enabled(!option.is_disabled, button);
                 if has_moved && index == list.marked {
                     response.scroll_to_me(None);
@@ -239,6 +336,7 @@ impl Tab {
         };
         area.show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 let max_width = (page.width() - 40.0).max(40.0);
                 ui.set_width(field.width().clamp(40.0, max_width));
                 let scroll_area = ScrollArea::vertical().max_height(MAX_LIST_HEIGHT);
@@ -252,12 +350,13 @@ impl Tab {
         }
     }
 
-    fn show_scroll_bar(&mut self, ui: &mut Ui, bar: Rect) {
+    fn show_scroll_bar(&mut self, ui: &mut Ui, bar: Rect, palette: Palette) {
         let Some(shown) = &mut self.shown else {
             return;
         };
+        // No track: the bar area (10 pt) is transparent, only the thumb
+        // is drawn, 4 pt wide and 6 pt while hovered or dragged.
         let painter = ui.painter_at(bar);
-        painter.rect_filled(bar, 0.0, Color32::from_gray(240));
         let response = ui.interact(bar, Id::unique("scroll bar"), Sense::click_and_drag());
         let Some(thumb) = Thumb::new(&shown.view, shown.size.1, bar.height()) else {
             return;
@@ -276,15 +375,18 @@ impl Tab {
             }
         }
         let is_active = response.hovered() || response.dragged();
-        let gray = Color32::from_gray(if is_active { 130 } else { 175 });
+        let width = if is_active { 6.0 } else { 4.0 };
+        let color = Palette::faded(palette.text_muted, if is_active { 0.7 } else { 0.4 });
         let top = bar.top() + thumb.top(shown.view.scroll_y);
-        let min = pos2(bar.left() + 2.0, top);
-        let size = vec2(bar.width() - 4.0, thumb.length);
-        painter.rect_filled(Rect::from_min_size(min, size), 4.0, gray);
+        let min = pos2(bar.left() + (bar.width() - width) / 2.0, top);
+        let size = vec2(width, thumb.length);
+        painter.rect_filled(Rect::from_min_size(min, size), width / 2.0, color);
     }
 
-    /// Tell what happens, or where the link below the pointer leads.
-    pub fn show_status(&self, ui: &Ui, area: Rect) {
+    /// A floating pill at the lower left of the viewport: what happens,
+    /// or where the link below the pointer leads. At most 55% of the
+    /// viewport width, text cut off with an ellipsis.
+    pub fn show_status(&self, ui: &Ui, area: Rect, palette: Palette) {
         let link = || self.shown.as_ref()?.link.as_ref();
         let text = if let Some(notice) = &self.notice {
             notice.clone()
@@ -297,13 +399,54 @@ impl Tab {
             return;
         };
         let painter = ui.painter_at(area);
-        let color = Color32::from_gray(40);
-        let text = painter.layout_no_wrap(text, FontId::proportional(13.0), color);
+        let max_width = (area.width() * 0.55).max(40.0);
+        let mut job = LayoutJob::simple_singleline(
+            text,
+            FontId::proportional(CAPTION_SIZE),
+            palette.text_secondary,
+        );
+        job.wrap = TextWrapping::truncate_at_width((max_width - 16.0).max(0.0));
+        let text = painter.layout_job(job);
         let size = text.size() + vec2(16.0, 8.0);
-        let place = Rect::from_min_size(pos2(area.left(), area.bottom() - size.y), size);
-        painter.rect_filled(place, 0.0, Color32::from_gray(232));
-        painter.galley(place.min + vec2(8.0, 4.0), text, color);
+        let place = Rect::from_min_size(
+            pos2(area.left() + 10.0, area.bottom() - 10.0 - size.y),
+            size,
+        );
+        painter.rect_filled(place, 6.0, palette.toolbar);
+        stroke_rounded_rect(
+            &painter,
+            place.shrink(0.5),
+            6.0,
+            Stroke::new(1.0, palette.border_subtle),
+        );
+        painter.galley(place.min + vec2(8.0, 4.0), text, palette.text_secondary);
     }
+}
+
+/// The address bar's text layout: scheme and path in the muted color,
+/// the host in the primary one, so the eye lands on the domain. Text
+/// without a scheme is split at the first `/`, `?`, or `#` the same way.
+fn address_job(text: &str, wrap_width: f32, palette: Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let font = FontId::proportional(BODY_SIZE);
+    let host_start = text.find("://").map_or(0, |index| index + 3);
+    let host_end = text[host_start..]
+        .find(['/', '?', '#'])
+        .map_or(text.len(), |index| host_start + index);
+    let mut section = |text: &str, color: Color32| {
+        job.append(text, 0.0, TextFormat::simple(font.clone(), color));
+    };
+    if host_start > 0 {
+        section(&text[..host_start], palette.text_muted);
+    }
+    if host_start < host_end {
+        section(&text[host_start..host_end], palette.text_primary);
+    }
+    if host_end < text.len() {
+        section(&text[host_end..], palette.text_muted);
+    }
+    job.wrap = TextWrapping::truncate_at_width(wrap_width);
+    job
 }
 
 /// Where a part of the viewport is in the window, with `page` the whole page.
@@ -382,5 +525,48 @@ mod tests {
             ..PageView::default()
         };
         assert_eq!(Thumb::new(&endless, 1, 400.0).unwrap().length, 24.0);
+    }
+
+    #[test]
+    fn address_text_is_colored_by_part() {
+        use crate::theme::LIGHT;
+        fn parts(text: &str) -> Vec<(&str, Color32)> {
+            address_job(text, 400.0, LIGHT)
+                .sections
+                .iter()
+                .map(|section| {
+                    (
+                        &text[section.byte_range.start.0..section.byte_range.end.0],
+                        section.format.color,
+                    )
+                })
+                .collect()
+        }
+        assert_eq!(
+            parts("https://example.com/a/b?x=1#frag"),
+            [
+                ("https://", LIGHT.text_muted),
+                ("example.com", LIGHT.text_primary),
+                ("/a/b?x=1#frag", LIGHT.text_muted),
+            ]
+        );
+        assert_eq!(
+            parts("example.com:8443/a"),
+            [
+                ("example.com:8443", LIGHT.text_primary),
+                ("/a", LIGHT.text_muted),
+            ]
+        );
+        assert_eq!(parts("example.com"), [("example.com", LIGHT.text_primary)]);
+        assert!(parts("").is_empty());
+        // The whole string is covered, so cursor positions still match.
+        for text in ["https://a.example/", "http://127.0.0.1:8000/x?y", "a"] {
+            let joined: String = address_job(text, 400.0, LIGHT)
+                .sections
+                .iter()
+                .map(|section| &text[section.byte_range.start.0..section.byte_range.end.0])
+                .collect();
+            assert_eq!(joined, text);
+        }
     }
 }

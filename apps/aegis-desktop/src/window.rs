@@ -6,30 +6,28 @@ use aegis_page::{MAX_VIEWPORT_SIDE, Session, TabStorage};
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Align, CentralPanel, Color32, Context, CornerRadius, FontData, FontDefinitions,
-    FontFamily, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup,
-    Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
+    self, Align, CentralPanel, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
+    FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup, Rect, Response,
+    ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 
 use crate::history::{History, Step};
-use crate::icons::{Icon, draw_icon, icon_button};
+use crate::icons::{Icon, draw_icon, icon_button, spinner_arc};
 use crate::library::{Library, LibraryAction, Section};
 use crate::tab::{Shared, Tab, WantedTab, address_id, page_id};
 use crate::tabs::TabList;
+use crate::theme::{ICON_STROKE, Palette, RADIUS_POPOVER, RADIUS_TAB, TAB_SIZE};
 use crate::view::SCROLL_BAR_WIDTH;
 
 /// Each page has a process of its own.
 const MAX_TABS: usize = 50;
 /// Closed tabs that the user can open again.
 const MAX_CLOSED_TABS: usize = 20;
-const TAB_HEIGHT: f32 = 32.0;
+/// The tab strip is 36 pt tall (DESIGN.md section 4.1); the active tab
+/// fills it and merges with the 44 pt toolbar below.
+const TAB_HEIGHT: f32 = 36.0;
 const MIN_TAB_WIDTH: f32 = 76.0;
 const MAX_TAB_WIDTH: f32 = 220.0;
-
-const STRIP_COLOR: Color32 = Color32::from_gray(222);
-/// The strip of a private window.
-const PRIVATE_COLOR: Color32 = Color32::from_rgb(76, 62, 104);
-const TOOLBAR_COLOR: Color32 = Color32::from_gray(248);
 
 /// What the window is for.
 pub struct WindowOptions {
@@ -78,13 +76,14 @@ impl BrowserWindow {
     ) -> Self {
         let egui = &context.egui_ctx;
         use_own_fonts(egui);
-        egui.set_theme(egui::Theme::Light);
+        crate::theme::apply(egui, options.is_private);
         // It would only change the size of the interface.
         egui.options_mut(|options| options.zoom_with_keyboard = false);
         let shared = Shared {
             session: Arc::new(session),
             context: egui.clone(),
             size: (1024, 768),
+            is_private: options.is_private,
         };
         let mut window = Self {
             shared,
@@ -250,11 +249,11 @@ impl BrowserWindow {
     }
 
     fn show_menu(&mut self, ui: &mut Ui) {
-        let button = icon_button(ui, Icon::Menu, true, "Menu");
+        let button = icon_button(ui, Icon::Menu, true, "Menu", self.shared.palette());
         let mut opens_private = false;
         let mut section = None;
         Popup::menu(&button).show(|ui| {
-            ui.set_min_width(230.0);
+            ui.set_min_width(220.0);
             let mut item = |name: &str, keys: &str| {
                 let button = egui::Button::new(name).shortcut_text(keys);
                 ui.add(button).clicked()
@@ -262,10 +261,10 @@ impl BrowserWindow {
             if item("History", "Ctrl+H") {
                 section = Some(Section::History);
             }
-            if item("Data of sites", "Ctrl+Shift+Delete") {
+            if item("Site Data", "Ctrl+Shift+Delete") {
                 section = Some(Section::Sites);
             }
-            opens_private = item("New private window", "Ctrl+Shift+N");
+            opens_private = item("New Private Window", "Ctrl+Shift+N");
         });
         if let Some(section) = section {
             self.toggle_library(section);
@@ -396,11 +395,12 @@ impl BrowserWindow {
     }
 
     fn show_strip(&mut self, ui: &mut Ui) {
+        let palette = self.shared.palette();
         let mut action = None;
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal(|ui| {
             if self.options.is_private {
-                ui.label(RichText::new("Private").color(Color32::WHITE).strong());
+                show_private_badge(ui, palette);
                 ui.add_space(8.0);
             }
             let space = (ui.available_width() - 40.0).max(MIN_TAB_WIDTH);
@@ -414,7 +414,7 @@ impl BrowserWindow {
                 ui.horizontal(|ui| action = self.show_tabs(ui, width));
             });
             ui.add_space(4.0);
-            if icon_button(ui, Icon::NewTab, true, "New tab (Ctrl+T)").clicked() {
+            if icon_button(ui, Icon::NewTab, true, "New tab (Ctrl+T)", palette).clicked() {
                 action = Some(TabAction::New);
             }
         });
@@ -428,10 +428,15 @@ impl BrowserWindow {
     }
 
     fn show_tabs(&mut self, ui: &mut Ui, width: f32) -> Option<TabAction> {
+        let palette = self.shared.palette();
         let has_moved = std::mem::take(&mut self.has_moved);
         let active = self.tabs.active_index();
         let mut action = None;
         let left = ui.cursor().left();
+        // Whether the tab before this one is plain (exists, inactive,
+        // not hovered): only then does the hairline divider show
+        // between the two (DESIGN.md section 4.1).
+        let mut previous_plain = false;
         for (index, tab) in self.tabs.iter().enumerate() {
             let is_active = index == active;
             let (_, rect) = ui.allocate_space(vec2(width, TAB_HEIGHT));
@@ -441,7 +446,9 @@ impl BrowserWindow {
             if has_moved && is_active {
                 response.scroll_to_me(None);
             }
-            let is_close = show_tab(ui, rect, tab, is_active, &response);
+            let (is_close, is_hovered) =
+                show_tab(ui, rect, tab, is_active, &response, palette, previous_plain);
+            previous_plain = !is_active && !is_hovered;
             if is_close || response.clicked_by(PointerButton::Middle) {
                 action = Some(TabAction::Close(index));
             } else if response.clicked_by(PointerButton::Primary)
@@ -478,19 +485,15 @@ impl eframe::App for BrowserWindow {
         self.receive_events();
         let place = self.tabs.active().place();
         self.use_shortcuts();
-        let color = if self.options.is_private {
-            PRIVATE_COLOR
-        } else {
-            STRIP_COLOR
-        };
-        let strip = Frame::new().fill(color).inner_margin(Margin {
+        let palette = self.shared.palette();
+        let strip = Frame::new().fill(palette.strip).inner_margin(Margin {
             left: 8,
             right: 4,
-            top: 4,
+            top: 0,
             bottom: 0,
         });
         Panel::top("tabs")
-            .exact_size(TAB_HEIGHT + 4.0)
+            .exact_size(TAB_HEIGHT)
             .show_separator_line(false)
             .frame(strip)
             .show(ui, |ui| self.show_strip(ui));
@@ -498,7 +501,7 @@ impl eframe::App for BrowserWindow {
         self.update_title();
 
         let toolbar = Frame::new()
-            .fill(TOOLBAR_COLOR)
+            .fill(palette.toolbar)
             .inner_margin(Margin::symmetric(8, 0));
         Panel::top("toolbar")
             .exact_size(44.0)
@@ -517,7 +520,7 @@ impl eframe::App for BrowserWindow {
             self.library = None;
         }
         CentralPanel::default()
-            .frame(Frame::new().fill(Color32::WHITE))
+            .frame(Frame::new().fill(palette.surface))
             .show(ui, |ui| {
                 let area = ui.max_rect();
                 let max_side = ui.input(|input| input.max_texture_side);
@@ -530,7 +533,7 @@ impl eframe::App for BrowserWindow {
                 }
                 let tab = self.tabs.active_mut();
                 tab.show_content(ui, &self.shared);
-                tab.show_status(ui, area);
+                tab.show_status(ui, area, palette);
             });
         let page = page_id(self.tabs.active().id);
         let focused = ui.memory(|memory| memory.focused());
@@ -552,48 +555,96 @@ fn new_tab(id: u64) -> Tab {
     Tab::new(id, History::default(), TabStorage::default())
 }
 
-/// Draw a tab in the strip. Returns whether the user closes it.
-fn show_tab(ui: &Ui, rect: Rect, tab: &Tab, is_active: bool, response: &Response) -> bool {
+/// The "Private" pill at the left of the strip: 11 pt text on the
+/// badge fill, 8x3 pt padding, vertically centered in the strip.
+fn show_private_badge(ui: &mut Ui, palette: Palette) {
+    let text_size = {
+        let painter = ui.painter();
+        painter
+            .layout_no_wrap(
+                "Private".to_owned(),
+                FontId::proportional(11.0),
+                palette.text_primary,
+            )
+            .size()
+    };
+    let size = vec2(text_size.x + 16.0, text_size.y + 6.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let place = rect.translate(vec2(0.0, (TAB_HEIGHT - size.y) / 2.0));
+    let painter = ui.painter();
+    painter.rect_filled(place, RADIUS_POPOVER as f32, palette.badge_bg);
+    let text = painter.layout_no_wrap(
+        "Private".to_owned(),
+        FontId::proportional(11.0),
+        palette.text_primary,
+    );
+    painter.galley(place.min + vec2(8.0, 3.0), text, palette.text_primary);
+}
+
+/// Draw a tab in the strip. Returns whether the user closes it, and
+/// whether it is hovered (for the next tab's divider).
+fn show_tab(
+    ui: &Ui,
+    rect: Rect,
+    tab: &Tab,
+    is_active: bool,
+    response: &Response,
+    palette: Palette,
+    previous_plain: bool,
+) -> (bool, bool) {
     let is_hovered = response.contains_pointer();
     let painter = ui.painter();
     if is_active || is_hovered {
         let color = if is_active {
-            TOOLBAR_COLOR
+            palette.toolbar
         } else {
-            Color32::from_gray(234)
+            palette.hover
         };
         let corners = CornerRadius {
-            nw: 6,
-            ne: 6,
+            nw: RADIUS_TAB,
+            ne: RADIUS_TAB,
             ..CornerRadius::ZERO
         };
         painter.rect_filled(rect, corners, color);
-    } else {
+    } else if previous_plain {
+        // A short, faint divider only between two plain tabs.
+        let center = rect.center().y;
         let line = [
-            pos2(rect.right(), rect.top() + 8.0),
-            pos2(rect.right(), rect.bottom() - 8.0),
+            pos2(rect.left(), center - 5.0),
+            pos2(rect.left(), center + 5.0),
         ];
-        painter.line_segment(line, Stroke::new(1.0, Color32::from_gray(190)));
+        painter.line_segment(
+            line,
+            Stroke::new(1.0, Palette::faded(palette.text_muted, 0.5)),
+        );
     }
 
     let mut left = rect.left() + 10.0;
     if tab.loading.is_some() {
-        let blue = Color32::from_rgb(52, 101, 164);
-        let center = pos2(left + 4.0, rect.center().y);
-        painter.circle_stroke(center, 4.0, Stroke::new(2.0, blue));
-        left += 14.0;
+        let center = pos2(left + 4.5, rect.center().y);
+        let angle = (ui.input(|input| input.time) as f32 * 4.0) % std::f32::consts::TAU;
+        spinner_arc(
+            painter,
+            center,
+            4.5,
+            angle,
+            Stroke::new(1.5, palette.accent),
+        );
+        ui.ctx().request_repaint();
+        left += 15.0;
     }
     let mut right = rect.right() - 8.0;
     let mut is_closed = false;
-    // The user has to be able to select a narrow tab.
-    if is_active || (is_hovered && rect.width() > 90.0) {
+    // The close mark shows on the active tab, or on a hovered tab that
+    // is wide enough to still be selectable (DESIGN.md section 4.1).
+    if is_active || (is_hovered && rect.width() > 88.0) {
         let place = Rect::from_center_size(pos2(right - 7.0, rect.center().y), vec2(20.0, 20.0));
         let close = ui.interact(place, Id::unique(("close tab", tab.id)), Sense::click());
         if close.hovered() {
-            painter.rect_filled(place, 4.0, Color32::from_gray(205));
+            painter.rect_filled(place, 6.0, palette.hover);
         }
-        let stroke = Stroke::new(1.5, Color32::from_gray(60));
-        draw_icon(painter, Icon::Stop, place.center(), 0.7, stroke);
+        let stroke = Stroke::new(ICON_STROKE, palette.text_secondary);
+        draw_icon(painter, Icon::Stop, place.center(), 0.55, stroke);
         is_closed = close.clicked_by(PointerButton::Primary);
         right = place.left() - 2.0;
     }
@@ -604,14 +655,19 @@ fn show_tab(ui: &Ui, rect: Rect, tab: &Tab, is_active: bool, response: &Response
     } else {
         title
     };
-    let color = Color32::from_gray(if is_active { 20 } else { 70 });
-    let mut job = LayoutJob::simple_singleline(title.clone(), FontId::proportional(13.0), color);
+    let color = if is_active {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    };
+    let mut job =
+        LayoutJob::simple_singleline(title.clone(), FontId::proportional(TAB_SIZE), color);
     job.wrap = TextWrapping::truncate_at_width((right - left).max(0.0));
     let text = painter.layout_job(job);
     let top = rect.center().y - text.size().y / 2.0;
     painter.galley(pos2(left, top), text, color);
     response.clone().on_hover_text(title);
-    is_closed
+    (is_closed, is_hovered)
 }
 
 /// The interface looks the same on every computer, like the pages.

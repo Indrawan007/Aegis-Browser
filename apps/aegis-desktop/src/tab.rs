@@ -27,6 +27,16 @@ pub struct Shared {
     pub context: Context,
     /// Size of the area for the page.
     pub size: (u32, u32),
+    /// Whether this window keeps nothing on the disk.
+    pub is_private: bool,
+}
+
+impl Shared {
+    /// The design palette of this window (DESIGN.md section 2).
+    #[must_use]
+    pub fn palette(&self) -> crate::theme::Palette {
+        crate::theme::Palette::for_private(self.is_private)
+    }
 }
 
 /// A page that is not there yet. The one before stays visible, with its address.
@@ -636,6 +646,7 @@ mod tests {
             session: Arc::new(session),
             context: Context::default(),
             size: (100, 100),
+            is_private: false,
         }
     }
 
