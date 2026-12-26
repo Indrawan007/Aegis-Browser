@@ -389,7 +389,10 @@ mod tests {
             for background in [palette.surface, palette.toolbar] {
                 let ratio = |color| contrast_ratio(color, background);
                 assert!(ratio(palette.text_primary) >= 7.0, "{palette:?} primary");
-                assert!(ratio(palette.text_secondary) >= 4.5, "{palette:?} secondary");
+                assert!(
+                    ratio(palette.text_secondary) >= 4.5,
+                    "{palette:?} secondary"
+                );
                 assert!(ratio(palette.safe) >= 4.5, "{palette:?} safe");
                 assert!(ratio(palette.danger) >= 4.5, "{palette:?} danger");
             }

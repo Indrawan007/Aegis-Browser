@@ -42,8 +42,7 @@ impl Tab {
                 }
             } else {
                 let can_reload = self.history.current().is_some();
-                if icon_button(ui, Icon::Reload, can_reload, "Reload (Ctrl+R)", palette).clicked()
-                {
+                if icon_button(ui, Icon::Reload, can_reload, "Reload (Ctrl+R)", palette).clicked() {
                     self.go(shared, Step::RELOAD);
                 }
             }
@@ -431,7 +430,10 @@ impl Tab {
 /// Where the status pill sits: `size` at the lower left of `area`,
 /// 10 pt from the left and bottom edges (DESIGN.md section 5.3).
 fn status_place(area: Rect, size: Vec2) -> Rect {
-    Rect::from_min_size(pos2(area.left() + 10.0, area.bottom() - 10.0 - size.y), size)
+    Rect::from_min_size(
+        pos2(area.left() + 10.0, area.bottom() - 10.0 - size.y),
+        size,
+    )
 }
 
 /// The address bar's text layout: scheme and path in the muted color,
