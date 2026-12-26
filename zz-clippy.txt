@@ -1,0 +1,49 @@
+[1m[92m    Updating[0m crates.io index
+[1m[92m    Checking[0m aegis-core v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-core)
+[1m[92m    Checking[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
+[1m[92m    Checking[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
+[1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
+[1m[92m    Checking[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
+[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+[1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
+[1m[92m    Checking[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
+[1m[92m    Checking[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
+[1m[92m    Checking[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+[1m[92m    Checking[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
+[1m[92m    Checking[0m aegis-security v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-security)
+[1m[92m    Checking[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
+[1m[92m    Checking[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
+[1m[92m    Checking[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
+[1m[92m    Checking[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
+[1m[92m    Checking[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+[1m[92m    Checking[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
+[1m[92m    Checking[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
+[1m[92m    Checking[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
+[1m[33mwarning[0m[1m: unused dependency `thiserror`[0m
+  [1m[94m--> [0mcrates/aegis-css/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m thiserror.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `thiserror`
+[1m[33mwarning[0m: `aegis-css` (manifest) generated 1 warning
+[1m[33mwarning[0m[1m: unused dependency `aegis-ipc`[0m
+  [1m[94m--> [0mcrates/aegis-network/Cargo.toml:11:1
+   [1m[94m|[0m
+[1m[94m11[0m [1m[94m|[0m aegis-ipc.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `aegis-ipc`
+[1m[33mwarning[0m: `aegis-network` (manifest) generated 1 warning
+[1m[33mwarning[0m[1m: unused dependency `aegis-core`[0m
+  [1m[94m--> [0mcrates/aegis-security/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m aegis-core.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `aegis-core`
+[1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 6.73s
