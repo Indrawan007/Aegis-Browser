@@ -129,7 +129,8 @@ situs: keadaan sambungannya, pelacak yang diblokir, izin yang ditolak, dan data 
 - **Tanpa cookie**, situs tidak menerima dan tidak bisa menyimpan cookie. `localStorage` hanya
   bertahan selama halamannya terbuka, dan `sessionStorage` selama tabnya terbuka. Data yang sudah
   ada tidak dihapus, hanya tidak dipakai.
-- **Tanpa pemblokiran**, pelacak dimuat, tetapi tetap tanpa cookie.
+- **Tanpa pemblokiran** ("Block trackers and ads" mati), pelacak dan iklan dimuat, tetapi
+  tetap tanpa cookie.
 - **"Delete…"** menghapus cookie dan data situs itu, bukan riwayat dan pilihannya. Kalau situsnya
   dihapus di halaman "Data of sites", pilihannya ikut terhapus.
 - **Kamera, mikrofon, lokasi, notifikasi, dan papan klip** ditolak secara default per

@@ -7,7 +7,9 @@ pub struct SiteSettings {
     pub scripts: bool,
     /// Whether the site can keep cookies and other data.
     pub cookies: bool,
-    /// Whether requests of its pages to known trackers are blocked.
+    /// Whether requests of its pages to known trackers, and requests
+    /// matching the filter list, are blocked. One switch for both: it is
+    /// the per-site escape hatch when blocking breaks the site.
     pub blocks_trackers: bool,
 }
 

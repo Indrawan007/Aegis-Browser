@@ -142,7 +142,8 @@ impl Tab {
             }
         };
         let mut change = show_switches(ui, site, settings, palette);
-        show_permissions(ui, session, url, site, palette);
+        let origin = Origin::from_url(url);
+        show_permissions(ui, session, &origin, site, palette);
         if let Some(shown) = &self.shown {
             for (hosts, singular, plural) in [
                 (shown.blocked.hosts(), "request blocked", "requests blocked"),
@@ -168,10 +169,11 @@ impl Tab {
                     }
                 }
             }
-            if !shown.refused.is_empty() {
+            let refused = still_refused(&shown.refused, session, site, &origin);
+            if !refused.is_empty() {
                 ui.separator();
                 ui.label(
-                    RichText::new(refused_text(&shown.refused))
+                    RichText::new(refused_text(&refused))
                         .size(CAPTION_SIZE)
                         .color(palette.text_secondary),
                 );
@@ -259,8 +261,37 @@ fn show_switches(
     );
     ui.checkbox(&mut settings.scripts, "JavaScript");
     ui.checkbox(&mut settings.cookies, "Cookies and stored data");
-    ui.checkbox(&mut settings.blocks_trackers, "Block trackers");
+    ui.checkbox(&mut settings.blocks_trackers, "Block trackers and ads");
     (settings != before).then_some(Change::Settings(settings))
+}
+
+/// How a permission decision reads in the panel: granted, refused on
+/// purpose, or not decided yet (nothing stored, or expired).
+fn permission_label(state: Option<PermissionState>) -> &'static str {
+    match state {
+        Some(PermissionState::Granted) => "allowed",
+        Some(PermissionState::Denied) => "denied",
+        _ => "not decided",
+    }
+}
+
+/// Of the permissions the page was refused, the ones the user has not
+/// since allowed: allowing one means the page is now told "unavailable",
+/// so reporting it as refused would contradict the panel's own state.
+fn still_refused(
+    refused: &[PermissionType],
+    session: &Session,
+    site: &Site,
+    origin: &Origin,
+) -> Vec<PermissionType> {
+    refused
+        .iter()
+        .copied()
+        .filter(|permission| {
+            session.permission_state(site, origin, *permission).ok()
+                != Some(Some(PermissionState::Granted))
+        })
+        .collect()
 }
 
 /// What this origin may do only with the user's agreement. Everything is
@@ -270,13 +301,18 @@ fn show_switches(
 /// re-read before the page's next interaction, so revoking stops a grant
 /// without reloading the page. "Allow" keeps the grant until revoked;
 /// "Allow for a day" expires it after 24 hours.
-fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, palette: Palette) {
+fn show_permissions(
+    ui: &mut Ui,
+    session: &Session,
+    origin: &Origin,
+    site: &Site,
+    palette: Palette,
+) {
     ui.label(
         RichText::new("Permissions of this page")
             .size(CAPTION_SIZE)
             .color(palette.text_muted),
     );
-    let origin = Origin::from_url(url);
     let labels = [
         "Camera",
         "Microphone",
@@ -286,14 +322,14 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
         "Write the clipboard",
     ];
     for (permission, name) in PermissionType::ALL.into_iter().zip(labels) {
-        let granted = match session.permission_state(site, &origin, permission) {
-            Ok(Some(PermissionState::Granted)) => true,
-            Ok(_) => false,
+        let state = match session.permission_state(site, origin, permission) {
+            Ok(state) => state,
             Err(error) => {
                 show_error(ui, &error, palette);
-                false
+                None
             }
         };
+        let granted = state == Some(PermissionState::Granted);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(name)
@@ -301,26 +337,26 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
                     .color(palette.text_primary),
             );
             ui.label(
-                RichText::new(if granted { "allowed" } else { "denied" })
+                RichText::new(permission_label(state))
                     .size(CAPTION_SIZE)
                     .color(palette.text_muted),
             );
             if granted {
                 if ui.button("Revoke").clicked()
-                    && let Err(error) = session.revoke_permission(site, &origin, permission)
+                    && let Err(error) = session.revoke_permission(site, origin, permission)
                 {
                     show_error(ui, &error, palette);
                 }
             } else {
                 if ui.button("Allow").clicked()
-                    && let Err(error) = session.grant_permission(site, &origin, permission, None)
+                    && let Err(error) = session.grant_permission(site, origin, permission, None)
                 {
                     show_error(ui, &error, palette);
                 }
                 if ui.button("Allow for a day").clicked() {
                     let until = UnixMillis::now().saturating_add_secs(24 * 60 * 60);
                     if let Err(error) =
-                        session.grant_permission(site, &origin, permission, Some(until))
+                        session.grant_permission(site, origin, permission, Some(until))
                     {
                         show_error(ui, &error, palette);
                     }
@@ -394,6 +430,48 @@ fn refused_text(permissions: &[PermissionType]) -> String {
 mod tests {
     use super::*;
     use crate::theme::LIGHT;
+
+    #[test]
+    fn permission_labels_distinguish_undecided() {
+        assert_eq!(permission_label(Some(PermissionState::Granted)), "allowed");
+        assert_eq!(permission_label(Some(PermissionState::Denied)), "denied");
+        // Nothing stored (or expired) is not a refusal the user chose.
+        assert_eq!(permission_label(Some(PermissionState::Ask)), "not decided");
+        assert_eq!(permission_label(None), "not decided");
+    }
+
+    #[test]
+    fn allowed_after_refusal_is_no_longer_reported() {
+        use aegis_page::SessionOptions;
+
+        let session = Session::new(SessionOptions::default()).expect("session");
+        let url = Url::parse("https://www.example.com/").expect("url");
+        let site = Site::from_url(&url).expect("site");
+        let origin = Origin::from_url(&url);
+        let refused = [PermissionType::Camera, PermissionType::Microphone];
+        assert_eq!(
+            still_refused(&refused, &session, &site, &origin),
+            refused.to_vec()
+        );
+
+        // Allowing the camera afterwards clears the refusal message...
+        session
+            .grant_permission(&site, &origin, PermissionType::Camera, None)
+            .expect("allow");
+        assert_eq!(
+            still_refused(&refused, &session, &site, &origin),
+            [PermissionType::Microphone]
+        );
+
+        // ...and refusing it again brings the message back.
+        session
+            .revoke_permission(&site, &origin, PermissionType::Camera)
+            .expect("revoke");
+        assert_eq!(
+            still_refused(&refused, &session, &site, &origin),
+            refused.to_vec()
+        );
+    }
 
     #[test]
     fn the_panel_tells_what_happened() {

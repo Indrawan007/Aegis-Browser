@@ -7,11 +7,12 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use aegis_core::Url;
-use aegis_ipc::page::{PageToBrowser, PageWishes};
+use aegis_core::{Origin, Site, Url};
+use aegis_ipc::page::{BrowserToPage, PageToBrowser, PageWishes};
 use aegis_ipc::{Channel, PROTOCOL_VERSION};
 use aegis_page::{
-    Navigation, Page, PageError, PageSize, PageView, Session, SessionOptions, Stopper, ViewChange,
+    Navigation, Page, PageError, PageSize, PageView, PermissionType, Session, SessionOptions,
+    Stopper, ViewChange,
 };
 
 const TOP: ViewChange = ViewChange::ScrollTo { x: 0, y: 0 };
@@ -188,4 +189,110 @@ fn open_pages_cannot_use_the_clipboard_or_send_anything() {
     // The user asked for it.
     let mut page = open("copy", &[(PageToBrowser::Unchanged(copied), &[])]);
     assert_eq!(page.copy(false).unwrap().0.as_deref(), Some("rm -rf ~"));
+}
+
+/// A page process that records everything the browser writes to it, so a
+/// test can read back what an open page was told.
+struct Recording {
+    directory: PathBuf,
+}
+
+impl Recording {
+    fn start(name: &str) -> Self {
+        let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::create_dir_all(&directory).unwrap();
+        let mut channel = Channel::new(
+            std::io::empty(),
+            File::create(directory.join("messages")).unwrap(),
+        );
+        let ready = PageToBrowser::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        channel.send(&ready, &[]).unwrap();
+        channel.send(&rendered(1, 1), &[1, 2, 3, 4]).unwrap();
+        let unchanged = PageToBrowser::Unchanged(PageWishes::default());
+        channel.send(&unchanged, &[]).unwrap();
+        channel.send(&unchanged, &[]).unwrap();
+        drop(channel);
+        let page_program = directory.join("page");
+        let script = format!(
+            "#!/bin/sh\ncat '{}'\ncat > '{}'\n",
+            directory.join("messages").display(),
+            directory.join("received").display()
+        );
+        fs::write(&page_program, script).unwrap();
+        fs::set_permissions(&page_program, Permissions::from_mode(0o755)).unwrap();
+        Self { directory }
+    }
+
+    fn page_program(&self) -> PathBuf {
+        self.directory.join("page")
+    }
+
+    /// The `granted` list of every `Continue` the browser sent, in order.
+    /// The process may still be flushing its input recording, so retry.
+    fn grants(&self) -> Vec<Vec<PermissionType>> {
+        let mut granted = Vec::new();
+        for _ in 0..100 {
+            granted.clear();
+            if let Ok(file) = File::open(self.directory.join("received")) {
+                let mut channel = Channel::new(file, std::io::sink());
+                while let Ok((message, _)) = channel.receive::<BrowserToPage>(|_| 1 << 20) {
+                    if let BrowserToPage::Continue { granted: sent, .. } = message {
+                        granted.push(sent);
+                    }
+                }
+            }
+            if granted.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        granted
+    }
+}
+
+#[test]
+fn revoking_a_permission_reaches_the_open_page() {
+    let recording = Recording::start("revoke");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let options = SessionOptions {
+        page_program: recording.page_program(),
+        ..SessionOptions::default()
+    };
+    let size = PageSize {
+        width: 1,
+        height: 1,
+        full_page: false,
+    };
+    let session = Session::new(options).unwrap();
+    let site = Site::from_url(&url).unwrap();
+    let origin = Origin::from_url(&url);
+    session
+        .grant_permission(&site, &origin, PermissionType::Camera, None)
+        .unwrap();
+    let mut page = session.open(&url, size, &Stopper::default()).expect("page");
+    server.join().unwrap();
+
+    // The first interaction carries the grant...
+    assert!(!page.change_view(TOP).unwrap());
+    // ...and revoking takes it from the open page, without a reload.
+    session
+        .revoke_permission(&site, &origin, PermissionType::Camera)
+        .unwrap();
+    assert!(!page.change_view(TOP).unwrap());
+    drop(page);
+
+    assert_eq!(
+        recording.grants(),
+        [vec![PermissionType::Camera], Vec::new()]
+    );
 }
