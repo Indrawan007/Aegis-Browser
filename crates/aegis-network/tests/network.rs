@@ -914,7 +914,6 @@ async fn private_targets_are_blocked_when_private_network_is_not_allowed() {
         .await;
     let client = NetworkClient::new(NetworkConfig {
         allow_private_network: false,
-        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
@@ -967,7 +966,6 @@ async fn hostnames_resolving_to_private_are_blocked_when_not_allowed() {
         .await;
     let client = NetworkClient::new(NetworkConfig {
         allow_private_network: false,
-        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
