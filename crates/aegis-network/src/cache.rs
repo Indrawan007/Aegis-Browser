@@ -328,6 +328,20 @@ pub(crate) fn header_values(headers: &[(String, String)], name: &str) -> String 
         .join(", ")
 }
 
+fn parse_max_age(cache_control: &str) -> Option<u64> {
+    for directive in cache_control.split(',') {
+        let directive = directive.trim();
+        let Some(value) = directive.strip_prefix("max-age=") else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        if let Ok(seconds) = value.parse::<u64>() {
+            return Some(seconds);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use aegis_core::Origin;
@@ -397,18 +411,4 @@ mod tests {
         cache.clear();
         assert!(!cache.is_current(&before, &partition));
     }
-}
-
-fn parse_max_age(cache_control: &str) -> Option<u64> {
-    for directive in cache_control.split(',') {
-        let directive = directive.trim();
-        let Some(value) = directive.strip_prefix("max-age=") else {
-            continue;
-        };
-        let value = value.trim().trim_matches('"');
-        if let Ok(seconds) = value.parse::<u64>() {
-            return Some(seconds);
-        }
-    }
-    None
 }
