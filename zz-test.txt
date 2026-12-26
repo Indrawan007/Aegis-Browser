@@ -1,0 +1,74 @@
+[1m[92m   Compiling[0m aegis-core v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-core)
+[1m[92m   Compiling[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
+[1m[92m   Compiling[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
+[1m[92m   Compiling[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
+[1m[92m   Compiling[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
+[1m[92m   Compiling[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
+[1m[92m   Compiling[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
+[1m[92m   Compiling[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+[1m[92m   Compiling[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
+[1m[92m   Compiling[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
+[1m[92m   Compiling[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+[1m[92m   Compiling[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
+[1m[92m   Compiling[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
+[1m[92m   Compiling[0m aegis-security v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-security)
+[1m[92m   Compiling[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+[1m[92m   Compiling[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
+[1m[92m   Compiling[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
+[1m[92m   Compiling[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
+[1m[92m   Compiling[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
+[1m[92m   Compiling[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
+[1m[91merror[E0308][0m[1m: `if` and `else` have incompatible types[0m
+   [1m[94m--> [0mapps/aegis-desktop/src/library.rs:173:13
+    [1m[94m|[0m
+[1m[94m164[0m [1m[94m|[0m            let closes = if ui.available_width() >= SINGLE_ROW_WIDTH {
+    [1m[94m|[0m [1m[94m _______________________-[0m
+[1m[94m165[0m [1m[94m|[0m [1m[94m|[0m              let mut closes = false;
+[1m[94m166[0m [1m[94m|[0m [1m[94m|[0m              ui.horizontal(|ui| {
+[1m[94m167[0m [1m[94m|[0m [1m[94m|[0m                  self.show_sections(ui, palette);
+[1m[94m...[0m   [1m[94m|[0m
+[1m[94m170[0m [1m[94m|[0m [1m[94m|[0m              closes
+    [1m[94m|[0m [1m[94m|[0m              [1m[94m------[0m [1m[94mexpected because of this[0m
+[1m[94m...[0m   [1m[94m|[0m
+[1m[94m173[0m [1m[94m|[0m [1m[94m|[0m[1m[91m/[0m             ui.horizontal(|ui| {
+[1m[94m174[0m [1m[94m|[0m [1m[94m|[0m[1m[91m|[0m                 // Reserve room for Close and Clear all… plus spacing.
+[1m[94m175[0m [1m[94m|[0m [1m[94m|[0m[1m[91m|[0m                 let width = (ui.available_width() - BUTTONS_WIDTH).clamp(80.0, SEARCH_WIDE);
+[1m[94m176[0m [1m[94m|[0m [1m[94m|[0m[1m[91m|[0m                 self.show_search_and_buttons(ui, palette, width)
+[1m[94m177[0m [1m[94m|[0m [1m[94m|[0m[1m[91m|[0m             })
+    [1m[94m|[0m [1m[94m|[0m[1m[91m|______________^[0m [1m[91mexpected `bool`, found `InnerResponse<bool>`[0m
+[1m[94m178[0m [1m[94m|[0m [1m[94m|[0m          };
+    [1m[94m|[0m [1m[94m|__________-[0m [1m[94m`if` and `else` have incompatible types[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: expected type `[1m[35mbool[0m`
+             found struct `[1m[35mInnerResponse<bool>[0m`
+
+[1mFor more information about this error, try `rustc --explain E0308`.[0m
+[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop" test) due to 1 previous error
+[1m[33mwarning[0m: build failed, waiting for other jobs to finish...
+[1m[33mwarning[0m[1m: unused dependency `thiserror`[0m
+  [1m[94m--> [0mcrates/aegis-css/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m thiserror.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `thiserror`
+[1m[33mwarning[0m: `aegis-css` (manifest) generated 1 warning
+[1m[33mwarning[0m[1m: unused dependency `aegis-ipc`[0m
+  [1m[94m--> [0mcrates/aegis-network/Cargo.toml:11:1
+   [1m[94m|[0m
+[1m[94m11[0m [1m[94m|[0m aegis-ipc.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `aegis-ipc`
+[1m[33mwarning[0m: `aegis-network` (manifest) generated 1 warning
+[1m[33mwarning[0m[1m: unused dependency `aegis-core`[0m
+  [1m[94m--> [0mcrates/aegis-security/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m aegis-core.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `aegis-core`
+[1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
