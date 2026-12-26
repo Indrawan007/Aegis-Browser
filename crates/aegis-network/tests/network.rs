@@ -664,7 +664,11 @@ async fn cache_is_partitioned_and_respects_vary() {
         }
     })
     .await;
-    let client = NetworkClient::new(NetworkConfig::default()).expect("client");
+    let client = NetworkClient::new(NetworkConfig {
+        allow_private_network: true,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
     let url = Url::parse(&format!("http://127.0.0.1:{}/resource", addr.port())).expect("url");
 
     let mut req_a_en = NetworkRequest::get(
@@ -938,7 +942,11 @@ async fn private_targets_are_blocked_when_private_network_is_not_allowed() {
     assert!(error.to_string().contains("private"), "{error}");
 
     // The same target works when private addresses are allowed.
-    let client = NetworkClient::new(NetworkConfig::default()).expect("client");
+    let client = NetworkClient::new(NetworkConfig {
+        allow_private_network: true,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
     let url = Url::parse(&format!("http://127.0.0.1:{}/", addr.port())).expect("url");
     let response = client
         .execute(NetworkRequest::get(
