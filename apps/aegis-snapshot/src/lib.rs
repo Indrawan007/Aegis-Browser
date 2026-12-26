@@ -79,6 +79,7 @@ pub fn snapshot(url: &Url, options: &SnapshotOptions) -> Result<Snapshot, Snapsh
         page_program: options.page_program.clone(),
         sandbox: options.sandbox,
         profile: None,
+        filters: None,
     })?;
     let size = PageSize {
         width: options.width,

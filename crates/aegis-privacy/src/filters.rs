@@ -164,9 +164,8 @@ impl FilterList {
             }
         }
         candidates.extend(self.any_host.iter().map(|&i| &self.rules[i]));
-        let applies = |rule: &Rule| {
-            rule_applies(rule, url, is_third_party, &page_host, resource_type)
-        };
+        let applies =
+            |rule: &Rule| rule_applies(rule, url, is_third_party, &page_host, resource_type);
         if candidates
             .iter()
             .any(|rule| rule.kind == Kind::Block && rule.options.important && applies(rule))
@@ -422,10 +421,22 @@ mod tests {
             &list,
             &[
                 ("https://ads.example.com/x.js", true, ResourceType::Script),
-                ("https://sub.ads.example.com/x.js", true, ResourceType::Script),
+                (
+                    "https://sub.ads.example.com/x.js",
+                    true,
+                    ResourceType::Script,
+                ),
                 ("https://example.com/x.js", false, ResourceType::Script),
-                ("https://ads.example.com.evil.test/x.js", false, ResourceType::Script),
-                ("https://evilads.example.com/x.js", false, ResourceType::Script),
+                (
+                    "https://ads.example.com.evil.test/x.js",
+                    false,
+                    ResourceType::Script,
+                ),
+                (
+                    "https://evilads.example.com/x.js",
+                    false,
+                    ResourceType::Script,
+                ),
             ],
         );
     }
@@ -438,9 +449,21 @@ mod tests {
         check(
             &list,
             &[
-                ("https://cdn.example.net/banner/ad.js", true, ResourceType::Script),
-                ("https://cdn.example.net/banner/keep.js", false, ResourceType::Script),
-                ("https://cdn.example.net/other.js", false, ResourceType::Script),
+                (
+                    "https://cdn.example.net/banner/ad.js",
+                    true,
+                    ResourceType::Script,
+                ),
+                (
+                    "https://cdn.example.net/banner/keep.js",
+                    false,
+                    ResourceType::Script,
+                ),
+                (
+                    "https://cdn.example.net/other.js",
+                    false,
+                    ResourceType::Script,
+                ),
             ],
         );
     }
@@ -453,9 +476,17 @@ mod tests {
             &list,
             &[
                 ("https://cdn.example.net/ads", true, ResourceType::Fetch),
-                ("https://cdn.example.net/ads/x.js", true, ResourceType::Fetch),
+                (
+                    "https://cdn.example.net/ads/x.js",
+                    true,
+                    ResourceType::Fetch,
+                ),
                 ("https://cdn.example.net/ads?v=1", true, ResourceType::Fetch),
-                ("https://cdn.example.net/adsense", false, ResourceType::Fetch),
+                (
+                    "https://cdn.example.net/adsense",
+                    false,
+                    ResourceType::Fetch,
+                ),
                 ("https://cdn.example.net/ads-2", false, ResourceType::Fetch),
                 ("https://cdn.example.net/b/foo", true, ResourceType::Fetch),
                 // The query string is not part of the path being matched.
@@ -467,8 +498,7 @@ mod tests {
 
     #[test]
     fn important_rules_beat_exceptions() {
-        let (list, _) =
-            FilterList::parse("||ads.example.com^$important\n@@||ads.example.com^\n");
+        let (list, _) = FilterList::parse("||ads.example.com^$important\n@@||ads.example.com^\n");
         check(
             &list,
             &[("https://ads.example.com/x.js", true, ResourceType::Script)],
@@ -490,16 +520,48 @@ mod tests {
         let matches = |target: &str, third_party: bool, resource_type: ResourceType| {
             list.matches(&url(target), third_party, PAGE, resource_type)
         };
-        assert!(matches("https://tracker.example.net/a", false, ResourceType::Fetch));
-        assert!(matches("https://ads.example.net/a", true, ResourceType::Fetch));
-        assert!(!matches("https://ads.example.net/a", false, ResourceType::Fetch));
+        assert!(matches(
+            "https://tracker.example.net/a",
+            false,
+            ResourceType::Fetch
+        ));
+        assert!(matches(
+            "https://ads.example.net/a",
+            true,
+            ResourceType::Fetch
+        ));
+        assert!(!matches(
+            "https://ads.example.net/a",
+            false,
+            ResourceType::Fetch
+        ));
         assert!(!matches("https://own.example/a", true, ResourceType::Fetch));
         assert!(matches("https://own.example/a", false, ResourceType::Fetch));
-        assert!(matches("https://scoped.example.net/a", true, ResourceType::Fetch));
-        assert!(matches("https://typed.example.net/a", true, ResourceType::Script));
-        assert!(!matches("https://typed.example.net/a", true, ResourceType::Image));
-        assert!(matches("https://nottype.example.net/a", true, ResourceType::Fetch));
-        assert!(!matches("https://nottype.example.net/a", true, ResourceType::Image));
+        assert!(matches(
+            "https://scoped.example.net/a",
+            true,
+            ResourceType::Fetch
+        ));
+        assert!(matches(
+            "https://typed.example.net/a",
+            true,
+            ResourceType::Script
+        ));
+        assert!(!matches(
+            "https://typed.example.net/a",
+            true,
+            ResourceType::Image
+        ));
+        assert!(matches(
+            "https://nottype.example.net/a",
+            true,
+            ResourceType::Fetch
+        ));
+        assert!(!matches(
+            "https://nottype.example.net/a",
+            true,
+            ResourceType::Image
+        ));
     }
 
     #[test]

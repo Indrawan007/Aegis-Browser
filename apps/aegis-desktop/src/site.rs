@@ -313,8 +313,7 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
                 }
             } else {
                 if ui.button("Allow").clicked()
-                    && let Err(error) =
-                        session.grant_permission(site, &origin, permission, None)
+                    && let Err(error) = session.grant_permission(site, &origin, permission, None)
                 {
                     show_error(ui, &error, palette);
                 }
@@ -388,10 +387,7 @@ fn refused_text(permissions: &[PermissionType]) -> String {
             PermissionType::ClipboardWrite => "changing the clipboard",
         })
         .collect();
-    format!(
-        "The page asked for {}. This was refused.",
-        names.join(", ")
-    )
+    format!("The page asked for {}. This was refused.", names.join(", "))
 }
 
 #[cfg(test)]

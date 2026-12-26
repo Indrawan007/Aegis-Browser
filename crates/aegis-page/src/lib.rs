@@ -29,11 +29,11 @@ use aegis_browser::{BrowserError, BrowserNetwork};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
 use aegis_ipc::IpcError;
-pub use aegis_ipc::{PermissionState, PermissionType};
 use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
 pub use aegis_ipc::page::{
     Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
 };
+pub use aegis_ipc::{PermissionState, PermissionType};
 pub use aegis_network::RequestInterceptor;
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::{FilterList, PrivacyConfig};
