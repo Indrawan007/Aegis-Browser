@@ -614,7 +614,9 @@ impl NetworkClient {
             .clear_partition(partition);
     }
 
-    /// Remove cached responses for one top-level site across partitions.
+    /// Remove cached responses involving one site: as the top-level site
+    /// of a partition, or as the origin of third-party responses cached
+    /// under another site's partition.
     pub fn clear_cache_site(&self, site: &aegis_core::Site) {
         self.cache
             .lock()

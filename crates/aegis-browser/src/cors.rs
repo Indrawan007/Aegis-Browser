@@ -106,6 +106,9 @@ impl BrowserNetwork {
         // The origin that other servers see. It gets lost when one of them
         // sends the request on to a third one.
         let mut sender = page.ascii_serialization();
+        // Private-network trust comes from the page origin alone and does
+        // not change across redirects.
+        let allow_private_network = crate::initiator_is_local(page);
         let mut redirects = 0;
         loop {
             let target = Origin::from_url(&request.url);
@@ -125,14 +128,15 @@ impl BrowserNetwork {
 
             let is_cors = kind == ResponseKind::Cors;
             if is_cors && needs_preflight(&request) {
-                self.ask_first(&request, &sender, with_credentials).await?;
+                self.ask_first(&request, &sender, with_credentials, allow_private_network)
+                    .await?;
             }
             let mut sent = request.clone();
             let is_read = matches!(request.method, RequestMethod::Get | RequestMethod::Head);
             if is_cors || !is_read {
                 sent.headers.push(("origin".into(), sender.clone()));
             }
-            let response = self.send(&sent).await?;
+            let response = self.send(&sent, allow_private_network).await?;
             if is_cors {
                 check_agreement(&response, &sender, with_credentials)?;
             }
@@ -186,6 +190,7 @@ impl BrowserNetwork {
         request: &BrowserRequest,
         sender: &str,
         with_credentials: bool,
+        allow_private_network: bool,
     ) -> Result<(), BrowserError> {
         let mut unsafe_headers: Vec<&str> = request
             .headers
@@ -215,7 +220,7 @@ impl BrowserNetwork {
             body: Vec::new(),
             ..request.clone()
         };
-        let answer = self.send(&question).await?;
+        let answer = self.send(&question, allow_private_network).await?;
         check_agreement(&answer, sender, with_credentials)?;
         if !(200..300).contains(&answer.status) {
             return Err(BrowserError::Cors("the server rejected the question"));

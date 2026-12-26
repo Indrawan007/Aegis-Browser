@@ -19,6 +19,7 @@ use aegis_core::{
 };
 use aegis_network::{
     CookieRequestMode, CookieStore, NetworkClient, NetworkError, NetworkRequest, NetworkResponse,
+    RequestInterceptor,
 };
 use aegis_privacy::{PrivacyConfig, PrivacyEngine};
 use aegis_storage::{CookieRequestContext, StorageError, StorageService};
@@ -191,6 +192,17 @@ impl BrowserNetwork {
         network_config: aegis_network::NetworkConfig,
         storage: Arc<Mutex<StorageService>>,
     ) -> Result<Self, NetworkError> {
+        Self::new_with_interceptor(privacy_config, network_config, storage, None)
+    }
+
+    /// Like [`Self::new`], with a host hook that sees every request before
+    /// transmission (see `aegis_network::RequestInterceptor`).
+    pub fn new_with_interceptor(
+        privacy_config: PrivacyConfig,
+        network_config: aegis_network::NetworkConfig,
+        storage: Arc<Mutex<StorageService>>,
+        interceptor: Option<Arc<dyn RequestInterceptor>>,
+    ) -> Result<Self, NetworkError> {
         // keep config as-is; caller controls trust/limits
         network_config.validate()?;
         let store = Arc::new(StorageCookieStore::new(storage.clone()));
@@ -198,8 +210,9 @@ impl BrowserNetwork {
         // private addresses, whatever the navigation client allows.
         let mut page_config = network_config.clone();
         page_config.allow_private_network = false;
-        let page_network = NetworkClient::with_hooks(page_config, None, Some(store.clone()))?;
-        let network = NetworkClient::with_hooks(network_config, None, Some(store))?;
+        let page_network =
+            NetworkClient::with_hooks(page_config, interceptor.clone(), Some(store.clone()))?;
+        let network = NetworkClient::with_hooks(network_config, interceptor, Some(store))?;
         Ok(Self {
             privacy: PrivacyEngine::new(privacy_config),
             network,
@@ -233,9 +246,16 @@ impl BrowserNetwork {
         &self,
         mut request: BrowserRequest,
     ) -> Result<NetworkResponse, BrowserError> {
+        // Private-network trust is decided once, from the request as it
+        // starts. Redirects rewrite `request.initiator` to model the new
+        // first party, and that must not launder a page-initiated
+        // navigation into a trusted one at the next hop: a public server
+        // redirecting to a loopback address keeps the strict client.
+        let allow_private_network = (request.is_top_level_navigation && request.is_user_initiated)
+            || initiator_is_local(&request.initiator);
         let mut redirects = 0usize;
         loop {
-            let response = self.send(&request).await?;
+            let response = self.send(&request, allow_private_network).await?;
             let Some(redirect) = response.redirect.clone() else {
                 return Ok(response);
             };
@@ -292,7 +312,11 @@ impl BrowserNetwork {
     }
 
     /// Ask the policy about one request and send it. Does not follow redirects.
-    async fn send(&self, request: &BrowserRequest) -> Result<NetworkResponse, BrowserError> {
+    async fn send(
+        &self,
+        request: &BrowserRequest,
+        allow_private_network: bool,
+    ) -> Result<NetworkResponse, BrowserError> {
         let now = UnixMillis::now();
         let request_id = RequestId::new(self.next_request_id.fetch_add(1, Ordering::Relaxed));
         let target_site = Site::from_url(&request.url);
@@ -357,18 +381,11 @@ impl BrowserNetwork {
         if is_without_credentials {
             authorization.credentials = CredentialMode::Omit;
         }
-        // Private Network Access: only navigations the trusted UI started
-        // itself and pages that are already local may reach private
-        // addresses. Everything a public page starts — subresources,
-        // fetches, and its own top-level navigations and forms alike —
-        // goes through the client that blocks them at resolve time. A
-        // page-initiated navigation stays untrusted across its redirects:
-        // `is_user_initiated` is never rewritten by `fetch`, and a hop can
-        // only make the initiator local by first connecting under the
-        // stricter client.
-        let client = if (request.is_top_level_navigation && request.is_user_initiated)
-            || initiator_is_local(&request.initiator)
-        {
+        // Private Network Access: the caller decided whether this request
+        // may reach private addresses, from the original request (see
+        // `fetch` and `fetch_for_script`). It is not recomputed here from
+        // fields that redirect handling rewrites, such as the initiator.
+        let client = if allow_private_network {
             &self.network
         } else {
             &self.page_network
