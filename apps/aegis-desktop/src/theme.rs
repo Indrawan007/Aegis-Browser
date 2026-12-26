@@ -233,7 +233,13 @@ pub fn filled_button(ui: &mut Ui, label: &str, base: Color32, is_enabled: bool) 
     } else {
         Palette::faded(Color32::WHITE, 0.7)
     };
-    painter.text(rect.center(), Align2::CENTER_CENTER, label, font, text_color);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        text_color,
+    );
     response
 }
 

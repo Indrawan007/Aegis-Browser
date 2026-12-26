@@ -8,8 +8,8 @@
 use aegis_core::{Site, SiteSettings, Url};
 use aegis_page::{PageError, PermissionType, Session, SiteUsage};
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, RichText, Sense,
-    Stroke, Ui, vec2,
+    Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, RichText, Sense, Stroke, Ui,
+    vec2,
 };
 
 use crate::address::{is_insecure, short_text};

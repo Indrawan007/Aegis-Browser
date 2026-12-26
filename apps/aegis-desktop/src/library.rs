@@ -5,8 +5,7 @@ use aegis_core::{Site, UnixMillis, Url};
 use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
 use eframe::egui::{
     Align, Color32, CornerRadius, FontId, Frame, Key, Label, Layout, Margin, Modifiers,
-    PointerButton, Rect,
-    RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
+    PointerButton, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
 };
 
 use crate::address::short_text;
@@ -162,21 +161,20 @@ impl Library {
         // content. Below that, the search and the buttons go onto a
         // second row and the search gives up width instead of
         // overflowing the row.
-        let closes = if ui.available_width() >= SINGLE_ROW_WIDTH {
-            let mut closes = false;
+        let mut closes = false;
+        if ui.available_width() >= SINGLE_ROW_WIDTH {
             ui.horizontal(|ui| {
                 self.show_sections(ui, palette);
                 closes = self.show_search_and_buttons(ui, palette, SEARCH_WIDE);
             });
-            closes
         } else {
             self.show_sections(ui, palette);
             ui.horizontal(|ui| {
                 // Reserve room for Close and Clear all… plus spacing.
                 let width = (ui.available_width() - BUTTONS_WIDTH).clamp(80.0, SEARCH_WIDE);
-                self.show_search_and_buttons(ui, palette, width)
-            })
-        };
+                closes = self.show_search_and_buttons(ui, palette, width);
+            });
+        }
         let text = if self.is_private {
             "This window is private: all of this is gone when it closes."
         } else {
