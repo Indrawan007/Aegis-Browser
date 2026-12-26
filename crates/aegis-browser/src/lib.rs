@@ -192,16 +192,28 @@ impl BrowserNetwork {
         network_config: aegis_network::NetworkConfig,
         storage: Arc<Mutex<StorageService>>,
     ) -> Result<Self, NetworkError> {
-        Self::new_with_interceptor(privacy_config, network_config, storage, None)
+        Self::new_inner(privacy_config, network_config, storage, None)
     }
 
     /// Like [`Self::new`], with a host hook that sees every request before
     /// transmission (see `aegis_network::RequestInterceptor`).
     ///
-    /// Hidden: this exists for tests and embedders with a host hook of
-    /// their own, not as part of the browser's stable surface.
+    /// Hidden from the stable surface: a host hook can replace network
+    /// answers, so this is a test/embedder facility, not part of the
+    /// browser's contract. It is deliberately not feature-gated —
+    /// `scripts/check_deps.py` forbids a crate depending on itself, which
+    /// is the usual way to switch such a feature on for integration tests.
     #[doc(hidden)]
     pub fn new_with_interceptor(
+        privacy_config: PrivacyConfig,
+        network_config: aegis_network::NetworkConfig,
+        storage: Arc<Mutex<StorageService>>,
+        interceptor: Option<Arc<dyn RequestInterceptor>>,
+    ) -> Result<Self, NetworkError> {
+        Self::new_inner(privacy_config, network_config, storage, interceptor)
+    }
+
+    fn new_inner(
         privacy_config: PrivacyConfig,
         network_config: aegis_network::NetworkConfig,
         storage: Arc<Mutex<StorageService>>,
@@ -234,6 +246,8 @@ impl BrowserNetwork {
     /// Forget cached responses for one site, in both clients. Deleting a
     /// site's stored data must also forget what the cache still remembers
     /// of it, or personalized responses outlive the deletion in memory.
+    /// Responses in flight for the site at this moment are not stored
+    /// when they land (see `aegis_network::NetworkClient::clear_cache_site`).
     pub fn clear_cache_site(&self, site: &Site) {
         self.network.clear_cache_site(site);
         self.page_network.clear_cache_site(site);
