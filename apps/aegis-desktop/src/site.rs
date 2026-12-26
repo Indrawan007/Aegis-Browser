@@ -5,7 +5,7 @@
 //! lock, an information mark, or a small "Not secure" pill. The panel opens
 //! right below it (DESIGN.md section 5.4).
 
-use aegis_core::{Site, SiteSettings, Url};
+use aegis_core::{Origin, Site, SiteSettings, Url};
 use aegis_page::{PageError, PermissionType, Session, SiteUsage};
 use eframe::egui::{
     Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, RichText, Sense, Stroke, Ui,
@@ -142,6 +142,7 @@ impl Tab {
             }
         };
         let mut change = show_switches(ui, site, settings, palette);
+        show_permissions(ui, session, url, site, palette);
         if let Some(shown) = &self.shown {
             let (summary, hosts) = blocked_parts(&shown.blocked.hosts());
             if !summary.is_empty() {
@@ -251,6 +252,60 @@ fn show_switches(
     ui.checkbox(&mut settings.cookies, "Cookies and stored data");
     ui.checkbox(&mut settings.blocks_trackers, "Block trackers");
     (settings != before).then_some(Change::Settings(settings))
+}
+
+/// What this origin may do only with the user's agreement. Everything is
+/// denied until allowed here; revoking records the refusal. The browser
+/// has no device behind these yet, so allowing one only changes what the
+/// page is told ("unavailable" instead of "denied"), and changed choices
+/// apply from the next load of the page.
+fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, palette: Palette) {
+    ui.label(
+        RichText::new("Permissions of this page")
+            .size(CAPTION_SIZE)
+            .color(palette.text_muted),
+    );
+    let origin = Origin::from_url(url);
+    let labels = [
+        "Camera",
+        "Microphone",
+        "Location",
+        "Notifications",
+        "Read the clipboard",
+        "Write the clipboard",
+    ];
+    for (permission, name) in PermissionType::ALL.into_iter().zip(labels) {
+        let granted = match session.permission_state(site, &origin, permission) {
+            Ok(Some(state)) => state == "granted",
+            Ok(None) => false,
+            Err(error) => {
+                show_error(ui, &error, palette);
+                false
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(name)
+                    .size(BODY_SIZE)
+                    .color(palette.text_primary),
+            );
+            ui.label(
+                RichText::new(if granted { "allowed" } else { "denied" })
+                    .size(CAPTION_SIZE)
+                    .color(palette.text_muted),
+            );
+            if ui.button(if granted { "Revoke" } else { "Allow" }).clicked() {
+                let result = if granted {
+                    session.revoke_permission(site, &origin, permission)
+                } else {
+                    session.grant_permission(site, &origin, permission, None)
+                };
+                if let Err(error) = result {
+                    show_error(ui, &error, palette);
+                }
+            }
+        });
+    }
 }
 
 fn connection(url: &Url, palette: Palette) -> (&'static str, Color32) {

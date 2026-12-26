@@ -1698,6 +1698,66 @@ fn pages_learn_at_once_that_they_do_not_get_devices() {
 }
 
 #[test]
+fn granted_permissions_are_unavailable_not_denied() {
+    let mut ctx = WebContext::new(document("<p>")).unwrap();
+    ctx.set_page(&Url::parse("https://a.example/").unwrap(), 100.0, 100.0);
+    ctx.set_granted_permissions(vec![
+        PermissionType::Geolocation,
+        PermissionType::Microphone,
+        PermissionType::Camera,
+        PermissionType::Notifications,
+        PermissionType::ClipboardWrite,
+    ]);
+    ctx.eval(ASK).unwrap();
+    let mut lines = console_of(&mut ctx);
+    lines.sort();
+    let mut expected = vec![
+        "copy NotFoundError",
+        "devices 0",
+        "granted granted",
+        "media NotFoundError",
+        "media TypeError",
+        "not shown",
+        "object object",
+        "place false",
+        "query TypeError",
+        "query granted",
+    ];
+    expected.sort_unstable();
+    assert_eq!(lines, expected);
+    // Nothing was refused: every ask had a grant.
+    assert!(ctx.take_refused().is_empty());
+    assert!(ctx.take_errors().is_empty());
+}
+
+#[test]
+fn fingerprint_surface_is_uniform() {
+    let mut ctx = WebContext::new(document("<p>")).unwrap();
+    ctx.set_page(&Url::parse("https://a.example/").unwrap(), 100.0, 100.0);
+    let result = ctx
+        .eval(
+            "
+            const canvas = document.createElement('canvas');
+            [
+              String(canvas.getContext('2d')),
+              String(canvas.getContext('webgl')),
+              navigator.userAgent,
+              navigator.platform,
+              navigator.vendor,
+              navigator.hardwareConcurrency,
+              navigator.maxTouchPoints,
+              navigator.webdriver,
+              new Date().getTimezoneOffset(),
+            ].join('|')",
+        )
+        .expect("script");
+    assert_eq!(
+        result.value,
+        HostValue::String("null|null|Aegis/0.1|Linux x86_64||2|0|false|0".into())
+    );
+}
+
+#[test]
 fn pages_work_without_their_scripts() {
     let html = "<body onload=\"document.title = 'ran'\"><title>old</title>\
         <script>document.title = 'ran'</script><noscript><p>None</p></noscript>\

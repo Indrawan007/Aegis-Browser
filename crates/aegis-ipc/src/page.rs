@@ -36,6 +36,9 @@ pub struct RenderPage {
     pub full_page: bool,
     /// What the user chose for the site.
     pub settings: SiteSettings,
+    /// Permissions the user granted this origin, decided when the page
+    /// loaded. Revoking one takes effect on the next load.
+    pub granted: Vec<PermissionType>,
 }
 
 /// How the user clicked. All but the first open links in another tab.

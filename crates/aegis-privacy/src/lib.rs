@@ -5,8 +5,10 @@
 //! It does not perform network I/O, does not own storage, and does not depend on
 //! DOM/renderer code.
 
+mod filters;
 mod trackers;
 
+pub use filters::{FilterList, FilterStats};
 pub use trackers::TrackerList;
 
 use aegis_core::{
@@ -32,6 +34,9 @@ pub struct PrivacyConfig {
     pub block_mixed_content: bool,
     pub referrer_policy: ReferrerPolicy,
     pub trackers: TrackerList,
+    /// Network rules from a filter list (EasyList/uBlock subset). Empty
+    /// by default: no list is fetched or bundled.
+    pub filters: FilterList,
     pub authorization_ttl_secs: u64,
 }
 
@@ -43,6 +48,7 @@ impl Default for PrivacyConfig {
             block_mixed_content: true,
             referrer_policy: ReferrerPolicy::StrictOriginWhenCrossOrigin,
             trackers: TrackerList::bundled(),
+            filters: FilterList::default(),
             authorization_ttl_secs: 30,
         }
     }
@@ -70,6 +76,23 @@ impl PrivacyConfig {
         for domain in domains {
             self.trackers.allow(domain.as_ref());
         }
+        self
+    }
+
+    /// Block requests that match this filter list. Unlike the tracker
+    /// list, filter rules also match first-party requests.
+    #[must_use]
+    pub fn with_filters(mut self, filters: FilterList) -> Self {
+        self.filters = filters;
+        self
+    }
+
+    /// Parse filter list text (see [`FilterList::parse`]) and apply it.
+    /// Callers that need the parse stats should parse first and use
+    /// [`Self::with_filters`].
+    #[must_use]
+    pub fn with_filter_text(mut self, text: &str) -> Self {
+        self.filters = FilterList::parse(text).0;
         self
     }
 }
@@ -103,6 +126,9 @@ impl PrivacyEngine {
         }
 
         let blocks_trackers = self.config.block_trackers && context.settings.blocks_trackers;
+        if blocks_trackers && self.is_filtered(context) {
+            return PolicyDecision::Block(BlockReason::Filter);
+        }
         if blocks_trackers && self.is_tracker(context) {
             return PolicyDecision::Block(BlockReason::Tracker);
         }
@@ -138,6 +164,26 @@ impl PrivacyEngine {
         } else {
             CredentialMode::SameOrigin
         }
+    }
+
+    /// A filter rule matches. Unlike tracker blocking, filter rules also
+    /// apply to first-party requests (ad servers on the page's own domain
+    /// are the point of the lists), but a top-level navigation is never
+    /// filtered: the user typed that address.
+    fn is_filtered(&self, context: &RequestContext) -> bool {
+        if self.config.filters.is_empty() {
+            return false;
+        }
+        let is_navigation = context.resource_type == ResourceType::Document
+            && Site::from_url(&context.target)
+                .is_some_and(|site| site == context.top_level_site);
+        !is_navigation
+            && self.config.filters.matches(
+                &context.target,
+                context.is_third_party,
+                &context.top_level_site,
+                context.resource_type,
+            )
     }
 
     /// A tracker only follows people on the sites of others. Its own site keeps
@@ -212,6 +258,48 @@ mod tests {
             decision,
             PolicyDecision::Block(BlockReason::Tracker)
         ));
+    }
+
+    #[test]
+    fn filter_rules_also_block_first_party_but_not_navigations() {
+        let engine = PrivacyEngine::new(
+            PrivacyConfig::default().with_filter_text("||ads.app.example^\n||tracker.example^\n"),
+        );
+        // First-party ad server on the page's own domain: blocked.
+        let decision = engine.evaluate(
+            &ctx("https://ads.app.example/banner.js", false, ResourceType::Script),
+            UnixMillis(0),
+        );
+        assert!(matches!(decision, PolicyDecision::Block(BlockReason::Filter)));
+        // The tracker rule blocks third-party requests too.
+        let decision = engine.evaluate(
+            &ctx("https://tracker.example/p.js", true, ResourceType::Script),
+            UnixMillis(0),
+        );
+        assert!(matches!(decision, PolicyDecision::Block(BlockReason::Filter)));
+        // A top-level navigation to the site itself is never filtered.
+        let decision = engine.evaluate(
+            &ctx("https://app.example/", false, ResourceType::Document),
+            UnixMillis(0),
+        );
+        assert!(matches!(decision, PolicyDecision::Allow(_)));
+    }
+
+    #[test]
+    fn filter_exceptions_and_site_opt_out() {
+        let engine = PrivacyEngine::new(
+            PrivacyConfig::default().with_filter_text("||ads.example^\n@@||ads.example/keep.js\n"),
+        );
+        let decision = engine.evaluate(
+            &ctx("https://ads.example/keep.js", true, ResourceType::Script),
+            UnixMillis(0),
+        );
+        assert!(matches!(decision, PolicyDecision::Allow(_)));
+        // The site's own switch turns filter blocking off too.
+        let mut context = ctx("https://ads.example/ad.js", true, ResourceType::Script);
+        context.settings.blocks_trackers = false;
+        let decision = engine.evaluate(&context, UnixMillis(0));
+        assert!(matches!(decision, PolicyDecision::Allow(_)));
     }
 
     #[test]

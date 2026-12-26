@@ -71,6 +71,9 @@ pub(crate) struct WebState {
     pub(crate) runs_scripts: bool,
     /// What the page asked for and did not get since the host last asked.
     pub(crate) refused: Vec<PermissionType>,
+    /// Permissions the user granted this page's origin (a snapshot from
+    /// load time, set by the host).
+    pub(crate) granted: Vec<PermissionType>,
 }
 
 /// What scripts want to show of the page.
@@ -162,6 +165,7 @@ impl WebState {
             open_select: None,
             runs_scripts: true,
             refused: Vec::new(),
+            granted: Vec::new(),
         }
     }
 

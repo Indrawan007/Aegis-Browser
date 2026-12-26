@@ -440,6 +440,13 @@ impl WebContext {
         std::mem::take(&mut self.state.borrow_mut().refused)
     }
 
+    /// Permissions the user granted this page's origin. Scripts that ask
+    /// for one are told the capability is unavailable instead of refused;
+    /// everything else stays refused.
+    pub fn set_granted_permissions(&mut self, granted: Vec<PermissionType>) {
+        self.state.borrow_mut().granted = granted;
+    }
+
     /// Tell scripts that the viewport has another size.
     pub fn resize(&mut self, width: f32, height: f32) {
         {

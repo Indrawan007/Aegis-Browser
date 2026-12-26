@@ -451,6 +451,7 @@ impl OpenPage {
         };
         let mut context = WebContext::with_config(document, config)?;
         context.set_page(&page.url, viewport.width, viewport.height);
+        context.set_granted_permissions(page.granted.clone());
         let script_loader = Rc::clone(browser);
         context.set_script_loader(script_loader);
         context.set_site_data(Rc::clone(browser) as Rc<RefCell<dyn SiteData>>);
