@@ -198,11 +198,11 @@ impl BrowserNetwork {
     /// Like [`Self::new`], with a host hook that sees every request before
     /// transmission (see `aegis_network::RequestInterceptor`).
     ///
-    /// Only available with the `test-support` feature (this crate's own
-    /// tests enable it through a dev-dependency), and hidden from the
-    /// stable surface: a host hook can replace network answers, so it is
-    /// a test/embedder facility, not part of the browser's contract.
-    #[cfg(feature = "test-support")]
+    /// Hidden from the stable surface: a host hook can replace network
+    /// answers, so this is a test/embedder facility, not part of the
+    /// browser's contract. It is deliberately not feature-gated —
+    /// `scripts/check_deps.py` forbids a crate depending on itself, which
+    /// is the usual way to switch such a feature on for integration tests.
     #[doc(hidden)]
     pub fn new_with_interceptor(
         privacy_config: PrivacyConfig,
