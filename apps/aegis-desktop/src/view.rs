@@ -82,7 +82,8 @@ impl Tab {
                     let hint = RichText::new("Type an address, for example example.com")
                         .size(BODY_SIZE)
                         .color(palette.text_muted);
-                    let mut layouter = move |ui: &Ui, text, wrap_width| {
+                    let mut layouter =
+                        move |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                         ui.painter()
                             .layout_job(address_job(text.as_str(), wrap_width, palette))
                     };
