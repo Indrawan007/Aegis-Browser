@@ -4,8 +4,8 @@
 [1m[92m    Checking[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
 [1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
 [1m[92m    Checking[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
-[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
 [1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
+[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
 [1m[92m    Checking[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
 [1m[92m    Checking[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
 [1m[92m    Checking[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
@@ -20,38 +20,23 @@
 [1m[92m    Checking[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
 [1m[92m    Checking[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
 [1m[91merror[E0282][0m[1m: type annotations needed[0m
-  [1m[94m--> [0mapps/aegis-desktop/src/view.rs:85:46
+  [1m[94m--> [0mapps/aegis-desktop/src/view.rs:85:55
    [1m[94m|[0m
-[1m[94m85[0m [1m[94m|[0m                     let mut layouter = move |ui, text, wrap_width| {
-   [1m[94m|[0m                                              [1m[91m^^[0m
+[1m[94m85[0m [1m[94m|[0m                     let mut layouter = move |ui: &Ui, text, wrap_width| {
+   [1m[94m|[0m                                                       [1m[91m^^^^[0m
 [1m[94m86[0m [1m[94m|[0m                         ui.painter()
-   [1m[94m|[0m                         [1m[94m--[0m [1m[94mtype must be known at this point[0m
+[1m[94m87[0m [1m[94m|[0m                             .layout_job(address_job(text.as_str(), wrap_width, palette))
+   [1m[94m|[0m                                                     [1m[94m----[0m [1m[94mtype must be known at this point[0m
    [1m[94m|[0m
 [1m[96mhelp[0m: consider giving this closure parameter an explicit type
    [1m[94m|[0m
-[1m[94m85[0m [1m[94m| [0m                    let mut layouter = move |ui[92m: /* Type */[0m, text, wrap_width| {
-   [1m[94m|[0m                                                [92m++++++++++++[0m
+[1m[94m85[0m [1m[94m| [0m                    let mut layouter = move |ui: &Ui, text[92m: /* Type */[0m, wrap_width| {
+   [1m[94m|[0m                                                           [92m++++++++++++[0m
 
 [1mFor more information about this error, try `rustc --explain E0282`.[0m
 [1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop") due to 1 previous error
 [1m[33mwarning[0m: build failed, waiting for other jobs to finish...
-[1m[91merror[0m[1m: lifetime may not live long enough[0m
-   [1m[94m--> [0mapps/aegis-desktop/src/view.rs:533:13
-    [1m[94m|[0m
-[1m[94m532[0m [1m[94m|[0m           let parts = |text: &str| {
-    [1m[94m|[0m                              [1m[94m-[0m   [1m[94m-[0m [1m[94mreturn type of closure is `std::vec::Vec<(&'2 str, _)>`[0m
-    [1m[94m|[0m                              [1m[94m|[0m
-    [1m[94m|[0m                              [1m[94mlet's call the lifetime of this reference `'1`[0m
-[1m[94m533[0m [1m[94m|[0m [1m[91m/[0m             address_job(text, 400.0, LIGHT)
-[1m[94m534[0m [1m[94m|[0m [1m[91m|[0m                 .sections
-[1m[94m535[0m [1m[94m|[0m [1m[91m|[0m                 .iter()
-[1m[94m536[0m [1m[94m|[0m [1m[91m|[0m                 .map(|section| {
-[1m[94m...[0m   [1m[91m|[0m
-[1m[94m541[0m [1m[94m|[0m [1m[91m|[0m                 })
-[1m[94m542[0m [1m[94m|[0m [1m[91m|[0m                 .collect::<Vec<_>>()
-    [1m[94m|[0m [1m[91m|____________________________________^[0m [1m[91mreturning this value requires that `'1` must outlive `'2`[0m
-
-[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop" test) due to 2 previous errors
+[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop" test) due to 1 previous error
 [1m[33mwarning[0m[1m: unused dependency `aegis-ipc`[0m
   [1m[94m--> [0mcrates/aegis-network/Cargo.toml:11:1
    [1m[94m|[0m
