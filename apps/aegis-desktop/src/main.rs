@@ -14,6 +14,7 @@ mod page;
 mod site;
 mod tab;
 mod tabs;
+mod theme;
 mod view;
 mod window;
 

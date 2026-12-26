@@ -4,21 +4,20 @@
 use aegis_core::{Site, UnixMillis, Url};
 use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
 use eframe::egui::{
-    Align, Color32, Key, Label, Layout, Modifiers, PointerButton, RichText, ScrollArea, Sense,
-    TextEdit, Ui, vec2,
+    Align, Button, CornerRadius, Frame, Key, Label, Layout, Margin, Modifiers, PointerButton,
+    Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
 };
 
 use crate::address::short_text;
+use crate::theme::{BODY_SIZE, CAPTION_SIZE, RADIUS_POPOVER, Palette};
 
 /// Entries that the list has at first, and how many more the user gets each time.
 const ENTRIES: usize = 200;
 const MAX_CHARS: usize = 160;
 const MAX_HOST_CHARS: usize = 40;
-const ROW_HEIGHT: f32 = 30.0;
-const MAX_WIDTH: f32 = 860.0;
-
-const GRAY: Color32 = Color32::from_gray(95);
-const RED: Color32 = Color32::from_rgb(176, 32, 32);
+const ROW_HEIGHT: f32 = 36.0;
+/// The centered column of the library (DESIGN.md section 5.5).
+const MAX_WIDTH: f32 = 760.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -114,8 +113,12 @@ impl Library {
                 action = Some(LibraryAction::Close);
             }
         }
-        let margin = ((ui.available_width() - MAX_WIDTH) / 2.0).max(16.0);
-        let area = ui.max_rect().shrink2(vec2(margin, 16.0));
+        let full = ui.max_rect();
+        let margin = ((full.width() - MAX_WIDTH) / 2.0).max(16.0);
+        let area = Rect::from_min_max(
+            full.min + vec2(margin, 28.0),
+            full.max - vec2(margin, 16.0),
+        );
         ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(area), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             action = self.show_head(ui).or(action.take());
@@ -123,7 +126,12 @@ impl Library {
                 action = Some(self.delete(session, deletion));
             }
             if let Some(message) = &self.message {
-                ui.label(message);
+                let palette = self.palette();
+                ui.label(
+                    RichText::new(message)
+                        .size(BODY_SIZE)
+                        .color(palette.text_secondary),
+                );
             }
             ui.separator();
             let shown = match self.section {
@@ -138,45 +146,77 @@ impl Library {
         action
     }
 
+    fn palette(&self) -> Palette {
+        Palette::for_private(self.is_private)
+    }
+
     fn show_head(&mut self, ui: &mut Ui) -> Option<LibraryAction> {
+        let palette = self.palette();
         let mut closes = false;
         ui.horizontal(|ui| {
-            for (section, name) in [
-                (Section::History, "History"),
-                (Section::Sites, "Data of sites"),
-            ] {
-                let name = RichText::new(name).size(18.0).color(Color32::BLACK);
-                if ui.selectable_label(self.section == section, name).clicked() {
-                    self.section = section;
-                    self.asks = None;
-                }
-            }
+            // The section switch as one pill, the search at the right.
+            Frame::new()
+                .fill(palette.input)
+                .corner_radius(CornerRadius::same(RADIUS_POPOVER))
+                .inner_margin(Margin::symmetric(4, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (section, name) in [
+                            (Section::History, "History"),
+                            (Section::Sites, "Site Data"),
+                        ] {
+                            let selected = self.section == section;
+                            let color = if selected {
+                                palette.text_primary
+                            } else {
+                                palette.text_secondary
+                            };
+                            let label =
+                                RichText::new(name).size(BODY_SIZE).color(color);
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.section = section;
+                                self.asks = None;
+                            }
+                        }
+                    });
+                });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                closes = ui.button("Close").clicked();
-                if ui.button("Delete everything…").clicked() {
+                // Right-to-left: first added is rightmost, so the order
+                // on screen is search, Close, Clear all… at the right.
+                if ui.button("Clear all…").clicked() {
                     self.asks = Some(Deletion::Everything);
+                }
+                closes = ui.button("Close").clicked();
+                let search = TextEdit::singleline(&mut self.search)
+                    .hint_text(
+                        RichText::new("Search…")
+                            .size(BODY_SIZE)
+                            .color(palette.text_muted),
+                    )
+                    .background_color(palette.input)
+                    .desired_width(220.0);
+                let response = ui.add(search);
+                if !std::mem::replace(&mut self.has_focus, true) {
+                    response.request_focus();
+                }
+                if response.changed() {
+                    self.limit = ENTRIES;
+                    self.is_old = true;
                 }
             });
         });
-        let search = TextEdit::singleline(&mut self.search)
-            .hint_text("Search")
-            .background_color(Color32::from_gray(243))
-            .desired_width(f32::INFINITY);
-        let response = ui.add(search);
-        if !std::mem::replace(&mut self.has_focus, true) {
-            response.request_focus();
-        }
-        if response.changed() {
-            self.limit = ENTRIES;
-            self.is_old = true;
-        }
         let text = if self.is_private {
             "This window is private: all of this is gone when it closes."
         } else {
             "Visited pages are kept for 90 days. Nobody else gets this list, but whoever can use \
              your account on this computer can read it, and the data of sites too."
         };
-        ui.label(RichText::new(text).color(GRAY));
+        ui.label(
+            RichText::new(text)
+                .size(CAPTION_SIZE)
+                .color(palette.text_muted),
+        );
         closes.then_some(LibraryAction::Close)
     }
 
@@ -193,14 +233,23 @@ impl Library {
                 name_of(site)
             ),
         };
+        let palette = self.palette();
         let mut answer = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(question).color(RED).strong());
-            if ui.button("Delete").clicked() {
-                answer = Some(true);
-            }
+            ui.label(
+                RichText::new(question)
+                    .size(BODY_SIZE)
+                    .color(palette.danger)
+                    .strong(),
+            );
             if ui.button("Cancel").clicked() {
                 answer = Some(false);
+            }
+            let delete =
+                Button::new(RichText::new("Delete").color(eframe::egui::Color32::WHITE))
+                    .fill(palette.danger);
+            if ui.add(delete).clicked() {
+                answer = Some(true);
             }
         });
         let deletion = answer.and_then(|_| self.asks.take());
@@ -227,19 +276,30 @@ impl Library {
                     }
                     continue;
                 };
-                show_row(ui, |ui| {
+                let palette = self.palette();
+                show_row(ui, palette, |ui, _is_hovered| {
                     if ui.button("Delete").clicked() {
                         deleted = Some(entry.id);
                     }
-                    ui.label(RichText::new(age(entry.visited_at, now)).color(GRAY));
+                    ui.label(
+                        RichText::new(age(entry.visited_at, now))
+                            .size(CAPTION_SIZE)
+                            .color(palette.text_muted),
+                    );
                     let host = entry.url.host_str().unwrap_or_default();
-                    ui.label(RichText::new(short_text(host, MAX_HOST_CHARS)).color(GRAY));
+                    ui.label(
+                        RichText::new(short_text(host, MAX_HOST_CHARS))
+                            .size(CAPTION_SIZE)
+                            .color(palette.text_muted),
+                    );
                     ui.add_space(8.0);
                     let address = short_text(entry.url.as_str(), MAX_CHARS);
                     let title = short_text(entry.title.trim(), MAX_CHARS);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let title = if title.is_empty() { &address } else { &title };
-                        let link = RichText::new(title).color(Color32::from_rgb(22, 74, 150));
+                        let link = RichText::new(title)
+                            .size(BODY_SIZE)
+                            .color(palette.text_primary);
                         let link = Label::new(link).truncate().sense(Sense::click());
                         let response = ui.add(link).on_hover_text(&address);
                         let is_middle = response.clicked_by(PointerButton::Middle);
@@ -270,13 +330,22 @@ impl Library {
         let area = ScrollArea::vertical().auto_shrink(false);
         area.show_rows(ui, ROW_HEIGHT, self.sites.len(), |ui, range| {
             for usage in &self.sites[range] {
-                show_row(ui, |ui| {
-                    if ui.button("Delete…").clicked() {
+                let palette = self.palette();
+                show_row(ui, palette, |ui, is_hovered| {
+                    // The per-site delete appears while the row is hovered.
+                    if is_hovered && ui.button("Delete…").clicked() {
                         self.asks = Some(Deletion::Site(usage.site.clone()));
                     }
-                    ui.label(RichText::new(amounts(usage)).color(GRAY));
+                    ui.label(
+                        RichText::new(amounts(usage))
+                            .size(CAPTION_SIZE)
+                            .color(palette.text_muted),
+                    );
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(Label::new(name_of(&usage.site)).truncate());
+                        let name = RichText::new(name_of(&usage.site))
+                            .size(BODY_SIZE)
+                            .color(palette.text_primary);
+                        ui.add(Label::new(name).truncate());
                     });
                 });
             }
@@ -290,14 +359,31 @@ impl Library {
             "Nothing was found"
         };
         ui.add_space(24.0);
-        ui.vertical_centered(|ui| ui.label(RichText::new(text).color(GRAY).size(16.0)));
+        let palette = self.palette();
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(text)
+                    .color(palette.text_muted)
+                    .size(BODY_SIZE),
+            )
+        });
     }
 }
 
-/// A row of a list. The contents start at the right side.
-fn show_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let size = vec2(ui.available_width(), ROW_HEIGHT);
-    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add_contents);
+/// A row of a list, 36 pt tall with a soft hover highlight. The
+/// contents start at the right side; the closure also learns whether
+/// the row is hovered (for a delete button that only then appears).
+fn show_row(ui: &mut Ui, palette: Palette, add_contents: impl FnOnce(&mut Ui, bool)) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    let is_hovered = response.hovered();
+    if is_hovered {
+        ui.painter()
+            .rect_filled(rect, 6.0, Palette::faded(palette.hover, 0.6));
+    }
+    ui.allocate_ui_at_rect(rect, Layout::right_to_left(Align::Center), |ui| {
+        add_contents(ui, is_hovered)
+    });
 }
 
 /// The host of a site. Most have a secure connection, so the others are marked.
