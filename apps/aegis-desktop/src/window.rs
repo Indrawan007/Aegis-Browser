@@ -255,7 +255,7 @@ impl BrowserWindow {
         Popup::menu(&button).show(|ui| {
             // 220 pt wide (DESIGN.md section 4.2), but never wider
             // than the window itself on a narrow one.
-            let width = (ui.ctx().screen_rect().width() - 16.0).clamp(120.0, 220.0);
+            let width = (ui.ctx().content_rect().width() - 16.0).clamp(120.0, 220.0);
             ui.set_min_width(width);
             let mut item = |name: &str, keys: &str| {
                 let button = egui::Button::new(name).shortcut_text(keys);
