@@ -102,7 +102,7 @@ fn is_below(path: &str, start: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || start.ends_with('/') || rest.starts_with('/'))
 }
 
-fn normalize_domain(value: &str) -> String {
+pub(crate) fn normalize_domain(value: &str) -> String {
     value.trim().trim_matches('.').to_ascii_lowercase()
 }
 

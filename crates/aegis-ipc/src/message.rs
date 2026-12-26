@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Version of the IPC contract. Processes from the same build must match.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Errors produced while framing, encoding, or validating IPC messages.
 #[derive(Debug, Error)]
@@ -135,6 +135,31 @@ pub enum PermissionType {
     Notifications,
     ClipboardRead,
     ClipboardWrite,
+}
+
+impl PermissionType {
+    /// Every permission a page can ask for.
+    pub const ALL: [Self; 6] = [
+        Self::Camera,
+        Self::Microphone,
+        Self::Geolocation,
+        Self::Notifications,
+        Self::ClipboardRead,
+        Self::ClipboardWrite,
+    ];
+
+    /// The name pages and the storage layer use for this permission.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Camera => "camera",
+            Self::Microphone => "microphone",
+            Self::Geolocation => "geolocation",
+            Self::Notifications => "notifications",
+            Self::ClipboardRead => "clipboard-read",
+            Self::ClipboardWrite => "clipboard-write",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

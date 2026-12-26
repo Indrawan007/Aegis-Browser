@@ -228,6 +228,7 @@ async fn expired_or_mismatched_authorization_is_rejected() {
         .await;
     let client = NetworkClient::new(NetworkConfig {
         tls_trust: TlsTrust::Bundled,
+        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
@@ -377,6 +378,7 @@ async fn body_size_limit_is_enforced() {
         .await;
     let client = NetworkClient::new(NetworkConfig {
         max_body_bytes: 128,
+        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
@@ -520,6 +522,7 @@ async fn cookie_store_is_used_for_attach_and_set_cookie_capture() {
     let client = NetworkClient::with_hooks(
         NetworkConfig {
             tls_trust: TlsTrust::Custom(vec![CA_DER.to_vec()]),
+            allow_private_network: true,
             ..NetworkConfig::default()
         },
         None,
@@ -570,6 +573,7 @@ async fn interceptor_can_block_modify_and_respond_locally() {
     let client = NetworkClient::with_interceptor(
         NetworkConfig {
             user_agent: None,
+            allow_private_network: true,
             ..NetworkConfig::default()
         },
         Some(Arc::new(CountingInterceptor {
@@ -660,7 +664,11 @@ async fn cache_is_partitioned_and_respects_vary() {
         }
     })
     .await;
-    let client = NetworkClient::new(NetworkConfig::default()).expect("client");
+    let client = NetworkClient::new(NetworkConfig {
+        allow_private_network: true,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
     let url = Url::parse(&format!("http://127.0.0.1:{}/resource", addr.port())).expect("url");
 
     let mut req_a_en = NetworkRequest::get(
@@ -736,6 +744,7 @@ async fn compressed_bodies_are_decoded_within_the_limit() {
     .await;
     let client = NetworkClient::new(NetworkConfig {
         max_body_bytes: 2000,
+        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
@@ -788,6 +797,7 @@ async fn tls_validation_fails_without_trusted_root() {
         connect_timeout: Duration::from_secs(2),
         response_timeout: Duration::from_secs(2),
         body_timeout: Duration::from_secs(2),
+        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
@@ -874,6 +884,7 @@ async fn dns_over_https_resolves_target_host() {
         tls_trust: TlsTrust::Custom(vec![CA_DER.to_vec()]),
         doh: Some(doh),
         user_agent: None,
+        allow_private_network: true,
         ..NetworkConfig::default()
     })
     .expect("client");
@@ -931,7 +942,11 @@ async fn private_targets_are_blocked_when_private_network_is_not_allowed() {
     assert!(error.to_string().contains("private"), "{error}");
 
     // The same target works when private addresses are allowed.
-    let client = NetworkClient::new(NetworkConfig::default()).expect("client");
+    let client = NetworkClient::new(NetworkConfig {
+        allow_private_network: true,
+        ..NetworkConfig::default()
+    })
+    .expect("client");
     let url = Url::parse(&format!("http://127.0.0.1:{}/", addr.port())).expect("url");
     let response = client
         .execute(NetworkRequest::get(

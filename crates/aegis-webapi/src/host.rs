@@ -292,23 +292,35 @@ const ELEMENTS: &[(&str, Function)] = &[
     }),
 ];
 
+/// The permission a name stands for, as the prelude uses names.
+fn permission_of(name: &str) -> Result<PermissionType, JsError> {
+    Ok(match name {
+        "camera" => PermissionType::Camera,
+        "microphone" => PermissionType::Microphone,
+        "geolocation" => PermissionType::Geolocation,
+        "notifications" => PermissionType::Notifications,
+        "clipboard-read" => PermissionType::ClipboardRead,
+        "clipboard-write" => PermissionType::ClipboardWrite,
+        name => return Err(error(format!("there is no permission `{name}`"))),
+    })
+}
+
 /// Everything that is not about nodes.
 const PAGE: &[(&str, Function)] = &[
     ("runsScripts", |state, _| Ok(state.runs_scripts.into())),
     ("refuse", |state, args| {
-        let permission = match args.text(0)? {
-            "camera" => PermissionType::Camera,
-            "microphone" => PermissionType::Microphone,
-            "geolocation" => PermissionType::Geolocation,
-            "notifications" => PermissionType::Notifications,
-            "clipboard-read" => PermissionType::ClipboardRead,
-            "clipboard-write" => PermissionType::ClipboardWrite,
-            name => return Err(error(format!("there is no permission `{name}`"))),
-        };
+        let permission = permission_of(args.text(0)?)?;
         if !state.refused.contains(&permission) {
             state.refused.push(permission);
         }
         Ok(HostValue::Undefined)
+    }),
+    ("decide", |state, args| {
+        // Names that are not permissions this browser knows (midi, push,
+        // ...) are simply never granted.
+        let granted = permission_of(args.text(0)?)
+            .is_ok_and(|permission| state.granted.contains(&permission));
+        Ok(granted.into())
     }),
     ("setHooks", |state, args| {
         state.hooks = args.0.iter().filter_map(HostValue::as_function).collect();

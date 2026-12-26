@@ -78,6 +78,8 @@ pub struct RequestContext {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockReason {
     Tracker,
+    /// A rule from the filter list matched.
+    Filter,
     ThirdPartyCookie,
     MixedContent,
     Certificate,

@@ -54,7 +54,9 @@ authorization before sending bytes.
 - Response body and header count are bounded. The body limit counts before and after
   decompression.
 - URLs with embedded credentials are rejected.
-- When `NetworkConfig::allow_private_network` is false, resolve results are
+- `NetworkConfig::allow_private_network` defaults to `false`: a direct
+  library user is fail-closed and opts in explicitly (for example for a
+  local development server). When it is false, resolve results are
   filtered to globally routable addresses before connecting (loopback,
   RFC 1918, link-local, CGNAT, documentation ranges, etc., including
   IPv4-mapped/NAT64/6to4 spellings). The browser uses such a client for

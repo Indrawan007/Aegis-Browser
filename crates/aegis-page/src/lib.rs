@@ -34,6 +34,7 @@ use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPa
 pub use aegis_ipc::page::{
     Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
 };
+pub use aegis_network::RequestInterceptor;
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
@@ -197,6 +198,19 @@ impl FormData {
 
 impl Session {
     pub fn new(options: SessionOptions) -> Result<Self, PageError> {
+        Self::new_with_interceptor(options, None)
+    }
+
+    /// Create a session whose requests also pass through `interceptor`
+    /// (see `aegis_network::RequestInterceptor`): the hook sees every
+    /// navigation and subresource request of every page of the session,
+    /// after the privacy policy has allowed it, and may replace the
+    /// answer. This is the embedder's place in the request lifecycle;
+    /// withholding it leaves the privacy policy as the only gate.
+    pub fn new_with_interceptor(
+        options: SessionOptions,
+        interceptor: Option<Arc<dyn RequestInterceptor>>,
+    ) -> Result<Self, PageError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -210,7 +224,20 @@ impl Session {
         let privacy = PrivacyConfig::default()
             .with_tracker_domains(&options.blocked_domains)
             .with_allowed_domains(&options.allowed_domains);
-        let network = BrowserNetwork::new(privacy, NetworkConfig::default(), Arc::clone(&storage))?;
+        // A session serves user-typed navigations, including local ones,
+        // so its navigation client may reach private addresses. The
+        // browser layer still forces a strict client for page-initiated
+        // requests from non-local origins (Private Network Access).
+        let network_config = NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        };
+        let network = BrowserNetwork::new_with_interceptor(
+            privacy,
+            network_config,
+            Arc::clone(&storage),
+            interceptor,
+        )?;
         Ok(Self {
             options,
             runtime: Arc::new(runtime),
@@ -258,6 +285,71 @@ impl Session {
     /// scripts and their data until they load again, but send no more cookies.
     pub fn set_site_settings(&self, site: &Site, settings: SiteSettings) -> Result<(), PageError> {
         Ok(self.storage().set_site_settings(site, settings)?)
+    }
+
+    /// What the user decided about one permission of one origin of a
+    /// site ("granted" or "denied"); `None` when nothing was decided.
+    /// Expired decisions count as absent, and a page gets no permission
+    /// without an unexpired grant.
+    pub fn permission_state(
+        &self,
+        site: &Site,
+        origin: &Origin,
+        permission: PermissionType,
+    ) -> Result<Option<String>, PageError> {
+        Ok(self
+            .storage()
+            .get_permission(site, origin, permission.name(), UnixMillis::now())?
+            .map(|(state, _)| state))
+    }
+
+    /// Let the origin of the site use a permission, until `expires_at`
+    /// (`None` keeps it until revoked). The browser has no device behind
+    /// most permissions yet, so a granted page learns "unavailable"
+    /// instead of "denied" (see `docs/privacy-support.md`).
+    pub fn grant_permission(
+        &self,
+        site: &Site,
+        origin: &Origin,
+        permission: PermissionType,
+        expires_at: Option<UnixMillis>,
+    ) -> Result<(), PageError> {
+        Ok(self
+            .storage()
+            .set_permission(site, origin, permission.name(), "granted", expires_at)?)
+    }
+
+    /// Take a permission back. The refusal is recorded, so the origin
+    /// stays denied until the user allows it again.
+    pub fn revoke_permission(
+        &self,
+        site: &Site,
+        origin: &Origin,
+        permission: PermissionType,
+    ) -> Result<(), PageError> {
+        Ok(self
+            .storage()
+            .set_permission(site, origin, permission.name(), "denied", None)?)
+    }
+
+    /// Permissions the user granted this origin, for the page process.
+    /// This is a snapshot at load time: revoking a permission while the
+    /// page is open takes effect on the next load.
+    fn granted_permissions(&self, url: &Url) -> Vec<PermissionType> {
+        let Some(site) = Site::from_url(url) else {
+            return Vec::new();
+        };
+        let origin = Origin::from_url(url);
+        let now = UnixMillis::now();
+        let storage = self.storage();
+        PermissionType::ALL
+            .into_iter()
+            .filter(|permission| {
+                storage
+                    .get_permission(&site, &origin, permission.name(), now)
+                    .is_ok_and(|decision| decision.is_some_and(|(state, _)| state == "granted"))
+            })
+            .collect()
     }
 
     /// What one site stores.
@@ -332,12 +424,14 @@ impl Session {
         }
         check_content_type(&response, warnings)?;
 
+        let granted = self.granted_permissions(&response.url);
         let page = RenderPage {
             url: response.url.clone(),
             width: size.width,
             height: size.height,
             full_page: size.full_page,
             settings: loader.settings(),
+            granted,
         };
         process
             .channel
