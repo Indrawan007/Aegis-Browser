@@ -1,0 +1,73 @@
+diff --git a/apps/aegis-desktop/src/site.rs b/apps/aegis-desktop/src/site.rs
+index 5ce16a0..3c379f1 100644
+--- a/apps/aegis-desktop/src/site.rs
++++ b/apps/aegis-desktop/src/site.rs
+@@ -301,7 +301,13 @@ fn still_refused(
+ /// re-read before the page's next interaction, so revoking stops a grant
+ /// without reloading the page. "Allow" keeps the grant until revoked;
+ /// "Allow for a day" expires it after 24 hours.
+-fn show_permissions(ui: &mut Ui, session: &Session, origin: &Origin, site: &Site, palette: Palette) {
++fn show_permissions(
++    ui: &mut Ui,
++    session: &Session,
++    origin: &Origin,
++    site: &Site,
++    palette: Palette,
++) {
+     ui.label(
+         RichText::new("Permissions of this page")
+             .size(CAPTION_SIZE)
+diff --git a/crates/aegis-page/src/lib.rs b/crates/aegis-page/src/lib.rs
+index 73d134b..7c217a6 100644
+--- a/crates/aegis-page/src/lib.rs
++++ b/crates/aegis-page/src/lib.rs
+@@ -712,7 +712,12 @@ impl Page {
+             *g == generation && *u == self.url && until.is_none_or(|until| now.0 < until.0)
+         });
+         if valid {
+-            return self.granted_cache.as_ref().expect("cache checked").2.clone();
++            return self
++                .granted_cache
++                .as_ref()
++                .expect("cache checked")
++                .2
++                .clone();
+         }
+         let (granted, until) = granted_permissions_of(
+             &self.storage.lock().unwrap_or_else(PoisonError::into_inner),
+diff --git a/crates/aegis-page/tests/hostile.rs b/crates/aegis-page/tests/hostile.rs
+index d1546f6..d5df9be 100644
+--- a/crates/aegis-page/tests/hostile.rs
++++ b/crates/aegis-page/tests/hostile.rs
+@@ -279,9 +279,7 @@ fn revoking_a_permission_reaches_the_open_page() {
+     session
+         .grant_permission(&site, &origin, PermissionType::Camera, None)
+         .unwrap();
+-    let mut page = session
+-        .open(&url, size, &Stopper::default())
+-        .expect("page");
++    let mut page = session.open(&url, size, &Stopper::default()).expect("page");
+     server.join().unwrap();
+ 
+     // The first interaction carries the grant...
+diff --git a/crates/aegis-privacy/src/filters.rs b/crates/aegis-privacy/src/filters.rs
+index 22e9b27..18744d2 100644
+--- a/crates/aegis-privacy/src/filters.rs
++++ b/crates/aegis-privacy/src/filters.rs
+@@ -299,10 +299,12 @@ fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
+     // groups, a leading `/^` regex anchor) rejects the rule instead of
+     // being matched as literal text.
+     if let Some(path) = &path {
+-        let unsupported = path
+-            .chars()
+-            .any(|c| matches!(c, '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'))
+-            || (path.starts_with("/^") && path.len() > 2);
++        let unsupported = path.chars().any(|c| {
++            matches!(
++                c,
++                '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'
++            )
++        }) || (path.starts_with("/^") && path.len() > 2);
+         if unsupported {
+             return Err(());
+         }
