@@ -1542,10 +1542,14 @@ async fn responses_in_flight_when_a_site_is_cleared_are_not_cached() {
                 *hits == 1
             };
             if is_first {
-                if let Some(arrived) = arrived_slot.lock().unwrap().take() {
+                // Take the receivers in their own scopes so no lock guard
+                // is held across the await below.
+                let arrived = arrived_slot.lock().unwrap().take();
+                if let Some(arrived) = arrived {
                     let _ = arrived.send(());
                 }
-                if let Some(release) = release_slot.lock().unwrap().take() {
+                let release = release_slot.lock().unwrap().take();
+                if let Some(release) = release {
                     let _ = release.await;
                 }
             }
