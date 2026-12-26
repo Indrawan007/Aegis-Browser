@@ -1,7 +1,7 @@
 //! Draws a tab: its address, its page, and what is on top of the page.
 
 use aegis_page::{Area, ClickKind, PageView, ViewChange};
-use eframe::egui::text::{LayoutJob, TextBuffer, TextFormat, TextWrapping};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Frame,
     IMEPurpose, Id, Key, Layout, Margin, Order, PointerButton, Pos2, Rect, RichText, ScrollArea,
@@ -82,7 +82,7 @@ impl Tab {
                     let hint = RichText::new("Type an address, for example example.com")
                         .size(BODY_SIZE)
                         .color(palette.text_muted);
-                    let mut layouter = move |ui: &Ui, text: &dyn TextBuffer, wrap_width: f32| {
+                    let mut layouter = move |ui, text, wrap_width| {
                         ui.painter()
                             .layout_job(address_job(text.as_str(), wrap_width, palette))
                     };
@@ -533,7 +533,12 @@ mod tests {
             address_job(text, 400.0, LIGHT)
                 .sections
                 .iter()
-                .map(|section| (&text[section.byte_range.clone()], section.format.color))
+                .map(|section| {
+                    (
+                        &text[section.byte_range.start.0..section.byte_range.end.0],
+                        section.format.color,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -558,7 +563,7 @@ mod tests {
             let joined: String = address_job(text, 400.0, LIGHT)
                 .sections
                 .iter()
-                .map(|section| &text[section.byte_range.clone()])
+                .map(|section| &text[section.byte_range.start.0..section.byte_range.end.0])
                 .collect();
             assert_eq!(joined, text);
         }

@@ -258,9 +258,9 @@ mod tests {
 
     #[test]
     fn faded_colors_keep_their_hue() {
-        let faded = LIGHT.faded(LIGHT.text_muted, 0.45);
+        let faded = Palette::faded(LIGHT.text_muted, 0.45);
         assert_eq!((faded.r(), faded.g(), faded.b()), (138, 138, 150));
         assert!(faded.a() < 128);
-        assert_eq!(LIGHT.faded(LIGHT.text_muted, 2.0), LIGHT.text_muted);
+        assert_eq!(Palette::faded(LIGHT.text_muted, 2.0), LIGHT.text_muted);
     }
 }
