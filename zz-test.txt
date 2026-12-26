@@ -5,36 +5,19 @@
 [1m[92m   Compiling[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
 [1m[92m   Compiling[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
 [1m[92m   Compiling[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
-[1m[92m   Compiling[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+[1m[92m   Compiling[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
 [1m[92m   Compiling[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
 [1m[92m   Compiling[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
-[1m[92m   Compiling[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+[1m[92m   Compiling[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
 [1m[92m   Compiling[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
 [1m[92m   Compiling[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
 [1m[92m   Compiling[0m aegis-security v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-security)
-[1m[92m   Compiling[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
 [1m[92m   Compiling[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+[1m[92m   Compiling[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
 [1m[92m   Compiling[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
 [1m[92m   Compiling[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
 [1m[92m   Compiling[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
 [1m[92m   Compiling[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
-[1m[91merror[E0282][0m[1m: type annotations needed[0m
-  [1m[94m--> [0mapps/aegis-desktop/src/view.rs:85:55
-   [1m[94m|[0m
-[1m[94m85[0m [1m[94m|[0m                     let mut layouter = move |ui: &Ui, text, wrap_width| {
-   [1m[94m|[0m                                                       [1m[91m^^^^[0m
-[1m[94m86[0m [1m[94m|[0m                         ui.painter()
-[1m[94m87[0m [1m[94m|[0m                             .layout_job(address_job(text.as_str(), wrap_width, palette))
-   [1m[94m|[0m                                                     [1m[94m----[0m [1m[94mtype must be known at this point[0m
-   [1m[94m|[0m
-[1m[96mhelp[0m: consider giving this closure parameter an explicit type
-   [1m[94m|[0m
-[1m[94m85[0m [1m[94m| [0m                    let mut layouter = move |ui: &Ui, text[92m: /* Type */[0m, wrap_width| {
-   [1m[94m|[0m                                                           [92m++++++++++++[0m
-
-[1mFor more information about this error, try `rustc --explain E0282`.[0m
-[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop" test) due to 1 previous error
-[1m[33mwarning[0m: build failed, waiting for other jobs to finish...
 [1m[33mwarning[0m[1m: unused dependency `thiserror`[0m
   [1m[94m--> [0mcrates/aegis-css/Cargo.toml:10:1
    [1m[94m|[0m
@@ -62,3 +45,178 @@
    [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
 [1m[96mhelp[0m: consider removing the dependency on `aegis-core`
 [1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 21.48s
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-browser/d24ad3ff788461b1/out/aegis_browser-d24ad3ff788461b1)
+
+running 3 tests
+test cors::tests::only_headers_that_a_form_can_send_are_safe ... ok
+test tests::redacted_target_keeps_only_origin_or_scheme ... ok
+test tests::local_initiators_are_recognized ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/browser_network.rs (target/debug/build/aegis-browser/9a9d37cab5a930fc/out/browser_network-9a9d37cab5a930fc)
+
+running 26 tests
+test browser_network_applies_privacy_and_cookie_store ... ok
+test browser_network_blocks_https_to_http_downgrade_redirect ... ok
+test blocked_request_event_does_not_persist_url_secrets ... ok
+test browser_network_follows_safe_redirect_and_rechecks_policy ... ok
+test clearing_a_site_forgets_its_cached_responses ... ok
+test clearing_a_site_forgets_its_third_party_cache_entries ... ok
+test clearing_a_site_forgets_resources_other_pages_fetched ... ok
+test answers_to_forms_can_lead_to_other_pages ... ok
+test browser_network_blocks_tracker_domain ... ok
+test page_initiated_navigations_cannot_reach_local_servers ... ok
+test browser_network_returns_redirect_response_for_post ... ok
+test preflights_from_local_pages_can_reach_local_servers ... ok
+test public_pages_cannot_reach_local_servers_but_local_pages_can ... ok
+test responses_in_flight_when_a_site_is_cleared_are_not_cached ... ok
+test redirects_from_public_pages_cannot_reach_local_servers ... ok
+test script_preflights_from_public_pages_cannot_reach_local_servers ... ok
+test script_redirects_from_local_pages_can_reach_local_servers ... ok
+test script_redirects_from_public_pages_cannot_reach_local_servers ... ok
+test scripts_only_read_other_origins_that_agree ... ok
+test scripts_send_cookies_only_to_the_origin_of_the_page ... ok
+test forms_of_other_sites_do_not_use_the_login ... ok
+test cross_origin_redirect_drops_caller_credentials ... ok
+test sites_get_no_cookies_if_the_user_turned_them_off ... ok
+test same_origin_redirect_keeps_caller_credentials ... ok
+test third_party_samesite_none_cookie_not_attached_under_default_policy ... ok
+test third_party_subresource_does_not_send_lax_cookie ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.32s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-compositor/4a914da4c4e924ce/out/aegis_compositor-4a914da4c4e924ce)
+
+running 7 tests
+test gradient::tests::colors_follow_the_shape ... ok
+test gradient::tests::transparent_colors_have_no_hue ... ok
+test shadow::tests::shadows_without_blur_are_sharp ... ok
+test shadow::tests::blurred_edges_are_half_as_dark ... ok
+test shape::tests::radii_fit_into_the_box ... ok
+test shape::tests::insets_keep_corners_parallel ... ok
+test shape::tests::coverage_adds_up_to_the_area ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/compositor.rs (target/debug/build/aegis-compositor/0d91e50870818147/out/compositor-0d91e50870818147)
+
+running 26 tests
+test display_list_bounds_account_for_clip_and_transforms ... ok
+test bitmaps_need_a_matching_buffer ... ok
+test display_list_validation_checks_stack_balance_and_bounds ... ok
+test frame_roundtrip_preserves_items_and_colors ... ok
+test images_are_drawn_sharp_at_their_natural_size ... ok
+test images_are_scaled_and_clipped ... ok
+test invalid_round_shapes_are_rejected ... ok
+test invalid_patterns_and_masks_are_rejected ... ok
+test masks_keep_what_lies_behind_opaque_pixels ... ok
+test opacity_groups_must_be_balanced ... ok
+test patterns_repeat_an_image_inside_their_area ... ok
+test rasterizer_antialiases_fractional_rect_edges ... ok
+test malformed_encoded_frames_return_errors_without_panicking ... ok
+test gradients_fill_the_tiles_of_patterns ... ok
+test rasterizer_paints_background_rects_clips_and_offsets ... ok
+test rasterizer_rejects_oversized_and_invalid_frames ... ok
+test rgba_source_over_and_coverage_blending ... ok
+test rasterizer_paints_borders_text_and_images ... ok
+test round_borders_follow_the_corners ... ok
+test shadows_show_only_on_one_side_of_the_box ... ok
+test text_bounds_use_font_metrics ... ok
+test round_shapes_leave_their_corners_free ... ok
+test right_to_left_text_starts_on_the_right ... ok
+test text_uses_real_glyph_shapes_on_the_baseline ... ok
+test text_is_clipped_and_bounded ... ok
+test opacity_groups_blend_their_items_as_a_whole ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-core/2a75c180aea07b39/out/aegis_core-2a75c180aea07b39)
+
+running 13 tests
+test geometry::tests::rect_edges_and_empty_state ... ok
+test id::tests::ids_are_distinct_types_with_stable_display ... ok
+test origin::tests::opaque_origin_roundtrips_as_null ... ok
+test origin::tests::derives_and_normalizes_tuple_origin ... ok
+test partition::tests::third_party_when_sites_differ ... ok
+test partition::tests::first_party_when_top_level_site_matches_origin_site ... ok
+test policy::tests::authorization_expires_at_deadline ... ok
+test site::tests::keeps_ip_and_localhost_hosts ... ok
+test site::tests::knows_public_suffixes ... ok
+test site::tests::reduces_subdomains_to_registrable_domain ... ok
+test site::tests::rejects_non_web_schemes_and_opaque_origins ... ok
+test site::tests::site_roundtrips_through_serde ... ok
+test time::tests::deadline_arithmetic_saturates ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-css/584a42782b96326b/out/aegis_css-584a42782b96326b)
+
+running 4 tests
+test calc::tests::calculates_numbers ... ok
+test calc::tests::rejects_invalid_calculations ... ok
+test calc::tests::calculates_lengths ... ok
+test calc::tests::huge_calculations_are_rejected ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+[1m[92m     Running[0m tests/css.rs (target/debug/build/aegis-css/0ebdbb0774fe2f4d/out/css-0ebdbb0774fe2f4d)
+
+running 11 tests
+test attribute_selectors_parse_operators_and_flags ... ok
+test colors_and_lengths_parse_and_resolve ... ok
+test media_queries_evaluate_types_ranges_and_preferences ... ok
+test malformed_css_is_recovered_or_ignored_without_panic ... ok
+test nth_child_patterns ... ok
+test parser_builds_rules_declarations_and_media ... ok
+test tokenizer_emits_core_token_kinds ... ok
+test selector_specificity_and_ast ... ok
+test tokenizer_handles_escapes_comments_strings_and_urls ... ok
+test corpus_stylesheets_parse_deterministically ... ok
+test deterministic_malformed_fuzz_smoke ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+[1m[92m     Running[0m unittests src/main.rs (target/debug/build/aegis-desktop/776d7dcac6cd5421/out/aegis_desktop-776d7dcac6cd5421)
+
+running 21 tests
+test address::tests::text_of_pages_is_made_harmless ... ok
+test address::tests::insecure_pages_are_recognized ... ok
+test address::tests::typed_addresses_get_a_scheme ... ok
+test history::tests::steps_lead_back_and_forward ... ok
+test keys::tests::keys_and_texts_come_once ... ok
+test library::tests::amounts_and_times_are_words ... ok
+test page::tests::waiting_commands_are_merged ... ok
+test site::tests::the_panel_tells_what_happened ... ok
+test tab::tests::tabs_have_a_title ... ok
+test tabs::tests::closing_goes_back_to_the_link_or_to_a_neighbor ... ok
+test tabs::tests::tabs_open_next_to_the_one_with_the_link ... ok
+test tabs::tests::the_visible_tab_stays_visible_when_others_move ... ok
+test tests::parses_arguments ... ok
+test tests::profiles_are_in_the_home_directory ... ok
+test theme::tests::faded_colors_keep_their_hue ... FAILED
+test theme::tests::tokens_match_the_design_document ... ok
+test view::tests::address_text_is_colored_by_part ... ok
+test view::tests::scroll_bars_match_the_page ... ok
+test history::tests::old_pages_are_forgotten ... ok
+test library::tests::deletion_reads_the_lists_again ... ok
+test tab::tests::pages_open_one_tab_for_each_click ... ok
+
+failures:
+
+---- theme::tests::faded_colors_keep_their_hue stdout ----
+
+thread 'theme::tests::faded_colors_keep_their_hue' (4182) panicked at apps/aegis-desktop/src/theme.rs:262:9:
+assertion `left == right` failed
+  left: (62, 62, 68)
+ right: (138, 138, 150)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    theme::tests::faded_colors_keep_their_hue
+
+test result: FAILED. 20 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+[1m[91merror[0m: test failed, to rerun pass `-p aegis-desktop --bin aegis-desktop`

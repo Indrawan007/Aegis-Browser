@@ -4,8 +4,8 @@
 [1m[92m    Checking[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
 [1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
 [1m[92m    Checking[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
-[1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
 [1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+[1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
 [1m[92m    Checking[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
 [1m[92m    Checking[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
 [1m[92m    Checking[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
@@ -19,24 +19,43 @@
 [1m[92m    Checking[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
 [1m[92m    Checking[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
 [1m[92m    Checking[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
-[1m[91merror[E0282][0m[1m: type annotations needed[0m
-  [1m[94m--> [0mapps/aegis-desktop/src/view.rs:85:55
-   [1m[94m|[0m
-[1m[94m85[0m [1m[94m|[0m                     let mut layouter = move |ui: &Ui, text, wrap_width| {
-   [1m[94m|[0m                                                       [1m[91m^^^^[0m
-[1m[94m86[0m [1m[94m|[0m                         ui.painter()
-[1m[94m87[0m [1m[94m|[0m                             .layout_job(address_job(text.as_str(), wrap_width, palette))
-   [1m[94m|[0m                                                     [1m[94m----[0m [1m[94mtype must be known at this point[0m
-   [1m[94m|[0m
-[1m[96mhelp[0m: consider giving this closure parameter an explicit type
-   [1m[94m|[0m
-[1m[94m85[0m [1m[94m| [0m                    let mut layouter = move |ui: &Ui, text[92m: /* Type */[0m, wrap_width| {
-   [1m[94m|[0m                                                           [92m++++++++++++[0m
+[1m[91merror[0m[1m: function `blocked_text` is never used[0m
+   [1m[94m--> [0mapps/aegis-desktop/src/site.rs:296:4
+    [1m[94m|[0m
+[1m[94m296[0m [1m[94m|[0m fn blocked_text(hosts: &[(String, u32)]) -> String {
+    [1m[94m|[0m    [1m[91m^^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `-D dead-code` implied by `-D warnings`
+    [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
 
-[1mFor more information about this error, try `rustc --explain E0282`.[0m
-[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop") due to 1 previous error
+[1m[91merror[0m[1m: this manual char comparison can be written more succinctly[0m
+   [1m[94m--> [0mapps/aegis-desktop/src/view.rs:434:15
+    [1m[94m|[0m
+[1m[94m434[0m [1m[94m|[0m         .find(|ch| matches!(ch, '/' | '?' | '#'))
+    [1m[94m|[0m               [1m[91m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m [1m[91mhelp: consider using an array of `char`: `['/', '?', '#']`[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mhelp[0m: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#manual_pattern_char_comparison
+    [1m[94m= [0m[1mnote[0m: `-D clippy::manual-pattern-char-comparison` implied by `-D warnings`
+    [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[allow(clippy::manual_pattern_char_comparison)]`
+
+[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop") due to 2 previous errors
 [1m[33mwarning[0m: build failed, waiting for other jobs to finish...
-[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop" test) due to 1 previous error
+[1m[91merror[0m[1m: the following explicit lifetimes could be elided: 'a[0m
+   [1m[94m--> [0mapps/aegis-desktop/src/view.rs:533:18
+    [1m[94m|[0m
+[1m[94m533[0m [1m[94m|[0m         fn parts<'a>(text: &'a str) -> Vec<(&'a str, Color32)> {
+    [1m[94m|[0m                  [1m[91m^^[0m         [1m[91m^^[0m               [1m[91m^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mhelp[0m: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#needless_lifetimes
+    [1m[94m= [0m[1mnote[0m: `-D clippy::needless-lifetimes` implied by `-D warnings`
+    [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[allow(clippy::needless_lifetimes)]`
+[1m[96mhelp[0m: elide the lifetimes
+    [1m[94m|[0m
+[1m[94m533[0m [91m- [0m        fn parts[91m<'a>[0m(text: &[91m'a [0mstr) -> Vec<(&[91m'a [0mstr, Color32)> {
+[1m[94m533[0m [92m+ [0m        fn parts(text: &str) -> Vec<(&str, Color32)> {
+    [1m[94m|[0m
+
+[1m[91merror[0m: could not compile `aegis-desktop` (bin "aegis-desktop" test) due to 2 previous errors
 [1m[33mwarning[0m[1m: unused dependency `aegis-ipc`[0m
   [1m[94m--> [0mcrates/aegis-network/Cargo.toml:11:1
    [1m[94m|[0m
@@ -46,12 +65,3 @@
    [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
 [1m[96mhelp[0m: consider removing the dependency on `aegis-ipc`
 [1m[33mwarning[0m: `aegis-network` (manifest) generated 1 warning
-[1m[33mwarning[0m[1m: unused dependency `aegis-core`[0m
-  [1m[94m--> [0mcrates/aegis-security/Cargo.toml:10:1
-   [1m[94m|[0m
-[1m[94m10[0m [1m[94m|[0m aegis-core.workspace = true
-   [1m[94m|[0m [1m[33m^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
-[1m[96mhelp[0m: consider removing the dependency on `aegis-core`
-[1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning

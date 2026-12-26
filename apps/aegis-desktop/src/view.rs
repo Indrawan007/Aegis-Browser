@@ -84,9 +84,9 @@ impl Tab {
                         .color(palette.text_muted);
                     let mut layouter =
                         move |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-                        ui.painter()
-                            .layout_job(address_job(text.as_str(), wrap_width, palette))
-                    };
+                            ui.painter()
+                                .layout_job(address_job(text.as_str(), wrap_width, palette))
+                        };
                     let mut output = TextEdit::singleline(&mut self.address)
                         .id(address)
                         .hint_text(hint)
