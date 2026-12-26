@@ -301,7 +301,13 @@ fn still_refused(
 /// re-read before the page's next interaction, so revoking stops a grant
 /// without reloading the page. "Allow" keeps the grant until revoked;
 /// "Allow for a day" expires it after 24 hours.
-fn show_permissions(ui: &mut Ui, session: &Session, origin: &Origin, site: &Site, palette: Palette) {
+fn show_permissions(
+    ui: &mut Ui,
+    session: &Session,
+    origin: &Origin,
+    site: &Site,
+    palette: Palette,
+) {
     ui.label(
         RichText::new("Permissions of this page")
             .size(CAPTION_SIZE)

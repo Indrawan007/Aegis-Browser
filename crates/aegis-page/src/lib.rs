@@ -712,7 +712,12 @@ impl Page {
             *g == generation && *u == self.url && until.is_none_or(|until| now.0 < until.0)
         });
         if valid {
-            return self.granted_cache.as_ref().expect("cache checked").2.clone();
+            return self
+                .granted_cache
+                .as_ref()
+                .expect("cache checked")
+                .2
+                .clone();
         }
         let (granted, until) = granted_permissions_of(
             &self.storage.lock().unwrap_or_else(PoisonError::into_inner),

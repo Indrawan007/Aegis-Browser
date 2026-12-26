@@ -299,10 +299,12 @@ fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
     // groups, a leading `/^` regex anchor) rejects the rule instead of
     // being matched as literal text.
     if let Some(path) = &path {
-        let unsupported = path
-            .chars()
-            .any(|c| matches!(c, '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'))
-            || (path.starts_with("/^") && path.len() > 2);
+        let unsupported = path.chars().any(|c| {
+            matches!(
+                c,
+                '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'
+            )
+        }) || (path.starts_with("/^") && path.len() > 2);
         if unsupported {
             return Err(());
         }

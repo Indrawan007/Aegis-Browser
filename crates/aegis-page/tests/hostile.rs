@@ -279,9 +279,7 @@ fn revoking_a_permission_reaches_the_open_page() {
     session
         .grant_permission(&site, &origin, PermissionType::Camera, None)
         .unwrap();
-    let mut page = session
-        .open(&url, size, &Stopper::default())
-        .expect("page");
+    let mut page = session.open(&url, size, &Stopper::default()).expect("page");
     server.join().unwrap();
 
     // The first interaction carries the grant...
