@@ -16,44 +16,42 @@
 [1m[92m   Compiling[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
 [1m[92m   Compiling[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
 [1m[92m   Compiling[0m x11rb v0.13.2
-[1m[92m   Compiling[0m unicode-general-category v1.1.0
 [1m[92m   Compiling[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
+[1m[92m   Compiling[0m unicode-general-category v1.1.0
 [1m[92m   Compiling[0m petgraph v0.8.3
-[1m[92m   Compiling[0m skrifa v0.49.0
 [1m[92m   Compiling[0m harfrust v0.15.0
-[1m[92m   Compiling[0m glutin_glx_sys v0.6.1
-[1m[92m   Compiling[0m glutin_egl_sys v0.7.1
-[1m[92m   Compiling[0m winit v0.30.13
+[1m[92m   Compiling[0m skrifa v0.49.0
 [1m[92m   Compiling[0m nom v8.0.0
+[1m[92m   Compiling[0m profiling v1.0.18
+[1m[92m   Compiling[0m unicode-properties v0.1.5
+[1m[92m   Compiling[0m self_cell v1.3.0
 [1m[92m   Compiling[0m raw-window-handle v0.6.2
 [1m[92m   Compiling[0m nohash-hasher v0.2.0
 [1m[92m   Compiling[0m unicode-segmentation v1.14.0
 [1m[92m   Compiling[0m uuid v1.30.0
-[1m[92m   Compiling[0m profiling v1.0.18
-[1m[92m   Compiling[0m unicode-properties v0.1.5
-[1m[92m   Compiling[0m self_cell v1.3.0
-[1m[92m   Compiling[0m epaint v0.38.1
 [1m[92m   Compiling[0m accesskit v0.25.2
+[1m[92m   Compiling[0m epaint v0.38.1
 [1m[92m   Compiling[0m tree_magic_mini v3.2.2
 [1m[92m   Compiling[0m sctk-adwaita v0.10.1
 [1m[92m   Compiling[0m xkbcommon-dl v0.4.2
-[1m[92m   Compiling[0m glutin v0.32.3
 [1m[92m   Compiling[0m wayland-protocols-plasma v0.3.12
 [1m[92m   Compiling[0m os_pipe v1.2.4
 [1m[92m   Compiling[0m dpi v0.1.2
 [1m[92m   Compiling[0m smol_str v0.2.2
 [1m[92m   Compiling[0m wl-clipboard-rs v0.9.5
 [1m[92m   Compiling[0m egui v0.38.1
+[1m[92m   Compiling[0m glutin_glx_sys v0.6.1
+[1m[92m   Compiling[0m winit v0.30.13
+[1m[92m   Compiling[0m glutin_egl_sys v0.7.1
 [1m[92m   Compiling[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
-[1m[92m   Compiling[0m glutin-winit v0.5.0
+[1m[92m   Compiling[0m glutin v0.32.3
 [1m[92m   Compiling[0m arboard v3.7.0
 [1m[92m   Compiling[0m smithay-clipboard v0.7.2
-[1m[92m   Compiling[0m glow v0.17.0
-[1m[92m   Compiling[0m litrs v1.1.0
 [1m[92m   Compiling[0m web-time v1.1.0
+[1m[92m   Compiling[0m glow v0.17.0
 [1m[92m   Compiling[0m egui-winit v0.38.1
 [1m[92m   Compiling[0m egui_glow v0.38.1
-[1m[92m   Compiling[0m document-features v0.2.12
+[1m[92m   Compiling[0m glutin-winit v0.5.0
 [1m[92m   Compiling[0m eframe v0.38.1
 [1m[92m   Compiling[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
 [1m[91merror[E0062][0m[1m: field `allow_private_network` specified more than once[0m
