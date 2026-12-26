@@ -1325,9 +1325,8 @@ async fn clearing_a_site_forgets_resources_other_pages_fetched() {
     let target_url = Url::parse(&format!("http://127.0.0.1:{}/any", addr.port())).unwrap();
     let site_b = Site::from_url(&target_url).unwrap();
     let target = target_url.as_str().to_owned();
-    let fetch = || {
-        browser.fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target))
-    };
+    let fetch =
+        || browser.fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target));
 
     fetch().await.expect("first fetch");
     fetch().await.expect("second fetch");
