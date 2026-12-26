@@ -7,8 +7,8 @@
 //! `aegis-text` (see `window::use_own_fonts`).
 
 use eframe::egui::{
-    Color32, Context, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Style, TextStyle, Visuals,
-    vec2,
+    Align2, Color32, Context, CornerRadius, FontId, Painter, Rect, Response, Sense, Stroke, Style,
+    TextStyle, Ui, Visuals, vec2,
 };
 
 /// One role of a color, in the light palette or in the private one.
@@ -131,7 +131,8 @@ pub const RADIUS_POPOVER: u8 = 8;
 /// Stroke of icons: finer than the old 1.8, rounded joins.
 pub const ICON_STROKE: f32 = 1.4;
 
-/// Apply the palette to egui's global style: panel and window fills,
+/// Apply the palette to egui's global style and force the matching
+/// theme (Light, or Dark for a private window): panel and window fills,
 /// widget corner radii, selection and link colors, and text sizes.
 /// Explicit fills in the panels still win where a panel draws its own
 /// background.
@@ -153,8 +154,13 @@ pub fn apply(context: &Context, is_private: bool) {
     visuals.extreme_bg_color = palette.input;
     visuals.faint_bg_color = palette.toolbar;
     visuals.selection.bg_fill = palette.accent;
-    visuals.selection.stroke = Stroke::NONE;
+    // egui paints selected text in `selection.stroke.color`, so it must
+    // be a visible color (white on the accent fill), never Stroke::NONE:
+    // with a transparent stroke the selected text itself disappears.
+    visuals.selection.stroke = Stroke::new(0.0, Color32::WHITE);
     visuals.hyperlink_color = palette.accent;
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_POPOVER);
+    visuals.window_stroke = Stroke::new(1.0, palette.border_subtle);
     visuals.override_text_color = Some(palette.text_primary);
     for widgets in [
         &mut visuals.widgets.inactive,
@@ -185,49 +191,74 @@ pub fn apply(context: &Context, is_private: bool) {
         .text_styles
         .insert(TextStyle::Small, FontId::proportional(CAPTION_SIZE));
     context.set_style_of(theme, std::sync::Arc::new(style));
+    // Storing a style for a theme does not activate it. Without this,
+    // the window follows egui's theme preference — on Linux that is
+    // `ThemePreference::System` with no system theme, which falls back
+    // to Dark even for a normal window.
+    context.set_theme(theme);
 }
 
-/// Stroke the outline of a rounded rectangle. `rect_filled` has no
-/// stroked counterpart used here, so the outline is sampled as a
-/// polyline: straight runs plus quarter arcs at the corners.
+/// A filled action button (accent or danger) with its own hover and
+/// pressed feedback. `Button::fill` would freeze one color for every
+/// state, so the fill is painted from the response the button itself
+/// allocates: lightened on hover, darkened while pressed.
+pub fn filled_button(ui: &mut Ui, label: &str, base: Color32, is_enabled: bool) -> Response {
+    let font = FontId::proportional(BODY_SIZE);
+    let text_size = {
+        let painter = ui.painter();
+        painter
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+    };
+    let size = vec2(text_size.x + 16.0, (text_size.y + 10.0).max(26.0));
+    let sense = if is_enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let fill = if !is_enabled {
+        Palette::faded(base, 0.5)
+    } else if response.is_pointer_button_down_on() {
+        mix(base, Color32::BLACK, 0.15)
+    } else if response.hovered() {
+        mix(base, Color32::WHITE, 0.12)
+    } else {
+        base
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), fill);
+    let text_color = if is_enabled {
+        Color32::WHITE
+    } else {
+        Palette::faded(Color32::WHITE, 0.7)
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        text_color,
+    );
+    response
+}
+
+/// Blend two colors: `0.0` is `a`, `1.0` is `b`.
+fn mix(a: Color32, b: Color32, fraction: f32) -> Color32 {
+    let blend = |x: u8, y: u8| -> u8 {
+        let t = fraction.clamp(0.0, 1.0);
+        (x as f32 * (1.0 - t) + y as f32 * t).round() as u8
+    };
+    Color32::from_rgb(
+        blend(a.r(), b.r()),
+        blend(a.g(), b.g()),
+        blend(a.b(), b.b()),
+    )
+}
+
+/// Stroke the outline of a rounded rectangle, inside its bounds.
 pub fn stroke_rounded_rect(painter: &Painter, rect: Rect, radius: f32, stroke: Stroke) {
-    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    // Corner centers with the angle their arc starts at, clockwise from
-    // the top-right in screen coordinates (y down). Consecutive arc
-    // endpoints sit on the rectangle's edges, so the straight runs
-    // between corners are drawn by the polyline itself.
-    let corners = [
-        (
-            Pos2::new(rect.right() - radius, rect.top() + radius),
-            -std::f32::consts::FRAC_PI_2,
-        ),
-        (
-            Pos2::new(rect.right() - radius, rect.bottom() - radius),
-            0.0,
-        ),
-        (
-            Pos2::new(rect.left() + radius, rect.bottom() - radius),
-            std::f32::consts::FRAC_PI_2,
-        ),
-        (
-            Pos2::new(rect.left() + radius, rect.top() + radius),
-            std::f32::consts::PI,
-        ),
-    ];
-    let mut points = Vec::with_capacity(20);
-    for (center, start) in corners {
-        for step in 0..=4 {
-            let angle = start + step as f32 * (std::f32::consts::FRAC_PI_2 / 4.0);
-            points.push(Pos2::new(
-                center.x + radius * angle.cos(),
-                center.y + radius * angle.sin(),
-            ));
-        }
-    }
-    if let Some(first) = points.first().copied() {
-        points.push(first);
-    }
-    painter.line(points, stroke);
+    painter.rect_stroke(rect, radius, stroke, eframe::egui::StrokeKind::Inside);
 }
 
 #[cfg(test)]
@@ -266,5 +297,40 @@ mod tests {
         assert!(faded.r() < LIGHT.text_muted.r());
         assert_eq!(Palette::faded(LIGHT.text_muted, 2.0), LIGHT.text_muted);
         assert_eq!(Palette::faded(LIGHT.text_muted, 1.0), LIGHT.text_muted);
+    }
+
+    #[test]
+    fn apply_forces_the_matching_theme_and_a_visible_selection() {
+        for (is_private, theme, palette) in [
+            (false, eframe::egui::Theme::Light, LIGHT),
+            (true, eframe::egui::Theme::Dark, PRIVATE),
+        ] {
+            let context = Context::default();
+            apply(&context, is_private);
+            // Storing the style is not enough: the theme itself must be
+            // the active one, or Linux falls back to egui's Dark style.
+            assert_eq!(context.theme(), theme, "private={is_private}");
+            let style = context.style_of(theme);
+            assert_eq!(style.visuals.panel_fill, palette.toolbar);
+            assert_eq!(style.visuals.window_fill, palette.surface);
+            assert_eq!(
+                style.visuals.window_stroke,
+                Stroke::new(1.0, palette.border_subtle)
+            );
+            // Selected text is painted in this color; transparent here
+            // would make selected text invisible on the accent block.
+            assert_eq!(style.visuals.selection.stroke.color, Color32::WHITE);
+            assert_eq!(style.visuals.selection.bg_fill, palette.accent);
+        }
+    }
+
+    #[test]
+    fn mix_blends_between_endpoints() {
+        let black = Color32::from_rgb(0, 0, 0);
+        let white = Color32::from_rgb(255, 255, 255);
+        assert_eq!(mix(black, white, 0.0), black);
+        assert_eq!(mix(black, white, 1.0), white);
+        assert_eq!(mix(black, white, 0.5), Color32::from_rgb(128, 128, 128));
+        assert_eq!(mix(black, white, 2.0), white);
     }
 }

@@ -4,8 +4,8 @@
 use aegis_core::{Site, UnixMillis, Url};
 use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
 use eframe::egui::{
-    Align, Button, CornerRadius, Frame, Key, Label, Layout, Margin, Modifiers, PointerButton, Rect,
-    RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Key, Label, Layout, Margin, Modifiers,
+    PointerButton, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
 };
 
 use crate::address::short_text;
@@ -18,6 +18,13 @@ const MAX_HOST_CHARS: usize = 40;
 const ROW_HEIGHT: f32 = 36.0;
 /// The centered column of the library (DESIGN.md section 5.5).
 const MAX_WIDTH: f32 = 760.0;
+/// Width the header row needs to keep the pill, search, and buttons on
+/// one line; below it the search drops to a second row.
+const SINGLE_ROW_WIDTH: f32 = 540.0;
+/// Search width when there is room for it.
+const SEARCH_WIDE: f32 = 220.0;
+/// Room reserved for Close and Clear all… beside the search.
+const BUTTONS_WIDTH: f32 = 140.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -149,58 +156,25 @@ impl Library {
 
     fn show_head(&mut self, ui: &mut Ui) -> Option<LibraryAction> {
         let palette = self.palette();
+        // The pill, a 220 pt search, and both buttons need over 500 pt
+        // on one row, but the window narrows to about 288 pt of
+        // content. Below that, the search and the buttons go onto a
+        // second row and the search gives up width instead of
+        // overflowing the row.
         let mut closes = false;
-        ui.horizontal(|ui| {
-            // The section switch as one pill, the search at the right.
-            Frame::new()
-                .fill(palette.input)
-                .corner_radius(CornerRadius::same(RADIUS_POPOVER))
-                .inner_margin(Margin::symmetric(4, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (section, name) in
-                            [(Section::History, "History"), (Section::Sites, "Site Data")]
-                        {
-                            let selected = self.section == section;
-                            let color = if selected {
-                                palette.text_primary
-                            } else {
-                                palette.text_secondary
-                            };
-                            let label = RichText::new(name).size(BODY_SIZE).color(color);
-                            if ui.selectable_label(selected, label).clicked() {
-                                self.section = section;
-                                self.asks = None;
-                            }
-                        }
-                    });
-                });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Right-to-left: first added is rightmost, so the order
-                // on screen is search, Close, Clear all… at the right.
-                if ui.button("Clear all…").clicked() {
-                    self.asks = Some(Deletion::Everything);
-                }
-                closes = ui.button("Close").clicked();
-                let search = TextEdit::singleline(&mut self.search)
-                    .hint_text(
-                        RichText::new("Search…")
-                            .size(BODY_SIZE)
-                            .color(palette.text_muted),
-                    )
-                    .background_color(palette.input)
-                    .desired_width(220.0);
-                let response = ui.add(search);
-                if !std::mem::replace(&mut self.has_focus, true) {
-                    response.request_focus();
-                }
-                if response.changed() {
-                    self.limit = ENTRIES;
-                    self.is_old = true;
-                }
+        if ui.available_width() >= SINGLE_ROW_WIDTH {
+            ui.horizontal(|ui| {
+                self.show_sections(ui, palette);
+                closes = self.show_search_and_buttons(ui, palette, SEARCH_WIDE);
             });
-        });
+        } else {
+            self.show_sections(ui, palette);
+            ui.horizontal(|ui| {
+                // Reserve room for Close and Clear all… plus spacing.
+                let width = (ui.available_width() - BUTTONS_WIDTH).clamp(80.0, SEARCH_WIDE);
+                closes = self.show_search_and_buttons(ui, palette, width);
+            });
+        }
         let text = if self.is_private {
             "This window is private: all of this is gone when it closes."
         } else {
@@ -213,6 +187,70 @@ impl Library {
                 .color(palette.text_muted),
         );
         closes.then_some(LibraryAction::Close)
+    }
+
+    /// The History / Site Data switch as one pill.
+    fn show_sections(&mut self, ui: &mut Ui, palette: Palette) {
+        Frame::new()
+            .fill(palette.input)
+            .corner_radius(CornerRadius::same(RADIUS_POPOVER))
+            .inner_margin(Margin::symmetric(4, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (section, name) in
+                        [(Section::History, "History"), (Section::Sites, "Site Data")]
+                    {
+                        let selected = self.section == section;
+                        let color = if selected {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        };
+                        let label = RichText::new(name).size(BODY_SIZE).color(color);
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.section = section;
+                            self.asks = None;
+                        }
+                    }
+                });
+            });
+    }
+
+    /// Search, then Close and Clear all… at the right edge. Returns
+    /// true when Close was clicked.
+    fn show_search_and_buttons(
+        &mut self,
+        ui: &mut Ui,
+        palette: Palette,
+        search_width: f32,
+    ) -> bool {
+        let mut closes = false;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Right-to-left: first added is rightmost, so the order
+            // on screen is search, Close, Clear all… at the right.
+            if ui.button("Clear all…").clicked() {
+                self.asks = Some(Deletion::Everything);
+            }
+            closes = ui.button("Close").clicked();
+            let search = TextEdit::singleline(&mut self.search)
+                .hint_text(
+                    RichText::new("Search…")
+                        .size(BODY_SIZE)
+                        .color(palette.text_muted),
+                )
+                .background_color(palette.input)
+                .desired_width(search_width);
+            let response = ui.add(search);
+            if !std::mem::replace(&mut self.has_focus, true) {
+                response.request_focus();
+            }
+            if response.changed() {
+                self.limit = ENTRIES;
+                self.is_old = true;
+            }
+        });
+        closes
     }
 
     /// Let the user confirm a deletion. Returns it if so.
@@ -240,9 +278,7 @@ impl Library {
             if ui.button("Cancel").clicked() {
                 answer = Some(false);
             }
-            let delete = Button::new(RichText::new("Delete").color(eframe::egui::Color32::WHITE))
-                .fill(palette.danger);
-            if ui.add(delete).clicked() {
+            if crate::theme::filled_button(ui, "Delete", palette.danger, true).clicked() {
                 answer = Some(true);
             }
         });
@@ -326,9 +362,33 @@ impl Library {
             for usage in &self.sites[range] {
                 let palette = self.palette();
                 show_row(ui, palette, |ui, is_hovered| {
-                    // The per-site delete appears while the row is hovered.
-                    if is_hovered && ui.button("Delete…").clicked() {
-                        self.asks = Some(Deletion::Site(usage.site.clone()));
+                    // The per-site delete owns a fixed slot at the right
+                    // of every row and is only painted while the row is
+                    // hovered, so appearing never shifts the rest of
+                    // the row.
+                    let delete_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            "Delete…".to_owned(),
+                            FontId::proportional(BODY_SIZE),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        + 16.0;
+                    let (slot, _) =
+                        ui.allocate_exact_size(vec2(delete_width, ROW_HEIGHT), Sense::hover());
+                    if is_hovered {
+                        ui.scope_builder(
+                            eframe::egui::UiBuilder::new()
+                                .max_rect(slot)
+                                .layout(Layout::left_to_right(Align::Center)),
+                            |ui| {
+                                if ui.button("Delete…").clicked() {
+                                    self.asks = Some(Deletion::Site(usage.site.clone()));
+                                }
+                            },
+                        );
                     }
                     ui.label(
                         RichText::new(amounts(usage))
