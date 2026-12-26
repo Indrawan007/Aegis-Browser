@@ -92,11 +92,7 @@ impl ResponseCache {
 
     /// Snapshot the clear counters a response for this pair would be
     /// recorded under, before the request leaves for the network.
-    pub(crate) fn generation(
-        &self,
-        partition: &CachePartitionKey,
-        url: &str,
-    ) -> CacheGeneration {
+    pub(crate) fn generation(&self, partition: &CachePartitionKey, url: &str) -> CacheGeneration {
         // Every site the eventual entry would involve: the partition's
         // top-level site and initiating origin's site, plus the site of
         // the target URL. Clearing any of them while the request is in
@@ -126,17 +122,23 @@ impl ResponseCache {
     }
 
     /// Whether nothing relevant was cleared since the snapshot was taken.
-    pub(crate) fn is_current(&self, generation: &CacheGeneration, partition: &CachePartitionKey) -> bool {
+    pub(crate) fn is_current(
+        &self,
+        generation: &CacheGeneration,
+        partition: &CachePartitionKey,
+    ) -> bool {
         generation.clear == self.clear_generation
             && generation.partition == self.partition_generation(partition)
-            && generation
-                .sites
-                .iter()
-                .all(|(site, snapshot)| self.site_generations.get(site).copied().unwrap_or(0) == *snapshot)
+            && generation.sites.iter().all(|(site, snapshot)| {
+                self.site_generations.get(site).copied().unwrap_or(0) == *snapshot
+            })
     }
 
     fn partition_generation(&self, partition: &CachePartitionKey) -> u64 {
-        self.partition_generations.get(partition).copied().unwrap_or(0)
+        self.partition_generations
+            .get(partition)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub(crate) fn lookup(
@@ -252,7 +254,10 @@ impl ResponseCache {
 
     pub(crate) fn clear_partition(&mut self, partition: &CachePartitionKey) {
         self.entries.retain(|key, _| &key.partition != partition);
-        let generation = self.partition_generations.entry(partition.clone()).or_insert(0);
+        let generation = self
+            .partition_generations
+            .entry(partition.clone())
+            .or_insert(0);
         *generation = generation.saturating_add(1);
     }
 

@@ -1561,8 +1561,7 @@ async fn responses_in_flight_when_a_site_is_cleared_are_not_cached() {
         StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
     ));
     let browser = Arc::new(
-        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
-            .unwrap(),
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap(),
     );
     let page_url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
     let page = Origin::from_url(&page_url);
