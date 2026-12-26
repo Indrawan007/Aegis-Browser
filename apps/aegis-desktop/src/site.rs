@@ -8,7 +8,7 @@
 use aegis_core::{Site, SiteSettings, Url};
 use aegis_page::{PageError, PermissionType, Session, SiteUsage};
 use eframe::egui::{
-    Align, Align2, Button, Color32, FontId, Layout, Popup, PopupCloseBehavior, RichText, Sense,
+    Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, RichText, Sense,
     Stroke, Ui, vec2,
 };
 
@@ -203,7 +203,7 @@ impl Tab {
                     // rightmost, so Delete sits at the right edge and
                     // Cancel to its left, away from where "Delete…"
                     // was — a double click still deletes nothing.
-                    if danger_button(ui, "Delete", palette).clicked() {
+                    if crate::theme::filled_button(ui, "Delete", palette.danger, true).clicked() {
                         self.asks_deletion = false;
                         is_deleted = true;
                     }
@@ -226,11 +226,6 @@ impl Tab {
         });
         is_deleted
     }
-}
-
-fn danger_button(ui: &mut Ui, label: &str, palette: Palette) -> eframe::egui::Response {
-    let button = Button::new(RichText::new(label).color(Color32::WHITE)).fill(palette.danger);
-    ui.add(button)
 }
 
 fn show_error(ui: &mut Ui, error: &PageError, palette: Palette) {

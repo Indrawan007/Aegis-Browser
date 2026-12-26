@@ -197,9 +197,13 @@ impl Tab {
                     .color(palette.text_secondary),
             );
             ui.add_space(16.0);
-            let retry =
-                Button::new(RichText::new("Try again").color(Color32::WHITE)).fill(palette.accent);
-            if ui.add_enabled(self.loading.is_none(), retry).clicked() {
+            let retry = crate::theme::filled_button(
+                ui,
+                "Try again",
+                palette.accent,
+                self.loading.is_none(),
+            );
+            if retry.clicked() {
                 self.go(shared, Step::RELOAD);
             }
         });
@@ -319,12 +323,14 @@ impl Tab {
             for (index, option) in list.choices.options.iter().enumerate() {
                 let label = short_text(&option.label, MAX_ADDRESS_CHARS);
                 let is_marked = index == list.marked;
-                let fill = if is_marked {
-                    palette.hover
+                // The marked option carries the hover fill; unmarked
+                // options keep the default frame so they still light
+                // up on hover (a TRANSPARENT fill would suppress it).
+                let button = if is_marked {
+                    Button::selectable(true, label).fill(palette.hover)
                 } else {
-                    Color32::TRANSPARENT
+                    Button::selectable(false, label)
                 };
-                let button = Button::selectable(is_marked, label).fill(fill);
                 let response = ui.add_enabled(!option.is_disabled, button);
                 if has_moved && index == list.marked {
                     response.scroll_to_me(None);

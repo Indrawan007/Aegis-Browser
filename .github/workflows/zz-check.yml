@@ -1,0 +1,38 @@
+name: zz-check
+
+# Temporary capture helper for branches developed without a local Rust
+# toolchain: applies rustfmt, then uploads the patch plus the clippy
+# and test logs as artifacts. Removed before the PR is opened.
+
+on:
+  push:
+    branches: ["arena/*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Apply rustfmt and save the patch
+        run: |
+          cargo fmt --all
+          git diff > fmt.patch
+          wc -c fmt.patch
+      - name: Clippy log
+        run: cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee clippy.log; true
+      - name: Test log
+        run: cargo test --workspace 2>&1 | tee test.log; true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zz-output
+          path: |
+            fmt.patch
+            clippy.log
+            test.log

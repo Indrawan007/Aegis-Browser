@@ -178,7 +178,7 @@ Muncul tepat di bawah tombol Site Indicator saat diklik:
 
 Mengisi `CentralPanel` dengan kolom terpusat (*max-width: 760 pt*, padding atas `28 pt`):
 - **Header:** Segmented switch pill antara **History** dan **Site Data** di kiri, kotak pencarian bersih (`Search…`) di kanan.
-- **Daftar Item:** Baris tinggi `36 pt`, tanpa garis batas te diagnosis; hanya *subtle hover highlight* (`bg.hover` dengan opacity ringan, radius `6 pt`).
+- **Daftar Item:** Baris tinggi `36 pt`, tanpa garis batas tebal; hanya *subtle hover highlight* (`bg.hover` dengan opacity ringan, radius `6 pt`).
 - **Kolom Baris:**
   - *History:* Judul/URL utama di kiri (`text.primary`), domain & waktu relatif di kanan (`text.muted`).
   - *Site Data:* Hostname di kiri, ringkasan penggunaan di tengah-kanan, tombol hapus per-site muncul jelas saat hover.
