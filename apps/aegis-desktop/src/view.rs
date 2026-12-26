@@ -431,7 +431,7 @@ fn address_job(text: &str, wrap_width: f32, palette: Palette) -> LayoutJob {
     let font = FontId::proportional(BODY_SIZE);
     let host_start = text.find("://").map_or(0, |index| index + 3);
     let host_end = text[host_start..]
-        .find(|ch| matches!(ch, '/' | '?' | '#'))
+        .find(['/', '?', '#'])
         .map_or(text.len(), |index| host_start + index);
     let mut section = |text: &str, color: Color32| {
         job.append(text, 0.0, TextFormat::simple(font.clone(), color));
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn address_text_is_colored_by_part() {
         use crate::theme::LIGHT;
-        fn parts<'a>(text: &'a str) -> Vec<(&'a str, Color32)> {
+        fn parts(text: &str) -> Vec<(&str, Color32)> {
             address_job(text, 400.0, LIGHT)
                 .sections
                 .iter()

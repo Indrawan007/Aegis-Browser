@@ -292,7 +292,8 @@ fn blocked_parts(hosts: &[(String, u32)]) -> (String, String) {
     (count(total, "request blocked", "requests blocked"), names)
 }
 
-/// How often a page asked for trackers, and for which ones.
+/// How often a page asked for trackers, and for which ones, as one line.
+#[cfg(test)]
 fn blocked_text(hosts: &[(String, u32)]) -> String {
     let (summary, names) = blocked_parts(hosts);
     if summary.is_empty() {

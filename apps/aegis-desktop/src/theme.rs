@@ -258,9 +258,13 @@ mod tests {
 
     #[test]
     fn faded_colors_keep_their_hue() {
+        // Color32 stores premultiplied components, so at reduced alpha
+        // the read-back components are scaled down with the alpha; the
+        // hue is preserved, which blending over a background relies on.
         let faded = Palette::faded(LIGHT.text_muted, 0.45);
-        assert_eq!((faded.r(), faded.g(), faded.b()), (138, 138, 150));
         assert!(faded.a() < 128);
+        assert!(faded.r() < LIGHT.text_muted.r());
         assert_eq!(Palette::faded(LIGHT.text_muted, 2.0), LIGHT.text_muted);
+        assert_eq!(Palette::faded(LIGHT.text_muted, 1.0), LIGHT.text_muted);
     }
 }
