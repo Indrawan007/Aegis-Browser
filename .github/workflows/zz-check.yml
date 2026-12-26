@@ -23,15 +23,20 @@ jobs:
         run: |
           set +e
           {
-            echo "=== fmt ==="
-            cargo fmt --all
+            echo "=== fmt --check ==="
+            cargo fmt --all -- --check
             echo "fmt exit: $?"
             echo "=== clippy ==="
-            cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -n 400
+            cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -n 100
             echo "clippy exit: ${PIPESTATUS[0]}"
-            echo "=== test ==="
-            cargo test --workspace 2>&1 | tail -n 600
-            echo "test exit: ${PIPESTATUS[0]}"
+            echo "=== test (full log to zz-test.txt) ==="
+            cargo test --workspace > zz-test.txt 2>&1
+            echo "test exit: $?"
+            grep -E "FAILED|failures:|error\[|panicked|signal|Killed" zz-test.txt | head -20
+            echo "=== test again ==="
+            cargo test --workspace > zz-test2.txt 2>&1
+            echo "test2 exit: $?"
+            grep -E "FAILED|failures:|error\[|panicked|signal|Killed" zz-test2.txt | head -20
             echo "=== deps ==="
             python3 scripts/check_deps.py
             echo "deps exit: $?"
@@ -44,6 +49,6 @@ jobs:
         run: |
           git config user.name "zz-check"
           git config user.email "zz-check@users.noreply.github.com"
-          git add zz-log.txt zz-fmt.patch
+          git add zz-log.txt zz-fmt.patch zz-test.txt zz-test2.txt
           git commit -m "zz captures" || true
           git push
