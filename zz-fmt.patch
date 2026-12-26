@@ -1,73 +1,1002 @@
-diff --git a/apps/aegis-desktop/src/site.rs b/apps/aegis-desktop/src/site.rs
-index 5ce16a0..3c379f1 100644
---- a/apps/aegis-desktop/src/site.rs
-+++ b/apps/aegis-desktop/src/site.rs
-@@ -301,7 +301,13 @@ fn still_refused(
- /// re-read before the page's next interaction, so revoking stops a grant
- /// without reloading the page. "Allow" keeps the grant until revoked;
- /// "Allow for a day" expires it after 24 hours.
--fn show_permissions(ui: &mut Ui, session: &Session, origin: &Origin, site: &Site, palette: Palette) {
-+fn show_permissions(
-+    ui: &mut Ui,
-+    session: &Session,
-+    origin: &Origin,
-+    site: &Site,
-+    palette: Palette,
-+) {
-     ui.label(
-         RichText::new("Permissions of this page")
-             .size(CAPTION_SIZE)
-diff --git a/crates/aegis-page/src/lib.rs b/crates/aegis-page/src/lib.rs
-index 73d134b..7c217a6 100644
---- a/crates/aegis-page/src/lib.rs
-+++ b/crates/aegis-page/src/lib.rs
-@@ -712,7 +712,12 @@ impl Page {
-             *g == generation && *u == self.url && until.is_none_or(|until| now.0 < until.0)
-         });
-         if valid {
--            return self.granted_cache.as_ref().expect("cache checked").2.clone();
-+            return self
-+                .granted_cache
-+                .as_ref()
-+                .expect("cache checked")
-+                .2
-+                .clone();
-         }
-         let (granted, until) = granted_permissions_of(
-             &self.storage.lock().unwrap_or_else(PoisonError::into_inner),
-diff --git a/crates/aegis-page/tests/hostile.rs b/crates/aegis-page/tests/hostile.rs
-index d1546f6..d5df9be 100644
---- a/crates/aegis-page/tests/hostile.rs
-+++ b/crates/aegis-page/tests/hostile.rs
-@@ -279,9 +279,7 @@ fn revoking_a_permission_reaches_the_open_page() {
-     session
-         .grant_permission(&site, &origin, PermissionType::Camera, None)
-         .unwrap();
--    let mut page = session
--        .open(&url, size, &Stopper::default())
--        .expect("page");
-+    let mut page = session.open(&url, size, &Stopper::default()).expect("page");
-     server.join().unwrap();
+diff --git a/zz-fmt.patch b/zz-fmt.patch
+index 82198a9..e69de29 100644
+--- a/zz-fmt.patch
++++ b/zz-fmt.patch
+@@ -1,73 +0,0 @@
+-diff --git a/apps/aegis-desktop/src/site.rs b/apps/aegis-desktop/src/site.rs
+-index 5ce16a0..3c379f1 100644
+---- a/apps/aegis-desktop/src/site.rs
+-+++ b/apps/aegis-desktop/src/site.rs
+-@@ -301,7 +301,13 @@ fn still_refused(
+- /// re-read before the page's next interaction, so revoking stops a grant
+- /// without reloading the page. "Allow" keeps the grant until revoked;
+- /// "Allow for a day" expires it after 24 hours.
+--fn show_permissions(ui: &mut Ui, session: &Session, origin: &Origin, site: &Site, palette: Palette) {
+-+fn show_permissions(
+-+    ui: &mut Ui,
+-+    session: &Session,
+-+    origin: &Origin,
+-+    site: &Site,
+-+    palette: Palette,
+-+) {
+-     ui.label(
+-         RichText::new("Permissions of this page")
+-             .size(CAPTION_SIZE)
+-diff --git a/crates/aegis-page/src/lib.rs b/crates/aegis-page/src/lib.rs
+-index 73d134b..7c217a6 100644
+---- a/crates/aegis-page/src/lib.rs
+-+++ b/crates/aegis-page/src/lib.rs
+-@@ -712,7 +712,12 @@ impl Page {
+-             *g == generation && *u == self.url && until.is_none_or(|until| now.0 < until.0)
+-         });
+-         if valid {
+--            return self.granted_cache.as_ref().expect("cache checked").2.clone();
+-+            return self
+-+                .granted_cache
+-+                .as_ref()
+-+                .expect("cache checked")
+-+                .2
+-+                .clone();
+-         }
+-         let (granted, until) = granted_permissions_of(
+-             &self.storage.lock().unwrap_or_else(PoisonError::into_inner),
+-diff --git a/crates/aegis-page/tests/hostile.rs b/crates/aegis-page/tests/hostile.rs
+-index d1546f6..d5df9be 100644
+---- a/crates/aegis-page/tests/hostile.rs
+-+++ b/crates/aegis-page/tests/hostile.rs
+-@@ -279,9 +279,7 @@ fn revoking_a_permission_reaches_the_open_page() {
+-     session
+-         .grant_permission(&site, &origin, PermissionType::Camera, None)
+-         .unwrap();
+--    let mut page = session
+--        .open(&url, size, &Stopper::default())
+--        .expect("page");
+-+    let mut page = session.open(&url, size, &Stopper::default()).expect("page");
+-     server.join().unwrap();
+- 
+-     // The first interaction carries the grant...
+-diff --git a/crates/aegis-privacy/src/filters.rs b/crates/aegis-privacy/src/filters.rs
+-index 22e9b27..18744d2 100644
+---- a/crates/aegis-privacy/src/filters.rs
+-+++ b/crates/aegis-privacy/src/filters.rs
+-@@ -299,10 +299,12 @@ fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
+-     // groups, a leading `/^` regex anchor) rejects the rule instead of
+-     // being matched as literal text.
+-     if let Some(path) = &path {
+--        let unsupported = path
+--            .chars()
+--            .any(|c| matches!(c, '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'))
+--            || (path.starts_with("/^") && path.len() > 2);
+-+        let unsupported = path.chars().any(|c| {
+-+            matches!(
+-+                c,
+-+                '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'
+-+            )
+-+        }) || (path.starts_with("/^") && path.len() > 2);
+-         if unsupported {
+-             return Err(());
+-         }
+diff --git a/zz-log.txt b/zz-log.txt
+index add69ed..ea06cb4 100644
+--- a/zz-log.txt
++++ b/zz-log.txt
+@@ -1,377 +1,26 @@
+ === fmt ===
+ fmt exit: 0
+ === clippy ===
+-[1m[92m  Downloaded[0m petgraph v0.8.3
+-[1m[92m  Downloaded[0m read-fonts v0.46.0
+-[1m[92m  Downloaded[0m tokio v1.55.0
+-[1m[92m  Downloaded[0m boa_engine v0.22.0
+-[1m[92m  Downloaded[0m ring v0.17.14
+-[1m[92m  Downloaded[0m linux-raw-sys v0.4.15
+-[1m[92m  Downloaded[0m libsqlite3-sys v0.39.1
+-[1m[92m  Downloaded[0m linux-raw-sys v0.12.1
+-[1m[92m  Downloaded[0m aws-lc-sys v0.48.0
+-[1m[92m   Compiling[0m proc-macro2 v1.0.107
+-[1m[92m   Compiling[0m quote v1.0.47
+-[1m[92m   Compiling[0m unicode-ident v1.0.27
+-[1m[92m   Compiling[0m libc v0.2.192
+-[1m[92m    Checking[0m smallvec v1.16.6
+-[1m[92m    Checking[0m cfg-if v1.0.5
+-[1m[92m    Checking[0m once_cell v1.21.4
+-[1m[92m    Checking[0m stable_deref_trait v1.2.1
+-[1m[92m    Checking[0m bitflags v2.13.2
+-[1m[92m   Compiling[0m thiserror v2.0.21
+-[1m[92m    Checking[0m foldhash v0.2.0
+-[1m[92m   Compiling[0m pkg-config v0.3.34
+-[1m[92m   Compiling[0m syn v3.0.10
+-[1m[92m   Compiling[0m find-msvc-tools v0.1.18
+-[1m[92m   Compiling[0m shlex v2.0.1
+-[1m[92m   Compiling[0m serde_core v1.0.230
+-[1m[92m    Checking[0m log v0.4.35
+-[1m[92m    Checking[0m utf_types v1.0.0
+-[1m[92m   Compiling[0m jobserver v0.1.36
+-[1m[92m   Compiling[0m serde v1.0.230
+-[1m[92m   Compiling[0m cc v1.15.0
+-[1m[92m    Checking[0m writeable v0.6.4
+-[1m[92m    Checking[0m litemap v0.8.3
+-[1m[92m    Checking[0m utf8_iter v1.1.0
+-[1m[92m   Compiling[0m icu_properties_data v2.3.0
+-[1m[92m   Compiling[0m icu_normalizer_data v2.3.0
+-[1m[92m    Checking[0m utf16_iter v1.1.0
+-[1m[92m    Checking[0m allocator-api2 v0.2.22
+-[1m[92m    Checking[0m equivalent v1.0.3
+-[1m[92m    Checking[0m write16 v1.0.0
+-[1m[92m    Checking[0m hashbrown v0.17.2
+-[1m[92m    Checking[0m percent-encoding v2.3.2
+-[1m[92m    Checking[0m arrayvec v0.7.9
+-[1m[92m   Compiling[0m syn v2.0.119
+-[1m[92m    Checking[0m pin-project-lite v0.2.19
+-[1m[92m    Checking[0m form_urlencoded v1.2.3
+-[1m[92m    Checking[0m psl-types v2.0.11
+-[1m[92m   Compiling[0m rustix v1.1.7
+-[1m[92m    Checking[0m psl v2.1.281
+-[1m[92m    Checking[0m linux-raw-sys v0.12.1
+-[1m[92m   Compiling[0m synstructure v0.14.0
+-[1m[92m   Compiling[0m zerofrom-derive v0.1.8
+-[1m[92m   Compiling[0m yoke-derive v0.8.4
+-[1m[92m    Checking[0m zerofrom v0.1.8
+-[1m[92m   Compiling[0m thiserror-impl v2.0.21
+-[1m[92m    Checking[0m yoke v0.8.4
+-[1m[92m   Compiling[0m bytemuck_derive v1.12.1
+-[1m[92m   Compiling[0m zerovec-derive v0.11.7
+-[1m[92m   Compiling[0m displaydoc v0.2.7
+-[1m[92m    Checking[0m zerotrie v0.2.5
+-[1m[92m   Compiling[0m serde_derive v1.0.230
+-[1m[92m    Checking[0m bytemuck v1.25.2
+-[1m[92m   Compiling[0m autocfg v1.5.2
+-[1m[92m    Checking[0m zerovec v0.11.9
+-[1m[92m    Checking[0m itoa v1.0.19
+-[1m[92m    Checking[0m scopeguard v1.2.0
+-[1m[92m    Checking[0m lock_api v0.4.14
+-[1m[92m   Compiling[0m num-traits v0.2.19
+-[1m[92m    Checking[0m indexmap v2.15.0
+-[1m[92m    Checking[0m tinystr v0.8.5
+-[1m[92m    Checking[0m icu_locale_core v2.4.0
+-[1m[92m    Checking[0m potential_utf v0.1.6
+-[1m[92m    Checking[0m icu_collections v2.3.0
+-[1m[92m    Checking[0m futures-core v0.3.34
+-[1m[92m    Checking[0m rand_core v0.10.1
+-[1m[92m    Checking[0m memchr v2.8.4
+-[1m[92m   Compiling[0m getrandom v0.4.4
+-[1m[92m    Checking[0m icu_provider v2.4.0
+-[1m[92m    Checking[0m icu_properties v2.3.0
+-[1m[92m    Checking[0m icu_normalizer v2.3.0
+-[1m[92m    Checking[0m font-types v0.12.7
+-[1m[92m    Checking[0m simd-adler32 v0.3.10
+-[1m[92m    Checking[0m adler2 v2.0.1
+-[1m[92m   Compiling[0m crc32fast v1.5.6
+-[1m[92m    Checking[0m slab v0.4.12
+-[1m[92m    Checking[0m siphasher v1.0.5
+-[1m[92m    Checking[0m miniz_oxide v0.9.1
+-[1m[92m    Checking[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
+-[1m[92m   Compiling[0m parking_lot_core v0.9.12
+-[1m[92m    Checking[0m flate2 v1.1.11
+-[1m[92m   Compiling[0m cmake v0.1.58
+-[1m[92m    Checking[0m idna_adapter v1.2.2
+-[1m[92m    Checking[0m idna v1.1.0
+-[1m[92m   Compiling[0m dunce v1.0.5
+-[1m[92m    Checking[0m bytes v1.12.2
+-[1m[92m   Compiling[0m semver v1.0.28
+-[1m[92m   Compiling[0m aws-lc-sys v0.48.0
+-[1m[92m   Compiling[0m rustc_version v0.4.1
+-[1m[92m    Checking[0m url v2.5.9
+-[1m[92m    Checking[0m polycool v0.4.0
+-[1m[92m    Checking[0m tracing-core v0.1.37
+-[1m[92m    Checking[0m float-cmp v0.9.0
+-[1m[92m    Checking[0m strict-num v0.1.1
+-[1m[92m    Checking[0m kurbo v0.13.2
++[1m[92m    Updating[0m crates.io index
+ [1m[92m    Checking[0m aegis-core v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-core)
+-[1m[92m    Checking[0m tracing v0.1.45
+-[1m[92m   Compiling[0m heapless v0.7.17
+-[1m[92m    Checking[0m libloading v0.8.9
+-[1m[92m    Checking[0m byteorder v1.5.1
+-[1m[92m    Checking[0m fixedbitset v0.5.9
+-[1m[92m    Checking[0m arrayref v0.3.9
+-[1m[92m    Checking[0m zeroize v1.9.2
+-[1m[92m    Checking[0m fastrand v2.5.0
+-[1m[92m    Checking[0m hash32 v0.2.1
+-[1m[92m   Compiling[0m phf_shared v0.14.0
+-[1m[92m    Checking[0m spin v0.9.9
++[1m[92m    Checking[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
+ [1m[92m    Checking[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
+-[1m[92m   Compiling[0m tokio-macros v2.7.2
+-[1m[92m   Compiling[0m ring v0.17.14
+-[1m[92m    Checking[0m mio v1.2.6
+-[1m[92m    Checking[0m socket2 v0.6.7
+-[1m[92m    Checking[0m fearless_simd v1.4.0
+-[1m[92m    Checking[0m static_assertions v1.1.0
+-[1m[92m   Compiling[0m aws-lc-rs v1.20.0
+-[1m[92m    Checking[0m tokio v1.55.0
+-[1m[92m   Compiling[0m phf_generator v0.14.0
+-[1m[92m    Checking[0m rustls-pki-types v1.16.0
+-[1m[92m    Checking[0m dlib v0.5.3
+-[1m[92m    Checking[0m http v1.6.0
++[1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
+ [1m[92m    Checking[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
+-[1m[92m    Checking[0m cobs v0.3.0
+-[1m[92m   Compiling[0m wayland-sys v0.31.11
+-[1m[92m    Checking[0m rustc-hash v2.1.5
+-[1m[92m    Checking[0m fast-float2 v0.2.4
+-[1m[92m   Compiling[0m pastey v0.2.3
+-[1m[92m   Compiling[0m crossbeam-utils v0.8.23
+-[1m[92m   Compiling[0m cow-utils v0.1.3
+-[1m[92m    Checking[0m either v1.19.0
+-[1m[92m    Checking[0m ryu-js v1.0.4
+-[1m[92m   Compiling[0m winnow v1.0.5
+-[1m[92m    Checking[0m parking v2.2.1
+-[1m[92m   Compiling[0m boa_macros v0.22.0
+-[1m[92m   Compiling[0m toml_parser v1.1.7+spec-1.1.0
+-[1m[92m    Checking[0m boa_string v0.22.0
+-[1m[92m    Checking[0m itertools v0.15.0
+-[1m[92m    Checking[0m postcard v1.2.0
+-[1m[92m   Compiling[0m phf_macros v0.14.0
+-[1m[92m    Checking[0m read-fonts v0.47.0
+-[1m[92m    Checking[0m getrandom v0.2.17
+-[1m[92m   Compiling[0m cpufeatures v0.3.2
+-[1m[92m   Compiling[0m toml_datetime v1.1.3+spec-1.1.0
+-[1m[92m    Checking[0m untrusted v0.9.0
+-[1m[92m    Checking[0m thin-vec v0.2.21
+-[1m[92m   Compiling[0m zmij v1.0.23
+-[1m[92m   Compiling[0m heck v0.5.0
+-[1m[92m    Checking[0m futures-sink v0.3.34
+-[1m[92m   Compiling[0m httparse v1.10.1
+-[1m[92m   Compiling[0m strum_macros v0.28.0
+-[1m[92m    Checking[0m tokio-util v0.7.20
+-[1m[92m    Checking[0m boa_gc v0.22.0
+-[1m[92m   Compiling[0m toml_edit v0.25.22+spec-1.1.0
+-[1m[92m    Checking[0m phf v0.14.0
+-[1m[92m    Checking[0m http-body v1.1.0
++[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+ [1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
+-[1m[92m    Checking[0m miniz_oxide v0.8.9
+-[1m[92m    Checking[0m fdeflate v0.3.7
+-[1m[92m    Checking[0m num-integer v0.1.47
+-[1m[92m   Compiling[0m wayland-backend v0.3.17
+-[1m[92m   Compiling[0m serde_json v1.0.157
+-[1m[92m    Checking[0m atomic-waker v1.1.2
+-[1m[92m   Compiling[0m rustversion v1.0.23
+-[1m[92m   Compiling[0m vcpkg v0.2.15
+-[1m[92m    Checking[0m fnv v1.0.7
+-[1m[92m    Checking[0m try-lock v0.2.5
+-[1m[92m   Compiling[0m rustls v0.23.49
+-[1m[92m    Checking[0m want v0.3.2
+-[1m[92m    Checking[0m h2 v0.4.21
+-[1m[92m   Compiling[0m libsqlite3-sys v0.39.1
+-[1m[92m    Checking[0m num-bigint v0.5.1
+-[1m[92m    Checking[0m png v0.18.1
+-[1m[92m    Checking[0m boa_interner v0.22.0
+-[1m[92m    Checking[0m strum v0.28.0
+-[1m[92m   Compiling[0m proc-macro-crate v3.5.0
+ [1m[92m    Checking[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
+-[1m[92m    Checking[0m event-listener v5.4.2
+-[1m[92m    Checking[0m futures-channel v0.3.34
+-[1m[92m   Compiling[0m equator-macro v0.4.2
+-[1m[92m   Compiling[0m pin-project-internal v1.2.0
+-[1m[92m    Checking[0m downcast-rs v1.2.1
+-[1m[92m    Checking[0m subtle v2.6.1
+-[1m[92m    Checking[0m scoped-tls v1.0.1
+-[1m[92m    Checking[0m httpdate v1.0.3
+-[1m[92m    Checking[0m harfrust v0.16.2
+-[1m[92m    Checking[0m skrifa v0.50.0
+-[1m[92m    Checking[0m futures-io v0.3.34
+-[1m[92m   Compiling[0m time-core v0.1.9
+-[1m[92m    Checking[0m futures-task v0.3.34
+-[1m[92m   Compiling[0m portable-atomic v1.15.0
+-[1m[92m   Compiling[0m num-conv v0.2.2
+-[1m[92m    Checking[0m ab_glyph_rasterizer v0.1.10
+-[1m[92m   Compiling[0m time-macros v0.2.32
+-[1m[92m    Checking[0m futures-util v0.3.34
+-[1m[92m    Checking[0m futures-lite v2.7.0
+-[1m[92m    Checking[0m pin-project v1.2.0
+-[1m[92m   Compiling[0m quick-xml v0.41.0
+-[1m[92m    Checking[0m hyper v1.13.1
+-[1m[92m    Checking[0m equator v0.4.2
+-[1m[92m    Checking[0m event-listener-strategy v0.5.4
+-[1m[92m   Compiling[0m num_enum_derive v0.7.6
+-[1m[92m    Checking[0m boa_ast v0.22.0
+-[1m[92m    Checking[0m chacha20 v0.10.2
+-[1m[92m    Checking[0m concurrent-queue v2.5.0
+-[1m[92m    Checking[0m regress v0.12.0
+-[1m[92m   Compiling[0m dynify-macros v0.1.2
+-[1m[92m    Checking[0m num_threads v0.1.8
+-[1m[92m    Checking[0m powerfmt v0.2.1
+-[1m[92m    Checking[0m tower-service v0.3.3
+-[1m[92m    Checking[0m filtra_types v0.1.1
+-[1m[92m    Checking[0m byteorder-lite v0.1.0
+-[1m[92m    Checking[0m color_quant v1.1.0
+-[1m[92m    Checking[0m pxfm v0.2.3
+-[1m[92m    Checking[0m openssl-probe v0.2.2
+-[1m[92m    Checking[0m zune-core v0.5.5
+-[1m[92m    Checking[0m sync_wrapper v1.0.3
+-[1m[92m    Checking[0m weezl v0.1.12
+-[1m[92m    Checking[0m quick-error v2.0.1
+-[1m[92m    Checking[0m deranged v0.5.9
+-[1m[92m    Checking[0m hashbrown v0.14.5
+-[1m[92m   Compiling[0m wayland-client v0.31.15
+-[1m[92m    Checking[0m dashmap v6.2.1
+-[1m[92m    Checking[0m time v0.3.55
+-[1m[92m    Checking[0m moxcms v0.8.2
+-[1m[92m    Checking[0m image-webp v0.2.5
+-[1m[92m    Checking[0m gif v0.14.2
+-[1m[92m    Checking[0m hyper-util v0.1.22
+-[1m[92m    Checking[0m zune-jpeg v0.5.17
+-[1m[92m    Checking[0m rustls-native-certs v0.8.5
+-[1m[92m    Checking[0m boa_parser v0.22.0
+-[1m[92m    Checking[0m dynify v0.1.2
+-[1m[92m    Checking[0m async-channel v2.5.0
+-[1m[92m    Checking[0m num_enum v0.7.6
+-[1m[92m    Checking[0m rand v0.10.5
+-[1m[92m    Checking[0m aligned-vec v0.6.4
+-[1m[92m   Compiling[0m wayland-scanner v0.31.11
+-[1m[92m    Checking[0m futures-concurrency v7.7.1
+-[1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
+-[1m[92m    Checking[0m webpki-roots v1.0.12
+-[1m[92m    Checking[0m small_btree v0.1.0
+-[1m[92m    Checking[0m hashlink v0.12.3
+-[1m[92m    Checking[0m intrusive-collections v0.10.3
+-[1m[92m    Checking[0m oneshot v0.2.1
+-[1m[92m    Checking[0m fallible-iterator v0.3.0
+-[1m[92m    Checking[0m fallible-streaming-iterator v0.1.9
+-[1m[92m    Checking[0m tag_ptr v0.1.0
+-[1m[92m    Checking[0m tap v1.0.1
+-[1m[92m    Checking[0m rusqlite v0.41.1
+-[1m[92m    Checking[0m image v0.25.10
+-[1m[92m    Checking[0m filtra_core v0.1.1
+-[1m[92m    Checking[0m http-body-util v0.1.5
+-[1m[92m    Checking[0m tiny-skia-path v0.12.0
+-[1m[92m    Checking[0m unicode-bidi v0.3.18
+-[1m[92m    Checking[0m filtra_kernels v0.1.1
+-[1m[92m    Checking[0m svgtypes v0.16.2
+-[1m[92m    Checking[0m roxmltree v0.21.3
+-[1m[92m    Checking[0m simplecss v0.2.2
+-[1m[92m    Checking[0m data-url v0.3.2
+-[1m[92m    Checking[0m boa_engine v0.22.0
+-[1m[92m    Checking[0m imagesize v0.15.0
+-[1m[92m    Checking[0m pico-args v0.5.0
+-[1m[92m    Checking[0m filtra v0.1.1
+-[1m[92m    Checking[0m usvg v0.51.0
+-[1m[92m    Checking[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
+-[1m[92m    Checking[0m tiny-skia v0.12.0
+-[1m[92m    Checking[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+ [1m[92m    Checking[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
+-[1m[92m    Checking[0m rgb v0.8.53
+-[1m[92m   Compiling[0m khronos_api v3.1.0
+-[1m[92m    Checking[0m resvg v0.51.0
+-[1m[92m    Checking[0m wayland-protocols v0.32.13
++[1m[92m    Checking[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+ [1m[92m    Checking[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
+-[1m[92m    Checking[0m seccompiler v0.5.0
+-[1m[92m   Compiling[0m cfg_aliases v0.2.2
+-[1m[92m   Compiling[0m rustix v0.38.44
+-[1m[92m   Compiling[0m thiserror v1.0.69
+-[1m[92m   Compiling[0m thiserror-impl v1.0.69
+-[1m[92m    Checking[0m linux-raw-sys v0.4.15
+-[1m[92m   Compiling[0m version_check v0.9.5
+-[1m[92m   Compiling[0m zerocopy v0.8.66
+-[1m[92m   Compiling[0m xml-rs v0.8.29
+-[1m[92m   Compiling[0m gl_generator v0.14.0
+-[1m[92m   Compiling[0m ahash v0.8.17
+-[1m[92m    Checking[0m wayland-protocols-wlr v0.3.12
+ [1m[92m    Checking[0m aegis-security v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-security)
+-[1m[92m    Checking[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+-[1m[92m    Checking[0m polling v3.12.0
+-[1m[92m    Checking[0m rustls-webpki v0.103.17
+-[1m[92m    Checking[0m calloop v0.13.0
+-[1m[92m    Checking[0m euclid v0.22.14
+-[1m[92m    Checking[0m color v0.3.3
+-[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+-[1m[92m    Checking[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
+-[1m[92m   Compiling[0m x11-dl v2.21.0
+-[1m[92m    Checking[0m cursor-icon v1.2.0
+-[1m[92m    Checking[0m xcursor v0.3.12
+-[1m[92m    Checking[0m xkeysym v0.2.1
+-[1m[92m    Checking[0m linebender_resource_handle v0.1.1
+-[1m[92m   Compiling[0m smithay-client-toolkit v0.19.2
+-[1m[92m    Checking[0m peniko v0.6.1
+-[1m[92m    Checking[0m wayland-cursor v0.31.14
+-[1m[92m    Checking[0m wayland-csd-frame v0.3.0
+-[1m[92m    Checking[0m tokio-rustls v0.26.6
+-[1m[92m    Checking[0m guillotiere v0.7.0
+-[1m[92m    Checking[0m hyper-rustls v0.27.11
+-[1m[92m    Checking[0m calloop-wayland-source v0.3.0
+-[1m[92m    Checking[0m read-fonts v0.46.0
+-[1m[92m   Compiling[0m fearless_simd_macros v0.1.0
++[1m[92m    Checking[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
+ [1m[92m    Checking[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
+-[1m[92m    Checking[0m memmap2 v0.9.12
++[1m[92m    Checking[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
+ [1m[92m    Checking[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
+-[1m[92m   Compiling[0m unicode-general-category v1.1.0
+-[1m[92m    Checking[0m foldhash v0.1.5
+-[1m[92m    Checking[0m vello_common v0.4.0
+-[1m[92m    Checking[0m hashbrown v0.15.5
++[1m[92m    Checking[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+ [1m[92m    Checking[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
+-[1m[92m    Checking[0m tiny-skia-path v0.11.4
+-[1m[92m    Checking[0m parking_lot v0.12.5
+-[1m[92m    Checking[0m emath v0.38.1
+-[1m[92m    Checking[0m gethostname v1.1.0
+-[1m[92m    Checking[0m as-raw-xcb-connection v1.0.1
+-[1m[92m    Checking[0m x11rb-protocol v0.13.2
+-[1m[92m    Checking[0m ecolor v0.38.1
+-[1m[92m    Checking[0m tiny-skia v0.11.4
+-[1m[92m    Checking[0m vello_cpu v0.4.0
+-[1m[92m    Checking[0m petgraph v0.8.3
+-[1m[92m   Compiling[0m glutin_glx_sys v0.6.1
+-[1m[92m   Compiling[0m glutin_egl_sys v0.7.1
+-[1m[92m   Compiling[0m winit v0.30.13
+-[1m[92m    Checking[0m tempfile v3.27.0
+-[1m[92m    Checking[0m nom v8.0.0
+-[1m[92m    Checking[0m nohash-hasher v0.2.0
+-[1m[92m    Checking[0m unicode-segmentation v1.14.0
+-[1m[92m    Checking[0m raw-window-handle v0.6.2
+-[1m[92m    Checking[0m uuid v1.30.0
+-[1m[92m    Checking[0m profiling v1.0.18
+-[1m[92m    Checking[0m unicode-properties v0.1.5
+-[1m[92m    Checking[0m self_cell v1.3.0
+-[1m[92m    Checking[0m accesskit v0.25.2
+-[1m[92m    Checking[0m sctk-adwaita v0.10.1
+-[1m[92m    Checking[0m xkbcommon-dl v0.4.2
+-[1m[92m    Checking[0m wayland-protocols-plasma v0.3.12
+-[1m[92m    Checking[0m tree_magic_mini v3.2.2
+-[1m[92m   Compiling[0m glutin v0.32.3
+-[1m[92m    Checking[0m os_pipe v1.2.4
+-[1m[92m    Checking[0m smol_str v0.2.2
+-[1m[92m    Checking[0m dpi v0.1.2
+-[1m[92m    Checking[0m wl-clipboard-rs v0.9.5
+-[1m[92m    Checking[0m skrifa v0.49.0
+-[1m[92m    Checking[0m harfrust v0.15.0
+-[1m[92m   Compiling[0m glutin-winit v0.5.0
+-[1m[92m    Checking[0m smithay-clipboard v0.7.2
+-[1m[92m    Checking[0m web-time v1.1.0
+-[1m[92m   Compiling[0m litrs v1.1.0
+-[1m[92m    Checking[0m x11rb v0.13.2
+-[1m[92m    Checking[0m glow v0.17.0
+-[1m[92m   Compiling[0m document-features v0.2.12
+ [1m[92m    Checking[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
+-[1m[92m    Checking[0m arboard v3.7.0
+-[1m[92m    Checking[0m epaint v0.38.1
+-[1m[92m    Checking[0m egui v0.38.1
+-[1m[92m    Checking[0m egui-winit v0.38.1
+-[1m[92m    Checking[0m egui_glow v0.38.1
+-[1m[92m    Checking[0m eframe v0.38.1
+ [1m[92m    Checking[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
+ [1m[33mwarning[0m[1m: unused dependency `thiserror`[0m
+   [1m[94m--> [0mcrates/aegis-css/Cargo.toml:10:1
+@@ -400,26 +49,26 @@ fmt exit: 0
+    [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+ [1m[96mhelp[0m: consider removing the dependency on `aegis-core`
+ [1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
+-[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 1m 28s
++[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 5.21s
+ clippy exit: 0
+ === test ===
+ test inline_edges_take_up_horizontal_space ... ok
+-test grid_columns_adapt_to_their_content ... ok
+ test inline_elements_and_inline_blocks_flow_on_lines ... ok
+ test inline_elements_wrap_into_parts ... ok
++test grid_columns_adapt_to_their_content ... ok
+ test inline_text_wraps_and_splits_overlong_words ... ok
+ test inline_elements_follow_the_order_of_their_text ... ok
+ test layout_resource_limits_return_errors ... ok
+ test items_and_positioned_boxes_can_have_a_shape ... ok
+-test malformed_html_and_css_produce_a_tree_without_panics ... ok
+ test list_items_have_markers ... ok
++test malformed_html_and_css_produce_a_tree_without_panics ... ok
+ test max_width_limits_and_centers_blocks ... ok
+ test overflow_scroll_metrics_and_scroll_offsets_clamp ... ok
+-test positioned_elements_keep_their_longest_word ... ok
+ test misplaced_table_content_and_huge_spans_are_safe ... ok
++test positioned_elements_keep_their_longest_word ... ok
+ test positioned_relative_absolute_and_fixed_boxes ... ok
+-test sticky_boxes_follow_the_scrolling ... ok
+ test flex_and_grid_heights_come_from_the_real_layout ... ok
++test sticky_boxes_follow_the_scrolling ... ok
+ test table_cells_span_rows_and_columns ... ok
+ test table_columns_follow_content_and_cells_share_row_heights ... ok
+ test table_header_and_footer_groups_captions_and_alignment ... ok
+@@ -428,17 +77,17 @@ test text_moves_with_its_box ... ok
+ test text_flows_around_floating_boxes ... ok
+ test text_of_both_directions_is_reordered ... ok
+ test text_shaper_metrics_are_deterministic_and_finite ... ok
+-test positioned_elements_without_offsets_stay_where_they_were ... ok
+ test transformed_elements_contain_positioned_descendants ... ok
+ test translations_move_boxes_after_layout ... ok
++test positioned_elements_without_offsets_stay_where_they_were ... ok
+ test viewport_scrolling_uses_full_document_height ... ok
+-test vertical_margins_collapse_through_parents_and_empty_blocks ... ok
+ test text_only_wraps_where_it_can ... ok
++test vertical_margins_collapse_through_parents_and_empty_blocks ... ok
+ test widths_can_depend_on_the_content ... ok
+ test white_space_decides_on_spaces_and_wrapping ... ok
+ test many_floating_boxes_are_fast ... ok
  
-     // The first interaction carries the grant...
-diff --git a/crates/aegis-privacy/src/filters.rs b/crates/aegis-privacy/src/filters.rs
-index 22e9b27..18744d2 100644
---- a/crates/aegis-privacy/src/filters.rs
-+++ b/crates/aegis-privacy/src/filters.rs
-@@ -299,10 +299,12 @@ fn parse_pattern(pattern: &str) -> Result<(String, Option<String>), ()> {
-     // groups, a leading `/^` regex anchor) rejects the rule instead of
-     // being matched as literal text.
-     if let Some(path) = &path {
--        let unsupported = path
--            .chars()
--            .any(|c| matches!(c, '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'))
--            || (path.starts_with("/^") && path.len() > 2);
-+        let unsupported = path.chars().any(|c| {
-+            matches!(
-+                c,
-+                '*' | '?' | '#' | '|' | '[' | ']' | '\\' | '(' | ')' | '{' | '}'
-+            )
-+        }) || (path.starts_with("/^") && path.len() > 2);
-         if unsupported {
-             return Err(());
-         }
+-test result: ok. 66 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.53s
++test result: ok. 66 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.06s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-network/8b40cd31b9230491/out/aegis_network-8b40cd31b9230491)
+ 
+@@ -447,34 +96,34 @@ test doh::tests::encodes_queries_and_parses_compressed_address_answers ... ok
+ test doh::tests::rejects_malformed_dns_responses_without_panicking ... ok
+ test cache::tests::generations_go_stale_exactly_when_a_relevant_clear_happens ... ok
+ test cache::tests::clearing_a_site_forgets_entries_cached_for_it_by_other_partitions ... ok
+-test encoding::tests::rejects_broken_and_unsupported_bodies ... ok
++test encoding::tests::joins_gzip_members_and_ignores_what_follows ... ok
+ test resolver::tests::global_addresses_are_global ... ok
+ test resolver::tests::special_addresses_are_non_global ... ok
++test encoding::tests::rejects_broken_and_unsupported_bodies ... ok
+ test encoding::tests::undoes_encodings ... ok
+-test encoding::tests::joins_gzip_members_and_ignores_what_follows ... ok
+ test encoding::tests::limits_the_decoded_size ... ok
+ 
+-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
++test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+ 
+ [1m[92m     Running[0m tests/network.rs (target/debug/build/aegis-network/0dcbe6a5c329abcf/out/network-0dcbe6a5c329abcf)
+ 
+ running 14 tests
+ test cookie_store_is_used_for_attach_and_set_cookie_capture ... ok
+ test cache_is_partitioned_and_respects_vary ... ok
+-test body_size_limit_is_enforced ... ok
+ test expired_or_mismatched_authorization_is_rejected ... ok
++test body_size_limit_is_enforced ... ok
+ test header_policy_strips_credentials_and_referrer ... ok
+-test https_get_works_with_custom_root_and_http2 ... ok
+ test hostnames_resolving_to_private_are_blocked_when_not_allowed ... ok
++test https_get_works_with_custom_root_and_http2 ... ok
+ test compressed_bodies_are_decoded_within_the_limit ... ok
+ test redirects_are_not_followed_and_https_downgrade_is_flagged ... ok
+ test same_origin_credentials_and_referrer_are_preserved_when_allowed ... ok
+ test tls_validation_fails_without_trusted_root ... ok
++test dns_over_https_resolves_target_host ... ok
+ test private_targets_are_blocked_when_private_network_is_not_allowed ... ok
+ test interceptor_can_block_modify_and_respond_locally ... ok
+-test dns_over_https_resolves_target_host ... ok
+ 
+-test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
++test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-page/53a9f0f4444dfcf1/out/aegis_page-53a9f0f4444dfcf1)
+ 
+@@ -488,15 +137,15 @@ test site_data::tests::data_belongs_to_the_origin_and_versions_never_come_twice
+ test tests::forms_have_the_types_of_forms ... ok
+ test tests::permission_grants_flow_into_the_page_snapshot ... ok
+ test browser::tests::output_of_pages_is_limited ... ok
+-test browser::tests::pages_cannot_load_files_without_end ... ok
++test tests::sessions_load_the_bundled_filter_list_by_default ... ok
+ test typing::tests::inserted_text_fits_the_control ... ok
+ test typing::tests::steps_keep_characters_whole ... ok
+ test typing::tests::steps_over_words_stop_at_their_start ... ok
+-test tests::sessions_load_the_bundled_filter_list_by_default ... ok
++test browser::tests::pages_cannot_load_files_without_end ... ok
+ test tests::sessions_accept_custom_filter_text ... ok
+ test browser::tests::hostile_pages_cannot_break_the_protocol ... ok
+ 
+-test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
++test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+ 
+ [1m[92m     Running[0m tests/hostile.rs (target/debug/build/aegis-page/4362fe24c084e013/out/hostile-4362fe24c084e013)
+ 
+@@ -509,7 +158,7 @@ test open_pages_must_answer_the_question ... ok
+ test revoking_a_permission_reaches_the_open_page ... ok
+ test open_pages_cannot_paint_outside_of_the_picture ... ok
+ 
+-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
++test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-privacy/d52fa1cb75b2f712/out/aegis_privacy-d52fa1cb75b2f712)
+ 
+@@ -518,10 +167,10 @@ test filters::tests::empty_domain_option_rejects_the_rule ... ok
+ test filters::tests::cosmetic_and_wildcard_rules_are_counted_not_applied ... ok
+ test filters::tests::domain_option_uses_the_page_host ... ok
+ test filters::tests::anchored_host_rules_cover_subdomains_only ... ok
+-test filters::tests::generic_cosmetic_rules_are_counted ... ok
+ test filters::tests::important_rules_beat_exceptions ... ok
+-test filters::tests::options_scope_rules ... ok
++test filters::tests::generic_cosmetic_rules_are_counted ... ok
+ test filters::tests::path_rules_and_exceptions ... ok
++test filters::tests::options_scope_rules ... ok
+ test filters::tests::separator_in_path_is_a_boundary_not_a_wildcard ... ok
+ test filters::tests::the_bundled_list_parses_and_blocks_ad_servers ... ok
+ test filters::tests::unknown_options_reject_the_whole_rule ... ok
+@@ -530,24 +179,24 @@ test tests::blocks_active_mixed_content ... ok
+ test tests::blocks_invalid_scheme ... ok
+ test tests::blocks_tracker_domains ... ok
+ test tests::filter_exceptions_and_site_opt_out ... ok
+-test tests::filter_rules_also_block_first_party_but_not_navigations ... ok
+ test tests::same_site_request_keeps_same_origin_credentials ... ok
+-test tests::third_party_requests_omit_credentials ... ok
+ test tests::the_user_decides_for_each_site ... ok
++test tests::filter_rules_also_block_first_party_but_not_navigations ... ok
++test tests::third_party_requests_omit_credentials ... ok
+ test tests::trackers_work_on_their_own_site ... ok
+-test trackers::tests::bundled_rules_block_trackers_and_nothing_else ... ok
+ test trackers::tests::users_can_change_the_list ... ok
++test trackers::tests::bundled_rules_block_trackers_and_nothing_else ... ok
+ test filters::tests::parsing_garbage_never_panics ... ok
+ test filters::tests::the_host_index_finds_rules_in_a_large_list ... ok
+ 
+-test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
++test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-renderer/78417e57b0eaf86e/out/aegis_renderer-78417e57b0eaf86e)
+ 
+ running 3 tests
+ test paint::gradients::tests::lines_reach_the_corners ... ok
+-test paint::gradients::tests::missing_places_are_spread_evenly ... ok
+ test paint::gradients::tests::the_middle_of_two_colors_can_move ... ok
++test paint::gradients::tests::missing_places_are_spread_evenly ... ok
+ 
+ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+ 
+@@ -561,12 +210,12 @@ test dom_mutation_invalidates_and_rebuilds_layout_and_pixels ... ok
+ test end_to_end_pipeline_paints_background_and_text ... ok
+ test floating_boxes_are_painted_above_blocks_and_below_text ... ok
+ test deeply_nested_stacking_contexts_are_painted ... ok
+-test boxes_overlap_in_the_order_of_their_stacking ... ok
+ test frame_encoding_roundtrip_matches_renderer_frame ... ok
++test boxes_overlap_in_the_order_of_their_stacking ... ok
+ test generated_and_sticky_boxes_are_painted ... ok
+-test background_images_are_placed_in_their_box ... ok
+ test hidden_elements_keep_their_place_and_show_visible_children ... ok
+ test golden_page_layout_and_pixels_match_expected_hashes ... ok
++test background_images_are_placed_in_their_box ... ok
+ test inline_backgrounds_and_borders_are_painted_behind_text_decorations ... ok
+ test internal_scroll_container_paints_with_clip_and_translation ... ok
+ test form_controls_show_their_state ... ok
+@@ -575,8 +224,8 @@ test layout_measures_the_font_that_is_painted ... ok
+ test layout_paint_handles_nested_lists_and_images ... ok
+ test load_document_and_convenience_render_html_work ... ok
+ test loaded_images_replace_their_placeholder ... ok
+-test malformed_html_and_css_still_render_products ... ok
+ test images_fit_into_their_boxes ... ok
++test malformed_html_and_css_still_render_products ... ok
+ test masks_cut_out_the_element ... ok
+ test invalid_svg_files_are_rejected ... ok
+ test only_images_that_can_show_are_requested ... ok
+@@ -584,35 +233,35 @@ test only_visible_bitmaps_move ... ok
+ test opacity_applies_to_the_whole_element ... ok
+ test page_backgrounds_scroll_with_the_page ... ok
+ test moving_images_show_their_frames_in_turn ... ok
+-test parts_look_like_the_whole_picture ... ok
+ test places_in_texts_are_found ... ok
+ test renderer_is_clean_when_nothing_is_dirty ... ok
++test parts_look_like_the_whole_picture ... ok
+ test scrolling_offsets_survive_relayout_and_clamp ... ok
+ test round_corners_cut_the_box_and_its_content ... ok
+ test shadows_and_gradients_are_painted ... ok
+-test style_elements_are_collected_with_viewport_media_context ... ok
+ test stacked_boxes_are_clipped_and_scrolled_by_their_ancestors ... ok
++test style_elements_are_collected_with_viewport_media_context ... ok
+ test svg_files_are_drawn_at_their_layout_size ... ok
+ test svg_elements_are_drawn ... ok
+ test table_backgrounds_and_collapsed_borders_are_painted ... ok
+ test the_topmost_visible_element_is_found ... ok
+-test viewport_scroll_repaints_without_relayout_and_fixed_stays_put ... ok
+ test the_wheel_scrolls_what_is_below_it ... ok
++test viewport_scroll_repaints_without_relayout_and_fixed_stays_put ... ok
+ test webp_pictures_cannot_be_larger_than_the_image ... ok
+ test words_of_links_are_found_also_after_scrolling ... ok
+ test webp_images_can_be_lossy_and_transparent ... ok
+ test mixed_directions_keep_every_character ... ok
+ test hostile_drawings_do_not_exhaust_the_machine ... ok
+ 
+-test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
++test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-security/9892fa117d3095c4/out/aegis_security-9892fa117d3095c4)
+ 
+ running 4 tests
+ test limits::tests::defaults_are_non_zero_and_valid ... ok
+ test limits::tests::zero_limits_are_invalid ... ok
+-test linux::tests::profiles_without_a_filter_are_refused ... ok
+ test linux::tests::invalid_limits_are_refused ... ok
++test linux::tests::profiles_without_a_filter_are_refused ... ok
+ 
+ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+ 
+@@ -627,10 +276,10 @@ test memory_is_limited ... test what_a_renderer_needs_still_works ... ok
+ 
+ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+ 
++test memory_is_limited ... ok
+ 
+ running 1 test
+-test everything_outside_is_denied ... test memory_is_limited ... ok
+-ok
++test everything_outside_is_denied ... ok
+ 
+ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+ 
+@@ -638,16 +287,16 @@ test everything_outside_is_denied ... ok
+ output
+ error
+ 
+-thread 'what_a_renderer_needs_still_works' (13030) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
++thread 'what_a_renderer_needs_still_works' (4334) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
+ expected
+ note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ ok
+ 
+-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1.15s
++test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.73s
+ 
+ test what_a_renderer_needs_still_works ... ok
+ 
+-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
++test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-snapshot/37f0058b22083e2c/out/aegis_snapshot-37f0058b22083e2c)
+ 
+@@ -659,8 +308,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
+ 
+ running 3 tests
+ test tests::printable_removes_terminal_escapes ... ok
+-test tests::parses_options_around_positionals ... ok
+ test tests::rejects_bad_arguments ... ok
++test tests::parses_options_around_positionals ... ok
+ 
+ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+ 
+@@ -668,10 +317,10 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
+ 
+ running 35 tests
+ test clicks_change_open_pages ... ok
+-http://127.0.0.1:44469/ -> /tmp/.tmp0LReiR/sandbox.png (1024x768)
++http://127.0.0.1:44019/ -> /tmp/.tmpZfGb8z/sandbox.png (1024x768)
+ warning: page content runs WITHOUT a sandbox; use trusted pages only
+ test answers_to_forms_are_pages ... ok
+-http://127.0.0.1:44469/ -> /tmp/.tmp0LReiR/no-sandbox.png (1024x768)
++http://127.0.0.1:44019/ -> /tmp/.tmpZfGb8z/no-sandbox.png (1024x768)
+ test command_writes_an_image_and_only_debug_builds_can_leave_out_the_sandbox ... ok
+ test elements_tell_when_they_are_scrolled ... ok
+ test blocked_tracker_is_never_contacted ... ok
+@@ -679,71 +328,71 @@ test files_load_at_the_same_time_and_scripts_keep_their_order ... ok
+ test external_and_embedded_styles_keep_document_order ... ok
+ test forms_can_be_filled_in_and_sent ... ok
+ test filter_rules_block_page_subresources_before_the_network ... ok
+-test images_load_once_and_obey_the_tracker_policy ... ok
+ test data_of_sites_stays_in_the_profile ... ok
+ test full_page_grows_the_image ... ok
++test images_load_once_and_obey_the_tracker_policy ... ok
+ test nothing_is_loaded_without_a_page_process ... ok
+ test images_move_while_they_are_visible ... ok
+-test observers_tell_sizes_and_what_is_visible ... ok
+ test modules_load_from_servers_that_agree ... ok
+ test links_are_found_and_can_be_followed ... ok
++test observers_tell_sizes_and_what_is_visible ... ok
+ test pages_can_be_stopped_while_a_server_does_not_answer ... ok
+ test open_pages_scroll_and_resize ... ok
+ test rejects_unsupported_input ... ok
+-test open_pages_stay_alive ... ok
+ test pages_ask_for_other_tabs ... ok
++test open_pages_stay_alive ... ok
+ test renders_page_with_external_css_scripts_and_timers ... ok
+ test scripts_ask_for_places_sizes_and_styles ... ok
+ test scripts_can_react_to_the_view ... ok
+ test scripts_can_be_turned_off_for_a_site ... ok
+ test scripts_fetch_data_but_not_from_servers_that_do_not_agree ... ok
+ test skips_stylesheets_that_do_not_apply_and_reports_missing_ones ... ok
+-test sites_can_be_kept_from_storing_anything ... ok
+ test stopped_pages_do_not_answer ... ok
+-test style_images_are_loaded_relative_to_their_stylesheet ... ok
++test sites_can_be_kept_from_storing_anything ... ok
+ test pages_of_a_session_share_cookies ... ok
++test style_images_are_loaded_relative_to_their_stylesheet ... ok
+ test svg_files_and_elements_are_drawn_without_loading_anything ... ok
+ test trackers_can_be_allowed_for_a_site ... ok
+ test scripts_cannot_ask_for_sizes_without_end ... ok
+ 
+-test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 63.51s
++test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 37.32s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-storage/6dbdda82c090a74b/out/aegis_storage-6dbdda82c090a74b)
+ 
+ running 10 tests
+-test cookie::tests::domain_match_rules ... ok
+ test cookie::tests::path_match_rules ... ok
++test cookie::tests::domain_match_rules ... ok
+ test cookie::tests::parse_set_cookie_supports_common_attributes ... ok
+ test cookie::tests::same_site_rules_match_navigation_context ... ok
+-test cookie::tests::domains_reach_no_further_than_the_site ... ok
+-test date::tests::reads_the_formats_that_servers_use ... ok
+ test cookie::tests::unusual_attributes ... ok
++test date::tests::reads_the_formats_that_servers_use ... ok
+ test date::tests::refuses_what_is_not_a_date ... ok
+-test history::tests::old_visits_and_those_of_deleted_sites_go ... ok
++test cookie::tests::domains_reach_no_further_than_the_site ... ok
+ test history::tests::visits_can_be_searched ... ok
++test history::tests::old_visits_and_those_of_deleted_sites_go ... ok
+ 
+-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
++test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+ 
+ [1m[92m     Running[0m tests/storage.rs (target/debug/build/aegis-storage/7fcb2a8721286653/out/storage-7fcb2a8721286653)
+ 
+ running 15 tests
+ test choices_for_a_site_are_kept_until_they_are_revoked ... ok
+-test cookies_respect_domain_path_secure_httponly_and_expiry ... ok
+ test cookie_header_and_set_cookie_headers_roundtrip ... ok
++test cookies_respect_domain_path_secure_httponly_and_expiry ... ok
+ test corrupt_database_is_quarantined_and_recreated ... ok
+-test hosts_of_a_site_share_only_cookies_with_a_domain ... ok
+ test delete_site_data_removes_partitions_cookies_localstorage_permissions_and_events ... ok
+-test local_storage_is_partitioned_by_top_level_site_and_origin ... ok
++test hosts_of_a_site_share_only_cookies_with_a_domain ... ok
+ test deleted_data_is_not_in_the_files_anymore ... ok
++test local_storage_is_partitioned_by_top_level_site_and_origin ... ok
+ test opaque_origin_is_rejected_for_persistent_storage ... ok
+ test permission_expiry_and_clear_all_work ... ok
++test profiles_keep_what_has_an_end ... ok
+ test set_cookie_parses_header_and_samesite_blocks_cross_site_subresource ... ok
+ test strict_cookies_stay_away_when_another_site_leads_here ... ok
+-test profiles_keep_what_has_an_end ... ok
+ test cookies_of_scripts_have_limits ... ok
+ test local_storage_counts_changes_and_bytes ... ok
+ 
+-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
++test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-style/9e140b2491a75e2b/out/aegis_style-9e140b2491a75e2b)
+ 
+@@ -760,47 +409,47 @@ test background_font_overflow_flow_and_grid_properties ... ok
+ test cascade_origins_importance_specificity_and_source_order ... ok
+ test background_shorthand_resets_and_rejects_unknown_parts ... ok
+ test background_images_are_parsed_in_layers ... ok
+-test css_variables_substitute_inherit_and_fallback ... ok
+ test clearfix_is_recognized ... ok
++test css_variables_substitute_inherit_and_fallback ... ok
+ test elements_share_and_change_custom_properties ... ok
+-test engine_api_reports_errors_and_manages_stylesheets_and_media ... ok
+ test elements_can_let_the_pointer_through ... ok
++test engine_api_reports_errors_and_manages_stylesheets_and_media ... ok
++test flow_relative_properties_follow_the_direction ... ok
+ test dir_attribute_sets_the_direction ... ok
+ test generated_boxes_get_their_own_styles ... ok
+-test flow_relative_properties_follow_the_direction ... ok
+-test corners_and_shadows_are_parsed_and_serialized ... ok
+ test image_addresses_refer_to_their_stylesheet ... ok
+-test inheritance_and_css_wide_keywords ... ok
++test corners_and_shadows_are_parsed_and_serialized ... ok
+ test float_and_clear_apply ... ok
+-test image_size_attributes_are_weaker_than_author_css ... ok
++test inheritance_and_css_wide_keywords ... ok
+ test inline_style_attribute_is_cascaded ... ok
+ test inset_sets_all_offsets ... ok
+ test invalid_and_unsupported_declarations_are_ignored_safely ... ok
+-test masks_accept_the_webkit_prefix ... ok
+-test math_functions_work_with_custom_properties ... ok
++test image_size_attributes_are_weaker_than_author_css ... ok
+ test math_functions_and_box_model_properties ... ok
++test math_functions_work_with_custom_properties ... ok
++test masks_accept_the_webkit_prefix ... ok
+ test media_queries_filter_rules ... ok
+ test gradients_are_parsed_and_serialized ... ok
+ test overflow_in_one_direction_affects_the_other ... ok
+ test overflow_of_the_page_belongs_to_the_viewport ... ok
+-test relative_lengths_font_size_and_percentages_resolve ... ok
+ test opacity_is_clamped_and_not_inherited ... ok
++test relative_lengths_font_size_and_percentages_resolve ... ok
+ test scope_is_the_root_element_in_stylesheets ... ok
+ test selector_matching_integration ... ok
+-test rules_apply_in_order_whatever_they_are_found_by ... ok
+ test shorthand_expansion_and_component_values ... ok
++test rules_apply_in_order_whatever_they_are_found_by ... ok
+ test stacking_and_visibility_are_parsed ... ok
+ test text_decoration_applies_to_descendants_but_not_to_atomic_inlines ... ok
+ test table_attributes_and_list_styles_map_to_css ... ok
+ test text_decoration_values_parse ... ok
+-test user_agent_defaults_apply ... ok
+ test shapes_and_fitting_of_images_are_parsed ... ok
++test user_agent_defaults_apply ... ok
+ test user_agent_spacing_and_link_decoration_apply ... ok
+ test where_and_not_specificity_follow_selector_rules ... ok
+ test transforms_keep_only_movements ... ok
+ test malformed_css_and_html_fuzz_smoke_is_deterministic_and_panic_free ... ok
+ 
+-test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
++test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-text/43de786ebb451994/out/aegis_text-43de786ebb451994)
+ 
+@@ -812,8 +461,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
+ 
+ running 15 tests
+ test arabic_letters_join ... ok
+-test arabic_marks_attach_to_letters_without_taking_space ... ok
+ test advances_match_the_metric_compatible_originals ... ok
++test arabic_marks_attach_to_letters_without_taking_space ... ok
+ test bold_ideographs_are_thicker_but_not_wider ... ok
+ test glyphs_sit_on_the_baseline_and_are_filled ... ok
+ test ink_scales_with_size_and_survives_subpixel_offsets ... ok
+@@ -823,11 +472,11 @@ test rejects_sizes_that_cannot_be_drawn ... ok
+ test resolves_css_family_lists ... ok
+ test right_to_left_text_is_reversed_except_for_numbers ... ok
+ test width_is_the_sum_of_advances ... ok
+-test every_face_covers_arabic_persian_and_urdu ... ok
+-test every_face_covers_latin_greek_and_cyrillic ... ok
+ test every_face_falls_back_for_chinese_japanese_and_emoji ... ok
++test every_face_covers_latin_greek_and_cyrillic ... ok
++test every_face_covers_arabic_persian_and_urdu ... ok
+ 
+-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
++test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+ 
+ [1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aegis-webapi/27773402221f48d7/out/aegis_webapi-27773402221f48d7)
+ 
+@@ -839,53 +488,53 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
+ [1m[92m     Running[0m tests/webapi.rs (target/debug/build/aegis-webapi/0bc4e9cf2b5d9f82/out/webapi-0bc4e9cf2b5d9f82)
+ 
+ running 45 tests
+-test class_lists_and_styles_change_attributes ... ok
+ test computed_styles_answer_for_pseudo_elements ... ok
++test class_lists_and_styles_change_attributes ... ok
+ test clicks_reach_scripts_like_those_of_a_mouse ... ok
+ test clicks_change_controls_unless_scripts_prevent_it ... ok
+ test console_timers_and_microtasks_are_integrated ... ok
+ test custom_elements_run_their_callbacks ... ok
+ test custom_loader_can_receive_relative_resolved_url ... ok
+-test elements_have_classes_and_mirror_attributes ... ok
+ test dom_binding_errors_become_javascript_exceptions ... ok
++test elements_have_classes_and_mirror_attributes ... ok
+ test evaluates_scripts_with_dom_bindings_and_marks_dirty_flags ... ok
+ test event_listeners_capture_bubble_once_and_cancellation_work ... ok
+-test finds_and_moves_elements ... ok
+ test fetch_waits_for_the_host ... ok
+ test fingerprint_surface_is_uniform ... ok
++test finds_and_moves_elements ... ok
++test forms_are_sent_like_the_markup_says ... ok
+ test fragments_templates_and_parsed_pages_are_separate_trees ... ok
+ test granted_permissions_are_unavailable_not_denied ... ok
+-test forms_are_sent_like_the_markup_says ... ok
+ test html_text_becomes_nodes_and_back ... ok
+ test inserted_and_waiting_scripts_run ... ok
+ test keys_use_controls ... ok
+ test limits_are_enforced_in_document_realm ... ok
+ test links_and_scripts_ask_to_leave_the_page ... ok
+-test links_open_in_other_tabs ... ok
+ test loader_learns_early_what_the_page_needs ... ok
++test links_open_in_other_tabs ... ok
+ test modules_import_each_other ... ok
+ test modules_that_fail_do_not_stop_others ... ok
+ test mutation_observers_report_changes_together ... ok
+ test objects_tell_their_class ... ok
+ test page_events_reach_every_kind_of_listener ... ok
+-test revoking_permissions_changes_what_an_open_page_is_told ... ok
+ test remove_event_listener_matches_same_function_identity ... ok
++test revoking_permissions_changes_what_an_open_page_is_told ... ok
+ test pages_learn_at_once_that_they_do_not_get_devices ... ok
+-test script_load_and_syntax_errors_are_reported_without_crashing ... ok
+-test pages_work_without_their_scripts ... ok
+ test scope_is_where_a_search_starts ... ok
++test pages_work_without_their_scripts ... ok
++test script_load_and_syntax_errors_are_reported_without_crashing ... ok
+ test script_loading_runs_inline_and_external_scripts_in_order ... ok
+ test scripts_cannot_access_process_filesystem_or_require ... ok
+ test scripts_learn_what_the_user_does ... ok
+ test stop_propagation_and_js_dispatch_event_work ... ok
+ test svg_markup_keeps_its_rules_inside_a_drawing ... ok
+ test timer_callback_exceptions_do_not_abort_event_loop ... ok
+-test window_alias_and_missing_elements_behave_safely ... ok
+ test the_focus_and_changes_reach_scripts ... ok
++test window_alias_and_missing_elements_behave_safely ... ok
+ test window_knows_its_address_and_viewport ... ok
+ test xml_http_requests_use_the_fetch_queue ... ok
+ 
+-test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.60s
++test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.87s
+ 
+ [1m[92m   Doc-tests[0m aegis_browser
+ 
+@@ -924,7 +573,7 @@ test crates/aegis-html/src/lib.rs - (line 14) ... ok
+ 
+ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+ 
+-all doctests ran in 0.14s; merged doctests compilation took 0.14s
++all doctests ran in 0.10s; merged doctests compilation took 0.10s
+ [1m[92m   Doc-tests[0m aegis_ipc
+ 
+ running 0 tests
