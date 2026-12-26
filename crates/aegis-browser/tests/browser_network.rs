@@ -223,7 +223,8 @@ async fn filter_rules_block_requests_before_the_network() {
     let storage = Arc::new(Mutex::new(
         StorageService::open(StorageConfig::new(dir.path().join("profile.db"))).expect("storage"),
     ));
-    let privacy = PrivacyConfig::default().with_filter_text("||127.0.0.1^");
+    let mut privacy = PrivacyConfig::default().with_filter_text("||127.0.0.1^");
+    privacy.block_mixed_content = false; // isolate the filter assertion (the server is http)
     let browser = BrowserNetwork::new(
         privacy,
         NetworkConfig {
