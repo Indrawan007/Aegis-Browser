@@ -73,7 +73,10 @@ pub const LIGHT: Palette = Palette {
 /// The design lists only the chrome tokens for this palette; the rest are
 /// derived from them so text stays readable on the dark toolbar: the
 /// surface is the strip color, secondary text is the primary private
-/// text dimmed to the muted token's role.
+/// text dimmed to the muted token's role. `safe` and `danger` are the
+/// light tokens lightened toward white, and `danger_bg` the light one
+/// darkened: at their light values they would sit at about 3:1 on the
+/// dark surface, below the 4.5:1 the contrast test requires of text.
 pub const PRIVATE: Palette = Palette {
     strip: Color32::from_rgb(30, 30, 46),
     toolbar: Color32::from_rgb(39, 39, 58),
@@ -87,9 +90,9 @@ pub const PRIVATE: Palette = Palette {
     text_secondary: Color32::from_rgb(200, 200, 216),
     text_muted: Color32::from_rgb(150, 150, 173),
     accent: Color32::from_rgb(52, 101, 164),
-    safe: Color32::from_rgb(46, 125, 91),
-    danger: Color32::from_rgb(184, 50, 50),
-    danger_bg: Color32::from_rgb(253, 242, 242),
+    safe: Color32::from_rgb(109, 164, 140),
+    danger: Color32::from_rgb(212, 132, 132),
+    danger_bg: Color32::from_rgb(80, 35, 39),
     badge_bg: Color32::from_rgb(59, 54, 92),
 };
 
@@ -228,10 +231,11 @@ pub fn filled_button(ui: &mut Ui, label: &str, base: Color32, is_enabled: bool) 
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), fill);
+    let on = on_color(base);
     let text_color = if is_enabled {
-        Color32::WHITE
+        on
     } else {
-        Palette::faded(Color32::WHITE, 0.7)
+        Palette::faded(on, 0.7)
     };
     painter.text(
         rect.center(),
@@ -240,7 +244,56 @@ pub fn filled_button(ui: &mut Ui, label: &str, base: Color32, is_enabled: bool) 
         font,
         text_color,
     );
+    if is_enabled && response.has_focus() {
+        // A keyboard focus ring just inside the fill, in the text
+        // color, so it stays visible on any fill.
+        stroke_rounded_rect(
+            &painter,
+            rect.shrink(1.0),
+            (RADIUS_CONTROL - 1) as f32,
+            Stroke::new(1.5, on),
+        );
+    }
     response
+}
+
+/// WCAG relative luminance of an opaque color: 0 for black, 1 for white.
+#[must_use]
+pub fn relative_luminance(color: Color32) -> f32 {
+    let channel = |value: u8| {
+        let c = f32::from(value) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+/// The WCAG contrast ratio of two colors: 1.0 for identical, up to
+/// 21.0 for black on white.
+#[must_use]
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (first, second) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if first >= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// The readable text color on a filled button of `base`: white on a
+/// dark fill, near-black on a light one (the private palette's
+/// lightened danger, for instance). Whichever contrasts more wins.
+fn on_color(base: Color32) -> Color32 {
+    let dark = Color32::from_rgb(24, 24, 27);
+    if contrast_ratio(Color32::WHITE, base) >= contrast_ratio(dark, base) {
+        Color32::WHITE
+    } else {
+        dark
+    }
 }
 
 /// Blend two colors: `0.0` is `a`, `1.0` is `b`.
@@ -322,6 +375,36 @@ mod tests {
             assert_eq!(style.visuals.selection.stroke.color, Color32::WHITE);
             assert_eq!(style.visuals.selection.bg_fill, palette.accent);
         }
+    }
+
+    #[test]
+    fn text_tokens_keep_their_contrast() {
+        // WCAG ratios of the text the palettes actually put on their
+        // surfaces: primary and the status words at AAA/AA strength,
+        // secondary at AA for normal text. The muted token is hint
+        // text by design (scheme, path, captions; DESIGN.md 2.1), so
+        // in the light palette it is held to the large-text level —
+        // and in the private one it clears AA outright.
+        for palette in [LIGHT, PRIVATE] {
+            for background in [palette.surface, palette.toolbar] {
+                let ratio = |color| contrast_ratio(color, background);
+                assert!(ratio(palette.text_primary) >= 7.0, "{palette:?} primary");
+                assert!(ratio(palette.text_secondary) >= 4.5, "{palette:?} secondary");
+                assert!(ratio(palette.safe) >= 4.5, "{palette:?} safe");
+                assert!(ratio(palette.danger) >= 4.5, "{palette:?} danger");
+            }
+            assert!(contrast_ratio(palette.danger, palette.danger_bg) >= 4.5);
+            assert!(contrast_ratio(Color32::WHITE, palette.accent) >= 4.5);
+            // The text a filled button picks must read on its fill.
+            for base in [palette.accent, palette.danger] {
+                assert!(contrast_ratio(on_color(base), base) >= 4.5, "on {base:?}");
+            }
+        }
+        assert!(contrast_ratio(LIGHT.text_muted, LIGHT.surface) >= 3.0);
+        assert!(contrast_ratio(PRIVATE.text_muted, PRIVATE.surface) >= 4.5);
+        assert_eq!(relative_luminance(Color32::BLACK), 0.0);
+        assert!((relative_luminance(Color32::WHITE) - 1.0).abs() < 0.001);
+        assert!((contrast_ratio(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.1);
     }
 
     #[test]

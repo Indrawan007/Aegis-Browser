@@ -89,7 +89,10 @@ impl Tab {
             self.asks_deletion = false;
         }
         let change = popup.show(|ui| {
-            ui.set_width(WIDTH);
+            // 340 pt wide (DESIGN.md section 5.4), but never wider
+            // than the window itself on a narrow one.
+            let width = (ui.ctx().screen_rect().width() - 16.0).clamp(120.0, WIDTH);
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
             self.show_panel(ui, &shared.session, &url, &site, palette)
         });

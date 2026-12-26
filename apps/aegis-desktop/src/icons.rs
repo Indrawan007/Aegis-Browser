@@ -21,7 +21,8 @@ pub enum Icon {
 }
 
 /// A borderless 30x30 icon button: no box at rest, a soft rounded hover
-/// fill (`bg.hover`, 6 pt corners) only while the pointer is over it.
+/// fill (`bg.hover`, 6 pt corners) only while the pointer is over it,
+/// and a 1.5 pt focus ring while the keyboard focus is on it.
 /// Disabled icons fade to 45% of the muted color.
 pub fn icon_button(
     ui: &mut Ui,
@@ -50,6 +51,16 @@ pub fn icon_button(
         1.0,
         Stroke::new(ICON_STROKE, color),
     );
+    if response.has_focus() {
+        // Keyboard focus must be visible, not only pointer hover: the
+        // address bar's 1.5 pt focus ring, at the button's corners.
+        crate::theme::stroke_rounded_rect(
+            ui.painter(),
+            response.rect.shrink(0.5),
+            5.5,
+            Stroke::new(1.5, palette.border_focus),
+        );
+    }
     response
 }
 

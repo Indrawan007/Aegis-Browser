@@ -23,6 +23,18 @@ const MAX_WIDTH: f32 = 760.0;
 const SINGLE_ROW_WIDTH: f32 = 540.0;
 /// Search width when there is room for it.
 const SEARCH_WIDE: f32 = 220.0;
+
+/// The centered column the library is drawn in: at most `MAX_WIDTH`
+/// wide with at least 16 pt at the sides, 28 pt at the top,
+/// 16 pt at the bottom (DESIGN.md section 5.5). On a window narrower
+/// than the column plus its margins, the margins win and the column
+/// is whatever is left — never negative.
+fn column_rect(full: Rect) -> Rect {
+    let margin = ((full.width() - MAX_WIDTH) / 2.0).max(16.0);
+    let min = full.min + vec2(margin, 28.0);
+    let max = full.max - vec2(margin, 16.0);
+    Rect::from_min_max(min.min(max), max.max(min))
+}
 /// Room reserved for Close and Clear all… beside the search.
 const BUTTONS_WIDTH: f32 = 140.0;
 
@@ -120,9 +132,7 @@ impl Library {
                 action = Some(LibraryAction::Close);
             }
         }
-        let full = ui.max_rect();
-        let margin = ((full.width() - MAX_WIDTH) / 2.0).max(16.0);
-        let area = Rect::from_min_max(full.min + vec2(margin, 28.0), full.max - vec2(margin, 16.0));
+        let area = column_rect(ui.max_rect());
         ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(area), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             action = self.show_head(ui).or(action.take());
@@ -496,6 +506,25 @@ pub fn amounts(usage: &SiteUsage) -> String {
 mod tests {
     use super::*;
     use aegis_page::SessionOptions;
+
+    #[test]
+    fn the_library_column_is_centered_and_bounded() {
+        // A wide window: the column is MAX_WIDTH, centered, 28 pt down.
+        let full = Rect::from_min_size(eframe::egui::Pos2::ZERO, vec2(1200.0, 800.0));
+        let column = column_rect(full);
+        assert_eq!(column.width(), MAX_WIDTH);
+        assert_eq!(column.left(), (1200.0 - MAX_WIDTH) / 2.0);
+        assert_eq!((column.top(), column.bottom()), (28.0, 800.0 - 16.0));
+        // A narrow window: the 16 pt margins win over the column width.
+        let full = Rect::from_min_size(eframe::egui::Pos2::ZERO, vec2(320.0, 240.0));
+        let column = column_rect(full);
+        assert_eq!((column.left(), column.right()), (16.0, 320.0 - 16.0));
+        // And never negative, however small the window claims to be.
+        let full = Rect::from_min_size(eframe::egui::Pos2::ZERO, vec2(20.0, 20.0));
+        let column = column_rect(full);
+        assert!(column.width() >= 0.0 && column.height() >= 0.0);
+        assert!(column.min.x <= column.max.x && column.min.y <= column.max.y);
+    }
 
     #[test]
     fn amounts_and_times_are_words() {

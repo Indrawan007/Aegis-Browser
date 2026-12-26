@@ -28,8 +28,8 @@ impl Tab {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (icon, step, name) in [
-                (Icon::Back, Step::BACK, "Back"),
-                (Icon::Forward, Step::FORWARD, "Forward"),
+                (Icon::Back, Step::BACK, "Back (Alt+Left)"),
+                (Icon::Forward, Step::FORWARD, "Forward (Alt+Right)"),
             ] {
                 let can_go = self.history.target(step).is_some();
                 if icon_button(ui, icon, can_go, name, palette).clicked() {
@@ -37,12 +37,13 @@ impl Tab {
                 }
             }
             if self.loading.is_some() {
-                if icon_button(ui, Icon::Stop, true, "Stop", palette).clicked() {
+                if icon_button(ui, Icon::Stop, true, "Stop (Esc)", palette).clicked() {
                     self.stop();
                 }
             } else {
                 let can_reload = self.history.current().is_some();
-                if icon_button(ui, Icon::Reload, can_reload, "Reload", palette).clicked() {
+                if icon_button(ui, Icon::Reload, can_reload, "Reload (Ctrl+R)", palette).clicked()
+                {
                     self.go(shared, Step::RELOAD);
                 }
             }
@@ -175,11 +176,13 @@ impl Tab {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.25);
             let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            // The drawing spans 12 units at scale 1, so scale 28/12
+            // makes the shield itself the 28 pt the design asks for.
             draw_icon(
                 ui.painter(),
                 Icon::Shield,
                 rect.center(),
-                1.5,
+                28.0 / 12.0,
                 Stroke::new(ICON_STROKE, palette.text_muted),
             );
             ui.add_space(12.0);
@@ -413,11 +416,7 @@ impl Tab {
         );
         job.wrap = TextWrapping::truncate_at_width((max_width - 16.0).max(0.0));
         let text = painter.layout_job(job);
-        let size = text.size() + vec2(16.0, 8.0);
-        let place = Rect::from_min_size(
-            pos2(area.left() + 10.0, area.bottom() - 10.0 - size.y),
-            size,
-        );
+        let place = status_place(area, text.size() + vec2(16.0, 8.0));
         painter.rect_filled(place, 6.0, palette.toolbar);
         stroke_rounded_rect(
             &painter,
@@ -427,6 +426,12 @@ impl Tab {
         );
         painter.galley(place.min + vec2(8.0, 4.0), text, palette.text_secondary);
     }
+}
+
+/// Where the status pill sits: `size` at the lower left of `area`,
+/// 10 pt from the left and bottom edges (DESIGN.md section 5.3).
+fn status_place(area: Rect, size: Vec2) -> Rect {
+    Rect::from_min_size(pos2(area.left() + 10.0, area.bottom() - 10.0 - size.y), size)
 }
 
 /// The address bar's text layout: scheme and path in the muted color,
@@ -509,6 +514,18 @@ impl Thumb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_pill_hugs_the_lower_left_corner() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let place = status_place(area, vec2(120.0, 24.0));
+        assert_eq!(place.min, pos2(10.0, 600.0 - 10.0 - 24.0));
+        assert_eq!(place.size(), vec2(120.0, 24.0));
+        // Even a tiny viewport keeps its 10 pt margins.
+        let tiny = Rect::from_min_size(pos2(5.0, 7.0), vec2(200.0, 100.0));
+        let place = status_place(tiny, vec2(50.0, 20.0));
+        assert_eq!(place.min, pos2(15.0, 107.0 - 10.0 - 20.0));
+    }
 
     #[test]
     fn scroll_bars_match_the_page() {
