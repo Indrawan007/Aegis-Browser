@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aegis_browser::{BrowserError, BrowserNetwork};
-pub use aegis_network::RequestInterceptor;
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
 use aegis_ipc::IpcError;
@@ -35,6 +34,7 @@ use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPa
 pub use aegis_ipc::page::{
     Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
 };
+pub use aegis_network::RequestInterceptor;
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
 use aegis_privacy::PrivacyConfig;
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
@@ -224,12 +224,14 @@ impl Session {
         let privacy = PrivacyConfig::default()
             .with_tracker_domains(&options.blocked_domains)
             .with_allowed_domains(&options.allowed_domains);
-        let mut network_config = NetworkConfig::default();
         // A session serves user-typed navigations, including local ones,
         // so its navigation client may reach private addresses. The
         // browser layer still forces a strict client for page-initiated
         // requests from non-local origins (Private Network Access).
-        network_config.allow_private_network = true;
+        let network_config = NetworkConfig {
+            allow_private_network: true,
+            ..NetworkConfig::default()
+        };
         let network = BrowserNetwork::new_with_interceptor(
             privacy,
             network_config,
@@ -312,13 +314,9 @@ impl Session {
         permission: PermissionType,
         expires_at: Option<UnixMillis>,
     ) -> Result<(), PageError> {
-        Ok(self.storage().set_permission(
-            site,
-            origin,
-            permission.name(),
-            "granted",
-            expires_at,
-        )?)
+        Ok(self
+            .storage()
+            .set_permission(site, origin, permission.name(), "granted", expires_at)?)
     }
 
     /// Take a permission back. The refusal is recorded, so the origin

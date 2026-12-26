@@ -113,7 +113,11 @@ impl FilterList {
             rule.kind == Kind::Block
                 && rule_applies(rule, url, is_third_party, top_level_site, resource_type)
         };
-        if self.rules.iter().any(|rule| rule.important && blocked(rule)) {
+        if self
+            .rules
+            .iter()
+            .any(|rule| rule.important && blocked(rule))
+        {
             return true;
         }
         let excepted = self.rules.iter().any(|rule| {
@@ -348,35 +352,56 @@ mod tests {
             &list,
             &[
                 ("https://ads.example.com/x.js", true, ResourceType::Script),
-                ("https://sub.ads.example.com/x.js", true, ResourceType::Script),
+                (
+                    "https://sub.ads.example.com/x.js",
+                    true,
+                    ResourceType::Script,
+                ),
                 ("https://example.com/x.js", false, ResourceType::Script),
-                ("https://ads.example.com.evil.test/x.js", false, ResourceType::Script),
-                ("https://evilads.example.com/x.js", false, ResourceType::Script),
+                (
+                    "https://ads.example.com.evil.test/x.js",
+                    false,
+                    ResourceType::Script,
+                ),
+                (
+                    "https://evilads.example.com/x.js",
+                    false,
+                    ResourceType::Script,
+                ),
             ],
         );
     }
 
     #[test]
     fn path_rules_and_exceptions() {
-        let (list, stats) = FilterList::parse(
-            "||cdn.example.net/banner\n@@||cdn.example.net/banner/keep.js\n",
-        );
+        let (list, stats) =
+            FilterList::parse("||cdn.example.net/banner\n@@||cdn.example.net/banner/keep.js\n");
         assert_eq!((stats.rules, stats.exceptions), (1, 1));
         check(
             &list,
             &[
-                ("https://cdn.example.net/banner/ad.js", true, ResourceType::Script),
-                ("https://cdn.example.net/banner/keep.js", false, ResourceType::Script),
-                ("https://cdn.example.net/other.js", false, ResourceType::Script),
+                (
+                    "https://cdn.example.net/banner/ad.js",
+                    true,
+                    ResourceType::Script,
+                ),
+                (
+                    "https://cdn.example.net/banner/keep.js",
+                    false,
+                    ResourceType::Script,
+                ),
+                (
+                    "https://cdn.example.net/other.js",
+                    false,
+                    ResourceType::Script,
+                ),
             ],
         );
     }
 
     #[test]
     fn important_rules_beat_exceptions() {
-        let (list, _) = FilterList::parse(
-            "||ads.example.com^$important\n@@||ads.example.com^\n",
-        );
+        let (list, _) = FilterList::parse("||ads.example.com^$important\n@@||ads.example.com^\n");
         check(
             &list,
             &[("https://ads.example.com/x.js", true, ResourceType::Script)],
@@ -446,11 +471,32 @@ example.com#@#.good
 
     #[test]
     fn domain_option_requires_the_top_level_site() {
-        let (list, _) = FilterList::parse("||ads.example.net^$domain=news.example|~sport.example\n");
+        let (list, _) =
+            FilterList::parse("||ads.example.net^$domain=news.example|~sport.example\n");
         let target = url("https://ads.example.net/a.js");
-        assert!(list.matches(&target, true, &site("https://news.example/"), ResourceType::Script));
-        assert!(list.matches(&target, true, &site("https://www.news.example/"), ResourceType::Script));
-        assert!(!list.matches(&target, true, &site("https://sport.example/"), ResourceType::Script));
-        assert!(!list.matches(&target, true, &site("https://other.example/"), ResourceType::Script));
+        assert!(list.matches(
+            &target,
+            true,
+            &site("https://news.example/"),
+            ResourceType::Script
+        ));
+        assert!(list.matches(
+            &target,
+            true,
+            &site("https://www.news.example/"),
+            ResourceType::Script
+        ));
+        assert!(!list.matches(
+            &target,
+            true,
+            &site("https://sport.example/"),
+            ResourceType::Script
+        ));
+        assert!(!list.matches(
+            &target,
+            true,
+            &site("https://other.example/"),
+            ResourceType::Script
+        ));
     }
 }

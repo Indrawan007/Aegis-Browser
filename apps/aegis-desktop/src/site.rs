@@ -294,7 +294,10 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
                     .size(CAPTION_SIZE)
                     .color(palette.text_muted),
             );
-            if ui.button(if granted { "Revoke" } else { "Allow" }).clicked() {
+            if ui
+                .button(if granted { "Revoke" } else { "Allow" })
+                .clicked()
+            {
                 let result = if granted {
                     session.revoke_permission(site, &origin, permission)
                 } else {

@@ -175,8 +175,7 @@ impl PrivacyEngine {
             return false;
         }
         let is_navigation = context.resource_type == ResourceType::Document
-            && Site::from_url(&context.target)
-                .is_some_and(|site| site == context.top_level_site);
+            && Site::from_url(&context.target).is_some_and(|site| site == context.top_level_site);
         !is_navigation
             && self.config.filters.matches(
                 &context.target,
@@ -267,16 +266,26 @@ mod tests {
         );
         // First-party ad server on the page's own domain: blocked.
         let decision = engine.evaluate(
-            &ctx("https://ads.app.example/banner.js", false, ResourceType::Script),
+            &ctx(
+                "https://ads.app.example/banner.js",
+                false,
+                ResourceType::Script,
+            ),
             UnixMillis(0),
         );
-        assert!(matches!(decision, PolicyDecision::Block(BlockReason::Filter)));
+        assert!(matches!(
+            decision,
+            PolicyDecision::Block(BlockReason::Filter)
+        ));
         // The tracker rule blocks third-party requests too.
         let decision = engine.evaluate(
             &ctx("https://tracker.example/p.js", true, ResourceType::Script),
             UnixMillis(0),
         );
-        assert!(matches!(decision, PolicyDecision::Block(BlockReason::Filter)));
+        assert!(matches!(
+            decision,
+            PolicyDecision::Block(BlockReason::Filter)
+        ));
         // A top-level navigation to the site itself is never filtered.
         let decision = engine.evaluate(
             &ctx("https://app.example/", false, ResourceType::Document),

@@ -523,7 +523,7 @@ async fn cookie_store_is_used_for_attach_and_set_cookie_capture() {
         NetworkConfig {
             tls_trust: TlsTrust::Custom(vec![CA_DER.to_vec()]),
             allow_private_network: true,
-        ..NetworkConfig::default()
+            ..NetworkConfig::default()
         },
         None,
         Some(store.clone()),
@@ -574,7 +574,7 @@ async fn interceptor_can_block_modify_and_respond_locally() {
         NetworkConfig {
             user_agent: None,
             allow_private_network: true,
-        ..NetworkConfig::default()
+            ..NetworkConfig::default()
         },
         Some(Arc::new(CountingInterceptor {
             count: count.clone(),
