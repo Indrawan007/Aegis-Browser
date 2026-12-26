@@ -1,0 +1,197 @@
+diff --git a/apps/aegis-desktop/src/site.rs b/apps/aegis-desktop/src/site.rs
+index b53ee97..f313db4 100644
+--- a/apps/aegis-desktop/src/site.rs
++++ b/apps/aegis-desktop/src/site.rs
+@@ -313,8 +313,7 @@ fn show_permissions(ui: &mut Ui, session: &Session, url: &Url, site: &Site, pale
+                 }
+             } else {
+                 if ui.button("Allow").clicked()
+-                    && let Err(error) =
+-                        session.grant_permission(site, &origin, permission, None)
++                    && let Err(error) = session.grant_permission(site, &origin, permission, None)
+                 {
+                     show_error(ui, &error, palette);
+                 }
+@@ -388,10 +387,7 @@ fn refused_text(permissions: &[PermissionType]) -> String {
+             PermissionType::ClipboardWrite => "changing the clipboard",
+         })
+         .collect();
+-    format!(
+-        "The page asked for {}. This was refused.",
+-        names.join(", ")
+-    )
++    format!("The page asked for {}. This was refused.", names.join(", "))
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/aegis-page/src/lib.rs b/crates/aegis-page/src/lib.rs
+index 188b8d5..76953a3 100644
+--- a/crates/aegis-page/src/lib.rs
++++ b/crates/aegis-page/src/lib.rs
+@@ -29,11 +29,11 @@ use aegis_browser::{BrowserError, BrowserNetwork};
+ use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
+ use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
+ use aegis_ipc::IpcError;
+-pub use aegis_ipc::{PermissionState, PermissionType};
+ use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
+ pub use aegis_ipc::page::{
+     Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
+ };
++pub use aegis_ipc::{PermissionState, PermissionType};
+ pub use aegis_network::RequestInterceptor;
+ use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
+ use aegis_privacy::{FilterList, PrivacyConfig};
+diff --git a/crates/aegis-privacy/src/filters.rs b/crates/aegis-privacy/src/filters.rs
+index 9df25df..3cd2cd7 100644
+--- a/crates/aegis-privacy/src/filters.rs
++++ b/crates/aegis-privacy/src/filters.rs
+@@ -164,9 +164,8 @@ impl FilterList {
+             }
+         }
+         candidates.extend(self.any_host.iter().map(|&i| &self.rules[i]));
+-        let applies = |rule: &Rule| {
+-            rule_applies(rule, url, is_third_party, &page_host, resource_type)
+-        };
++        let applies =
++            |rule: &Rule| rule_applies(rule, url, is_third_party, &page_host, resource_type);
+         if candidates
+             .iter()
+             .any(|rule| rule.kind == Kind::Block && rule.options.important && applies(rule))
+@@ -422,10 +421,22 @@ mod tests {
+             &list,
+             &[
+                 ("https://ads.example.com/x.js", true, ResourceType::Script),
+-                ("https://sub.ads.example.com/x.js", true, ResourceType::Script),
++                (
++                    "https://sub.ads.example.com/x.js",
++                    true,
++                    ResourceType::Script,
++                ),
+                 ("https://example.com/x.js", false, ResourceType::Script),
+-                ("https://ads.example.com.evil.test/x.js", false, ResourceType::Script),
+-                ("https://evilads.example.com/x.js", false, ResourceType::Script),
++                (
++                    "https://ads.example.com.evil.test/x.js",
++                    false,
++                    ResourceType::Script,
++                ),
++                (
++                    "https://evilads.example.com/x.js",
++                    false,
++                    ResourceType::Script,
++                ),
+             ],
+         );
+     }
+@@ -438,9 +449,21 @@ mod tests {
+         check(
+             &list,
+             &[
+-                ("https://cdn.example.net/banner/ad.js", true, ResourceType::Script),
+-                ("https://cdn.example.net/banner/keep.js", false, ResourceType::Script),
+-                ("https://cdn.example.net/other.js", false, ResourceType::Script),
++                (
++                    "https://cdn.example.net/banner/ad.js",
++                    true,
++                    ResourceType::Script,
++                ),
++                (
++                    "https://cdn.example.net/banner/keep.js",
++                    false,
++                    ResourceType::Script,
++                ),
++                (
++                    "https://cdn.example.net/other.js",
++                    false,
++                    ResourceType::Script,
++                ),
+             ],
+         );
+     }
+@@ -453,9 +476,17 @@ mod tests {
+             &list,
+             &[
+                 ("https://cdn.example.net/ads", true, ResourceType::Fetch),
+-                ("https://cdn.example.net/ads/x.js", true, ResourceType::Fetch),
++                (
++                    "https://cdn.example.net/ads/x.js",
++                    true,
++                    ResourceType::Fetch,
++                ),
+                 ("https://cdn.example.net/ads?v=1", true, ResourceType::Fetch),
+-                ("https://cdn.example.net/adsense", false, ResourceType::Fetch),
++                (
++                    "https://cdn.example.net/adsense",
++                    false,
++                    ResourceType::Fetch,
++                ),
+                 ("https://cdn.example.net/ads-2", false, ResourceType::Fetch),
+                 ("https://cdn.example.net/b/foo", true, ResourceType::Fetch),
+                 // The query string is not part of the path being matched.
+@@ -467,8 +498,7 @@ mod tests {
+ 
+     #[test]
+     fn important_rules_beat_exceptions() {
+-        let (list, _) =
+-            FilterList::parse("||ads.example.com^$important\n@@||ads.example.com^\n");
++        let (list, _) = FilterList::parse("||ads.example.com^$important\n@@||ads.example.com^\n");
+         check(
+             &list,
+             &[("https://ads.example.com/x.js", true, ResourceType::Script)],
+@@ -490,16 +520,48 @@ mod tests {
+         let matches = |target: &str, third_party: bool, resource_type: ResourceType| {
+             list.matches(&url(target), third_party, PAGE, resource_type)
+         };
+-        assert!(matches("https://tracker.example.net/a", false, ResourceType::Fetch));
+-        assert!(matches("https://ads.example.net/a", true, ResourceType::Fetch));
+-        assert!(!matches("https://ads.example.net/a", false, ResourceType::Fetch));
++        assert!(matches(
++            "https://tracker.example.net/a",
++            false,
++            ResourceType::Fetch
++        ));
++        assert!(matches(
++            "https://ads.example.net/a",
++            true,
++            ResourceType::Fetch
++        ));
++        assert!(!matches(
++            "https://ads.example.net/a",
++            false,
++            ResourceType::Fetch
++        ));
+         assert!(!matches("https://own.example/a", true, ResourceType::Fetch));
+         assert!(matches("https://own.example/a", false, ResourceType::Fetch));
+-        assert!(matches("https://scoped.example.net/a", true, ResourceType::Fetch));
+-        assert!(matches("https://typed.example.net/a", true, ResourceType::Script));
+-        assert!(!matches("https://typed.example.net/a", true, ResourceType::Image));
+-        assert!(matches("https://nottype.example.net/a", true, ResourceType::Fetch));
+-        assert!(!matches("https://nottype.example.net/a", true, ResourceType::Image));
++        assert!(matches(
++            "https://scoped.example.net/a",
++            true,
++            ResourceType::Fetch
++        ));
++        assert!(matches(
++            "https://typed.example.net/a",
++            true,
++            ResourceType::Script
++        ));
++        assert!(!matches(
++            "https://typed.example.net/a",
++            true,
++            ResourceType::Image
++        ));
++        assert!(matches(
++            "https://nottype.example.net/a",
++            true,
++            ResourceType::Fetch
++        ));
++        assert!(!matches(
++            "https://nottype.example.net/a",
++            true,
++            ResourceType::Image
++        ));
+     }
+ 
+     #[test]
