@@ -22,22 +22,16 @@
 [1m[92m    Checking[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
 [1m[92m    Checking[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
 [1m[92m    Checking[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
-[1m[91merror[0m[1m: items after a test module[0m
-   [1m[94m--> [0mcrates/aegis-network/src/cache.rs:332:1
-    [1m[94m|[0m
-[1m[94m332[0m [1m[94m|[0m mod tests {
-    [1m[94m|[0m [1m[91m^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m402[0m [1m[94m|[0m fn parse_max_age(cache_control: &str) -> Option<u64> {
-    [1m[94m|[0m [1m[91m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mhelp[0m: for further information visit https://clippy.rust-lang.org/rust-1.101.0/index.html#items_after_test_module
-    [1m[94m= [0m[1mnote[0m: `-D clippy::items-after-test-module` implied by `-D warnings`
-    [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[allow(clippy::items_after_test_module)]`
-    [1m[94m= [0m[1mhelp[0m: move the items to before the test module was defined
-
-[1m[91merror[0m: could not compile `aegis-network` (lib test) due to 1 previous error
-[1m[33mwarning[0m: build failed, waiting for other jobs to finish...
+[1m[92m    Checking[0m aegis-desktop v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-desktop)
+[1m[33mwarning[0m[1m: unused dependency `thiserror`[0m
+  [1m[94m--> [0mcrates/aegis-css/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m thiserror.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `thiserror`
+[1m[33mwarning[0m: `aegis-css` (manifest) generated 1 warning
 [1m[33mwarning[0m[1m: unused dependency `aegis-ipc`[0m
   [1m[94m--> [0mcrates/aegis-network/Cargo.toml:11:1
    [1m[94m|[0m
@@ -47,3 +41,13 @@
    [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
 [1m[96mhelp[0m: consider removing the dependency on `aegis-ipc`
 [1m[33mwarning[0m: `aegis-network` (manifest) generated 1 warning
+[1m[33mwarning[0m[1m: unused dependency `aegis-core`[0m
+  [1m[94m--> [0mcrates/aegis-security/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m aegis-core.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `aegis-core`
+[1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 6.20s
