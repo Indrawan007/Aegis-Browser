@@ -197,6 +197,10 @@ impl BrowserNetwork {
 
     /// Like [`Self::new`], with a host hook that sees every request before
     /// transmission (see `aegis_network::RequestInterceptor`).
+    ///
+    /// Hidden: this exists for tests and embedders with a host hook of
+    /// their own, not as part of the browser's stable surface.
+    #[doc(hidden)]
     pub fn new_with_interceptor(
         privacy_config: PrivacyConfig,
         network_config: aegis_network::NetworkConfig,
@@ -251,8 +255,7 @@ impl BrowserNetwork {
         // first party, and that must not launder a page-initiated
         // navigation into a trusted one at the next hop: a public server
         // redirecting to a loopback address keeps the strict client.
-        let allow_private_network = (request.is_top_level_navigation && request.is_user_initiated)
-            || initiator_is_local(&request.initiator);
+        let allow_private_network = client_may_use_private_network(&request);
         let mut redirects = 0usize;
         loop {
             let response = self.send(&request, allow_private_network).await?;
@@ -416,6 +419,16 @@ fn is_credential_header(name: &str) -> bool {
     ["authorization", "cookie", "proxy-authorization"]
         .iter()
         .any(|credential| name.eq_ignore_ascii_case(credential))
+}
+
+/// Whether a request may use the client that allows private addresses:
+/// navigations the trusted UI started itself, and requests from origins
+/// that are already local. This is the one formula both entry points
+/// (`fetch` for navigations and `fetch_for_script` for script requests)
+/// use, decided from the original request before any redirect is followed.
+fn client_may_use_private_network(request: &BrowserRequest) -> bool {
+    (request.is_top_level_navigation && request.is_user_initiated)
+        || initiator_is_local(&request.initiator)
 }
 
 /// Whether the origin that starts a request is already on the local network:

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use aegis_core::{CachePartitionKey, Site};
+use aegis_core::{CachePartitionKey, Site, Url};
 
 use crate::{HttpVersion, NetworkResponse};
 
@@ -167,13 +167,20 @@ impl ResponseCache {
 
     pub(crate) fn clear_site(&mut self, site: &Site) {
         // A site's responses can be cached under its own top-level
-        // partitions and under other sites' partitions, where it was the
-        // third party (its origin fetched from another site's page).
-        // Deleting the site forgets both.
+        // partitions, under other sites' partitions where it was the
+        // third party, and — the common case — under another site's
+        // partition when that site's page fetched this site's resource:
+        // the partition origin is the page, not the resource, so only
+        // the target URL names the deleted site. Deleting the site
+        // forgets every entry that involves it in any of these roles.
         self.entries.retain(|key, _| {
             &key.partition.top_level_site != site
                 && !Site::from_origin(&key.partition.origin)
                     .is_some_and(|origin_site| &origin_site == site)
+                && !Url::parse(&key.url)
+                    .ok()
+                    .and_then(|url| Site::from_url(&url))
+                    .is_some_and(|target_site| &target_site == site)
         });
     }
 

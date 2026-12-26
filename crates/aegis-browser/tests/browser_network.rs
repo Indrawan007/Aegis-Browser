@@ -1171,9 +1171,14 @@ impl aegis_network::RequestInterceptor for RedirectOnce {
         if self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
             aegis_network::InterceptAction::Continue
         } else {
+            // The agreement header is for CORS callers, whose redirect
+            // responses are checked like any other cross-origin answer.
             aegis_network::InterceptAction::Respond(aegis_network::InterceptResponse {
                 status: self.status,
-                headers: vec![("location".into(), self.location.clone())],
+                headers: vec![
+                    ("location".into(), self.location.clone()),
+                    ("access-control-allow-origin".into(), "*".into()),
+                ],
                 body: Vec::new(),
             })
         }
@@ -1285,6 +1290,143 @@ async fn clearing_a_site_forgets_its_third_party_cache_entries() {
         *hits.lock().unwrap(),
         2,
         "third-party entry must be forgotten with the site"
+    );
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_a_site_forgets_resources_other_pages_fetched() {
+    // The common third-party shape: page A (top-level and initiator) loads
+    // a resource from B. The cache entry's partition names A twice; only
+    // its URL names B. Deleting B must still forget it.
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("cache-control", "max-age=3600")
+                .header("access-control-allow-origin", "*")
+                .body(Full::new(Bytes::from_static(b"ok")))
+                .unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    let page_url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
+    let page = Origin::from_url(&page_url);
+    let top = Site::from_url(&page_url).unwrap();
+    let target_url = Url::parse(&format!("http://127.0.0.1:{}/any", addr.port())).unwrap();
+    let site_b = Site::from_url(&target_url).unwrap();
+    let target = target_url.as_str().to_owned();
+    let fetch = || {
+        browser.fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target))
+    };
+
+    fetch().await.expect("first fetch");
+    fetch().await.expect("second fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        1,
+        "second fetch should come from the cache"
+    );
+    browser.clear_cache_site(&Site::parse("http://unrelated.example").unwrap());
+    fetch().await.expect("third fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        1,
+        "deleting an unrelated site forgets nothing"
+    );
+    browser.clear_cache_site(&site_b);
+    fetch().await.expect("fourth fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        2,
+        "B's entry must be forgotten with B, whoever cached it"
+    );
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_redirects_from_public_pages_cannot_reach_local_servers() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::new(Full::new(Bytes::from_static(b"secret")))
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new_with_interceptor(
+        PrivacyConfig::default(),
+        NetworkConfig::default(),
+        storage,
+        Some(Arc::new(RedirectOnce {
+            status: 302,
+            location: format!("http://127.0.0.1:{}/secret", addr.port()),
+            fired: std::sync::atomic::AtomicBool::new(false),
+        })),
+    )
+    .unwrap();
+    let page = Origin::parse("http://page.example").unwrap();
+    let site = Site::parse("http://page.example").unwrap();
+    let error = browser
+        .fetch_for_script(
+            &site,
+            &page,
+            ResourceType::Fetch,
+            script_request("http://public.example/any"),
+        )
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+    assert_eq!(*hits.lock().unwrap(), 0, "the local server was contacted");
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_preflights_from_public_pages_cannot_reach_local_servers() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::new(Full::new(Bytes::from_static(b"ok")))
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    let page = Origin::parse("http://public.example").unwrap();
+    let site = Site::parse("http://public.example").unwrap();
+    // A non-simple header makes this a preflighted request: the OPTIONS
+    // question itself must already be blocked.
+    let request = FetchRequest {
+        headers: vec![("x-key".into(), "1".into())],
+        ..script_request(&format!("http://127.0.0.1:{}/any", addr.port()))
+    };
+    let error = browser
+        .fetch_for_script(&site, &page, ResourceType::Fetch, request)
+        .await;
+    assert!(matches!(error, Err(BrowserError::Network(_))), "{error:?}");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        0,
+        "the preflight reached the local server"
     );
     let _ = shutdown.send(());
 }

@@ -106,9 +106,9 @@ impl BrowserNetwork {
         // The origin that other servers see. It gets lost when one of them
         // sends the request on to a third one.
         let mut sender = page.ascii_serialization();
-        // Private-network trust comes from the page origin alone and does
-        // not change across redirects.
-        let allow_private_network = crate::initiator_is_local(page);
+        // The same private-network decision as navigations, from the
+        // request as built here, and it does not change across redirects.
+        let allow_private_network = crate::client_may_use_private_network(&request);
         let mut redirects = 0;
         loop {
             let target = Origin::from_url(&request.url);
