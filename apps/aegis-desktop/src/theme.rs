@@ -8,7 +8,7 @@
 
 use eframe::egui::{
     Color32, Context, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Style, TextStyle, Visuals,
-    WidgetVisuals, vec2,
+    vec2,
 };
 
 /// One role of a color, in the light palette or in the private one.
@@ -103,7 +103,7 @@ impl Palette {
     /// This color at a fraction of its opacity (0.0–1.0), for quiet
     /// disabled icons and hairline dividers.
     #[must_use]
-    pub fn faded(self, color: Color32, fraction: f32) -> Color32 {
+    pub fn faded(color: Color32, fraction: f32) -> Color32 {
         let alpha = (color.a() as f32 * fraction.clamp(0.0, 1.0)).round() as u8;
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     }
@@ -132,16 +132,16 @@ pub const RADIUS_POPOVER: u8 = 8;
 pub const ICON_STROKE: f32 = 1.4;
 
 /// Apply the palette to egui's global style: panel and window fills,
-/// widget corner radii, selection and link colors, text sizes, and the
-/// 10 pt scroll bar width (section 5.6). Explicit fills in the panels
-/// still win where a panel draws its own background.
+/// widget corner radii, selection and link colors, and text sizes.
+/// Explicit fills in the panels still win where a panel draws its own
+/// background.
 pub fn apply(context: &Context, is_private: bool) {
     let palette = Palette::for_private(is_private);
-    context.set_theme(if is_private {
+    let theme = if is_private {
         eframe::egui::Theme::Dark
     } else {
         eframe::egui::Theme::Light
-    });
+    };
     let mut style = Style::default();
     let mut visuals = if is_private {
         Visuals::dark()
@@ -169,11 +169,9 @@ pub fn apply(context: &Context, is_private: bool) {
     visuals.widgets.hovered.weak_bg_fill = palette.hover;
     visuals.widgets.noninteractive.bg_fill = palette.toolbar;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, palette.border_subtle);
-    let _ = WidgetVisuals::default();
     style.visuals = visuals;
     style.spacing.item_spacing = vec2(4.0, 4.0);
     style.spacing.button_padding = vec2(8.0, 4.0);
-    style.scroll_bar_width = 10.0;
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::proportional(HEADING_SIZE));
@@ -186,7 +184,7 @@ pub fn apply(context: &Context, is_private: bool) {
     style
         .text_styles
         .insert(TextStyle::Small, FontId::proportional(CAPTION_SIZE));
-    context.set_style(style);
+    context.set_style_of(theme, std::sync::Arc::new(style));
 }
 
 /// Stroke the outline of a rounded rectangle. `rect_filled` has no

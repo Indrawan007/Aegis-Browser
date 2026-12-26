@@ -561,7 +561,7 @@ fn show_private_badge(ui: &mut Ui, palette: Palette) {
     let text_size = {
         let painter = ui.painter();
         painter
-            .layout_no_wrap("Private", FontId::proportional(11.0), palette.text_primary)
+            .layout_no_wrap("Private".to_owned(), FontId::proportional(11.0), palette.text_primary)
             .size()
     };
     let size = vec2(text_size.x + 16.0, text_size.y + 6.0);
@@ -569,7 +569,8 @@ fn show_private_badge(ui: &mut Ui, palette: Palette) {
     let place = rect.translate(vec2(0.0, (TAB_HEIGHT - size.y) / 2.0));
     let painter = ui.painter();
     painter.rect_filled(place, RADIUS_POPOVER as f32, palette.badge_bg);
-    let text = painter.layout_no_wrap("Private", FontId::proportional(11.0), palette.text_primary);
+    let text =
+        painter.layout_no_wrap("Private".to_owned(), FontId::proportional(11.0), palette.text_primary);
     painter.galley(place.min + vec2(8.0, 3.0), text, palette.text_primary);
 }
 

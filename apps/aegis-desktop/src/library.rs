@@ -375,9 +375,12 @@ fn show_row(ui: &mut Ui, palette: Palette, add_contents: impl FnOnce(&mut Ui, bo
         ui.painter()
             .rect_filled(rect, 6.0, Palette::faded(palette.hover, 0.6));
     }
-    ui.allocate_ui_at_rect(rect, Layout::right_to_left(Align::Center), |ui| {
-        add_contents(ui, is_hovered)
-    });
+    ui.scope_builder(
+        eframe::egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| add_contents(ui, is_hovered),
+    );
 }
 
 /// The host of a site. Most have a secure connection, so the others are marked.

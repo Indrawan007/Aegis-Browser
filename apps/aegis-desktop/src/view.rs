@@ -1,9 +1,7 @@
 //! Draws a tab: its address, its page, and what is on top of the page.
 
-use std::sync::Arc;
-
 use aegis_page::{Area, ClickKind, PageView, ViewChange};
-use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::text::{LayoutJob, TextBuffer, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Frame,
     IMEPurpose, Id, Key, Layout, Margin, Order, PointerButton, Pos2, Rect, RichText, ScrollArea,
@@ -66,7 +64,8 @@ impl Tab {
         } else {
             palette.input
         };
-        let mut editor: Option<egui::TextEditOutput> = None;
+        let mut has_focus = false;
+        let mut lost_focus = false;
         let frame = Frame::new()
             .fill(fill)
             .corner_radius(CornerRadius::same(RADIUS_POPOVER))
@@ -83,15 +82,17 @@ impl Tab {
                     let hint = RichText::new("Type an address, for example example.com")
                         .size(BODY_SIZE)
                         .color(palette.text_muted);
+                    let mut layouter = move |ui: &Ui, text: &dyn TextBuffer, wrap_width: f32| {
+                        ui.painter()
+                            .layout_job(address_job(text.as_str(), wrap_width, palette))
+                    };
                     let mut output = TextEdit::singleline(&mut self.address)
                         .id(address)
                         .hint_text(hint)
                         .desired_width(f32::INFINITY)
                         .margin(Margin::symmetric(4, 3))
                         .background_color(Color32::TRANSPARENT)
-                        .layouter(move |_ui, text, wrap_width| {
-                            Arc::new(address_job(text, wrap_width, palette))
-                        })
+                        .layouter(&mut layouter)
                         .show(ui);
                     let response = &output.response.response;
                     if response.gained_focus() {
@@ -102,13 +103,11 @@ impl Tab {
                     if response.changed() {
                         self.notice = None;
                     }
-                    editor = Some(output);
+                    has_focus = response.has_focus();
+                    lost_focus = response.lost_focus();
                 });
             });
-        let Some(output) = editor else {
-            return;
-        };
-        if output.response.response.has_focus() {
+        if has_focus {
             stroke_rounded_rect(
                 ui.painter(),
                 frame.response.rect.shrink(1.0),
@@ -116,8 +115,7 @@ impl Tab {
                 Stroke::new(1.5, palette.border_focus),
             );
         }
-        let response = &output.response.response;
-        if response.lost_focus() {
+        if lost_focus {
             if ui.input(|input| input.key_pressed(Key::Enter)) {
                 self.open_address(shared);
             } else if ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -535,7 +533,7 @@ mod tests {
             address_job(text, 400.0, LIGHT)
                 .sections
                 .iter()
-                .map(|section| (section.text.as_str(), section.format.color))
+                .map(|section| (&text[section.byte_range.clone()], section.format.color))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -560,7 +558,7 @@ mod tests {
             let joined: String = address_job(text, 400.0, LIGHT)
                 .sections
                 .iter()
-                .map(|section| section.text.as_str())
+                .map(|section| &text[section.byte_range.clone()])
                 .collect();
             assert_eq!(joined, text);
         }

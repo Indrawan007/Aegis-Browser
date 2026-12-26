@@ -17,7 +17,7 @@ use crate::history::Step;
 use crate::icons::{Icon, draw_icon};
 use crate::library::{amounts, count};
 use crate::tab::{Shared, Tab};
-use crate::theme::{BODY_SIZE, CAPTION_SIZE, HEADING_SIZE, ICON_STROKE, LIGHT, Palette};
+use crate::theme::{BODY_SIZE, CAPTION_SIZE, HEADING_SIZE, ICON_STROKE, Palette};
 
 const WIDTH: f32 = 340.0;
 const MAX_HOST_CHARS: usize = 80;
@@ -323,6 +323,7 @@ fn refused_text(permissions: &[PermissionType]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::LIGHT;
 
     #[test]
     fn the_panel_tells_what_happened() {

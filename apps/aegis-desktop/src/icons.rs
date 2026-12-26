@@ -146,11 +146,3 @@ pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke
         }
     }
 }
-
-/// An invisible-to-the-eye hit area helper used by the site indicator:
-/// allocate a fixed box with click sense and return its rect and
-/// response. (Kept here so `site.rs` does not talk to the allocator
-/// directly for hover coloring.)
-pub fn hit_box(ui: &mut Ui, size: egui::Vec2) -> (Rect, Response) {
-    ui.allocate_exact_size(size, Sense::click())
-}
