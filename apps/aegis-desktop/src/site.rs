@@ -235,8 +235,7 @@ fn danger_button(ui: &mut Ui, label: &str, palette: Palette) -> eframe::egui::Re
 
 fn show_error(ui: &mut Ui, error: &PageError, palette: Palette) {
     ui.label(
-        RichText::new(format!("The settings could not be read: {error}"))
-            .color(palette.danger),
+        RichText::new(format!("The settings could not be read: {error}")).color(palette.danger),
     );
 }
 
@@ -265,7 +264,10 @@ fn connection(url: &Url, palette: Palette) -> (&'static str, Color32) {
     } else if is_insecure(url) {
         ("Connection is not encrypted", palette.danger)
     } else {
-        ("This page comes from your own computer", palette.text_secondary)
+        (
+            "This page comes from your own computer",
+            palette.text_secondary,
+        )
     }
 }
 
@@ -287,10 +289,7 @@ fn blocked_parts(hosts: &[(String, u32)]) -> (String, String) {
     if let Some(more @ 1..) = hosts.len().checked_sub(MAX_HOSTS) {
         names.push_str(&format!(", and {more} more"));
     }
-    (
-        count(total, "request blocked", "requests blocked"),
-        names,
-    )
+    (count(total, "request blocked", "requests blocked"), names)
 }
 
 /// How often a page asked for trackers, and for which ones.

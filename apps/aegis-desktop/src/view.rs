@@ -16,7 +16,7 @@ use crate::icons::{Icon, draw_icon, icon_button};
 use crate::page::Command;
 use crate::tab::{Shared, Tab, address_id, page_id};
 use crate::theme::{
-    BODY_SIZE, CAPTION_SIZE, DISPLAY_SIZE, ERROR_TITLE_SIZE, ICON_STROKE, RADIUS_POPOVER, Palette,
+    BODY_SIZE, CAPTION_SIZE, DISPLAY_SIZE, ERROR_TITLE_SIZE, ICON_STROKE, Palette, RADIUS_POPOVER,
     stroke_rounded_rect,
 };
 
@@ -435,11 +435,7 @@ fn address_job(text: &str, wrap_width: f32, palette: Palette) -> LayoutJob {
         .find(|ch| matches!(ch, '/' | '?' | '#'))
         .map_or(text.len(), |index| host_start + index);
     let mut section = |text: &str, color: Color32| {
-        job.append(
-            text,
-            0.0,
-            TextFormat::simple(font.clone(), color),
-        );
+        job.append(text, 0.0, TextFormat::simple(font.clone(), color));
     };
     if host_start > 0 {
         section(&text[..host_start], palette.text_muted);

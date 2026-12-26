@@ -199,10 +199,22 @@ pub fn stroke_rounded_rect(painter: &Painter, rect: Rect, radius: f32, stroke: S
     // endpoints sit on the rectangle's edges, so the straight runs
     // between corners are drawn by the polyline itself.
     let corners = [
-        (Pos2::new(rect.right() - radius, rect.top() + radius), -std::f32::consts::FRAC_PI_2),
-        (Pos2::new(rect.right() - radius, rect.bottom() - radius), 0.0),
-        (Pos2::new(rect.left() + radius, rect.bottom() - radius), std::f32::consts::FRAC_PI_2),
-        (Pos2::new(rect.left() + radius, rect.top() + radius), std::f32::consts::PI),
+        (
+            Pos2::new(rect.right() - radius, rect.top() + radius),
+            -std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.right() - radius, rect.bottom() - radius),
+            0.0,
+        ),
+        (
+            Pos2::new(rect.left() + radius, rect.bottom() - radius),
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.left() + radius, rect.top() + radius),
+            std::f32::consts::PI,
+        ),
     ];
     let mut points = Vec::with_capacity(20);
     for (center, start) in corners {

@@ -7,8 +7,8 @@ use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     self, Align, CentralPanel, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup, Rect,
-    Response, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
+    FontId, Frame, Id, Key, Layout, Margin, Modifiers, Panel, PointerButton, Popup, Rect, Response,
+    ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 
 use crate::history::{History, Step};
@@ -16,7 +16,7 @@ use crate::icons::{Icon, draw_icon, icon_button, spinner_arc};
 use crate::library::{Library, LibraryAction, Section};
 use crate::tab::{Shared, Tab, WantedTab, address_id, page_id};
 use crate::tabs::TabList;
-use crate::theme::{ICON_STROKE, RADIUS_POPOVER, RADIUS_TAB, TAB_SIZE, Palette};
+use crate::theme::{ICON_STROKE, Palette, RADIUS_POPOVER, RADIUS_TAB, TAB_SIZE};
 use crate::view::SCROLL_BAR_WIDTH;
 
 /// Each page has a process of its own.
@@ -601,7 +601,10 @@ fn show_tab(
     } else if previous_plain {
         // A short, faint divider only between two plain tabs.
         let center = rect.center().y;
-        let line = [pos2(rect.left(), center - 5.0), pos2(rect.left(), center + 5.0)];
+        let line = [
+            pos2(rect.left(), center - 5.0),
+            pos2(rect.left(), center + 5.0),
+        ];
         painter.line_segment(
             line,
             Stroke::new(1.0, Palette::faded(palette.text_muted, 0.5)),
@@ -612,7 +615,13 @@ fn show_tab(
     if tab.loading.is_some() {
         let center = pos2(left + 4.5, rect.center().y);
         let angle = (ui.input(|input| input.time) as f32 * 4.0) % std::f32::consts::TAU;
-        spinner_arc(painter, center, 4.5, angle, Stroke::new(1.5, palette.accent));
+        spinner_arc(
+            painter,
+            center,
+            4.5,
+            angle,
+            Stroke::new(1.5, palette.accent),
+        );
         ui.ctx().request_repaint();
         left += 15.0;
     }

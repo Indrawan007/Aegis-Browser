@@ -4,12 +4,12 @@
 use aegis_core::{Site, UnixMillis, Url};
 use aegis_page::{HistoryEntry, PageError, Session, SiteUsage};
 use eframe::egui::{
-    Align, Button, CornerRadius, Frame, Key, Label, Layout, Margin, Modifiers, PointerButton,
-    Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
+    Align, Button, CornerRadius, Frame, Key, Label, Layout, Margin, Modifiers, PointerButton, Rect,
+    RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
 };
 
 use crate::address::short_text;
-use crate::theme::{BODY_SIZE, CAPTION_SIZE, RADIUS_POPOVER, Palette};
+use crate::theme::{BODY_SIZE, CAPTION_SIZE, Palette, RADIUS_POPOVER};
 
 /// Entries that the list has at first, and how many more the user gets each time.
 const ENTRIES: usize = 200;
@@ -115,10 +115,7 @@ impl Library {
         }
         let full = ui.max_rect();
         let margin = ((full.width() - MAX_WIDTH) / 2.0).max(16.0);
-        let area = Rect::from_min_max(
-            full.min + vec2(margin, 28.0),
-            full.max - vec2(margin, 16.0),
-        );
+        let area = Rect::from_min_max(full.min + vec2(margin, 28.0), full.max - vec2(margin, 16.0));
         ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(area), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             action = self.show_head(ui).or(action.take());
@@ -162,18 +159,16 @@ impl Library {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        for (section, name) in [
-                            (Section::History, "History"),
-                            (Section::Sites, "Site Data"),
-                        ] {
+                        for (section, name) in
+                            [(Section::History, "History"), (Section::Sites, "Site Data")]
+                        {
                             let selected = self.section == section;
                             let color = if selected {
                                 palette.text_primary
                             } else {
                                 palette.text_secondary
                             };
-                            let label =
-                                RichText::new(name).size(BODY_SIZE).color(color);
+                            let label = RichText::new(name).size(BODY_SIZE).color(color);
                             if ui.selectable_label(selected, label).clicked() {
                                 self.section = section;
                                 self.asks = None;
@@ -245,9 +240,8 @@ impl Library {
             if ui.button("Cancel").clicked() {
                 answer = Some(false);
             }
-            let delete =
-                Button::new(RichText::new("Delete").color(eframe::egui::Color32::WHITE))
-                    .fill(palette.danger);
+            let delete = Button::new(RichText::new("Delete").color(eframe::egui::Color32::WHITE))
+                .fill(palette.danger);
             if ui.add(delete).clicked() {
                 answer = Some(true);
             }

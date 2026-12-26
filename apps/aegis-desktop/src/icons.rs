@@ -23,15 +23,20 @@ pub enum Icon {
 /// A borderless 30x30 icon button: no box at rest, a soft rounded hover
 /// fill (`bg.hover`, 6 pt corners) only while the pointer is over it.
 /// Disabled icons fade to 45% of the muted color.
-pub fn icon_button(ui: &mut Ui, icon: Icon, is_enabled: bool, name: &str, palette: Palette) -> Response {
+pub fn icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    is_enabled: bool,
+    name: &str,
+    palette: Palette,
+) -> Response {
     let button = Button::new("")
         .min_size(vec2(30.0, 30.0))
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE);
     let response = ui.add_enabled(is_enabled, button).on_hover_text(name);
     if is_enabled && response.hovered() {
-        ui.painter()
-            .rect_filled(response.rect, 6.0, palette.hover);
+        ui.painter().rect_filled(response.rect, 6.0, palette.hover);
     }
     let color = if is_enabled {
         palette.text_secondary
@@ -102,7 +107,13 @@ pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke
         }
         Icon::Lock => {
             // An outline lock, not a filled one: body then shackle.
-            line(&[(-5.0, -0.5), (5.0, -0.5), (5.0, 6.0), (-5.0, 6.0), (-5.0, -0.5)]);
+            line(&[
+                (-5.0, -0.5),
+                (5.0, -0.5),
+                (5.0, 6.0),
+                (-5.0, 6.0),
+                (-5.0, -0.5),
+            ]);
             let bow: Vec<_> = (0..=12)
                 .map(|step| {
                     let angle = std::f32::consts::PI * (1.0 + step as f32 / 12.0);
@@ -111,11 +122,7 @@ pub fn draw_icon(painter: &Painter, icon: Icon, center: Pos2, scale: f32, stroke
                 .collect();
             line(&bow);
             // Keyhole.
-            painter.circle_filled(
-                center + vec2(0.0, 2.0) * scale,
-                1.1 * scale,
-                stroke.color,
-            );
+            painter.circle_filled(center + vec2(0.0, 2.0) * scale, 1.1 * scale, stroke.color);
         }
         Icon::Info => {
             painter.circle_stroke(center, 6.5 * scale, stroke);
