@@ -6,8 +6,8 @@ fmt exit: 0
 [1m[92m    Checking[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
 [1m[92m    Checking[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
 [1m[92m    Checking[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
-[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
 [1m[92m    Checking[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
+[1m[92m    Checking[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
 [1m[92m    Checking[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
 [1m[92m    Checking[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
 [1m[92m    Checking[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
@@ -49,14 +49,17 @@ fmt exit: 0
    [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
 [1m[96mhelp[0m: consider removing the dependency on `aegis-core`
 [1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
-[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 6.98s
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 6.68s
 clippy exit: 0
 === test (full log to zz-test.txt) ===
 test exit: 0
-thread 'what_a_renderer_needs_still_works' (4409) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
+thread 'what_a_renderer_needs_still_works' (4164) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
 === test again ===
 test2 exit: 0
-thread 'what_a_renderer_needs_still_works' (5718) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
+thread 'what_a_renderer_needs_still_works' (5467) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
+=== release sandbox (full log to zz-test3.txt) ===
+release exit: 0
+thread 'what_a_renderer_needs_still_works' (10842) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
 === deps ===
 Dependency policy OK:
   aegis-browser -> aegis-core, aegis-network, aegis-privacy, aegis-storage

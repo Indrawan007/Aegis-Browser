@@ -1,0 +1,429 @@
+[1m[92m   Compiling[0m proc-macro2 v1.0.107
+[1m[92m   Compiling[0m quote v1.0.47
+[1m[92m   Compiling[0m unicode-ident v1.0.27
+[1m[92m   Compiling[0m stable_deref_trait v1.2.1
+[1m[92m   Compiling[0m smallvec v1.16.6
+[1m[92m   Compiling[0m libc v0.2.192
+[1m[92m   Compiling[0m serde_core v1.0.230
+[1m[92m   Compiling[0m utf_types v1.0.0
+[1m[92m   Compiling[0m foldhash v0.2.0
+[1m[92m   Compiling[0m litemap v0.8.3
+[1m[92m   Compiling[0m writeable v0.6.4
+[1m[92m   Compiling[0m syn v3.0.10
+[1m[92m   Compiling[0m thiserror v2.0.21
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m serde v1.0.230
+[1m[92m   Compiling[0m utf8_iter v1.1.0
+[1m[92m   Compiling[0m icu_properties_data v2.3.0
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m icu_normalizer_data v2.3.0
+[1m[92m   Compiling[0m utf16_iter v1.1.0
+[1m[92m   Compiling[0m pin-project-lite v0.2.19
+[1m[92m   Compiling[0m write16 v1.0.0
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m allocator-api2 v0.2.22
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m equivalent v1.0.3
+[1m[92m   Compiling[0m syn v2.0.119
+[1m[92m   Compiling[0m hashbrown v0.17.2
+[1m[92m   Compiling[0m shlex v2.0.1
+[1m[92m   Compiling[0m percent-encoding v2.3.2
+[1m[92m   Compiling[0m futures-core v0.3.34
+[1m[92m   Compiling[0m find-msvc-tools v0.1.18
+[1m[92m   Compiling[0m form_urlencoded v1.2.3
+[1m[92m   Compiling[0m cc v1.15.0
+[1m[92m   Compiling[0m arrayvec v0.7.9
+[1m[92m   Compiling[0m psl-types v2.0.11
+[1m[92m   Compiling[0m psl v2.1.281
+[1m[92m   Compiling[0m synstructure v0.14.0
+[1m[92m   Compiling[0m autocfg v1.5.2
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m indexmap v2.15.0
+[1m[92m   Compiling[0m zerofrom-derive v0.1.8
+[1m[92m   Compiling[0m yoke-derive v0.8.4
+[1m[92m   Compiling[0m zerovec-derive v0.11.7
+[1m[92m   Compiling[0m zerofrom v0.1.8
+[1m[92m   Compiling[0m displaydoc v0.2.7
+[1m[92m   Compiling[0m serde_derive v1.0.230
+[1m[92m   Compiling[0m yoke v0.8.4
+[1m[92m   Compiling[0m thiserror-impl v2.0.21
+[1m[92m   Compiling[0m zerotrie v0.2.5
+[1m[92m   Compiling[0m zerovec v0.11.9
+[1m[92m   Compiling[0m bytemuck_derive v1.12.1
+[1m[92m   Compiling[0m tinystr v0.8.5
+[1m[92m   Compiling[0m icu_locale_core v2.4.0
+[1m[92m   Compiling[0m potential_utf v0.1.6
+[1m[92m   Compiling[0m icu_collections v2.3.0
+[1m[92m   Compiling[0m bytemuck v1.25.2
+[1m[92m   Compiling[0m bytes v1.12.2
+[1m[92m   Compiling[0m siphasher v1.0.5
+[1m[92m   Compiling[0m scopeguard v1.2.0
+[1m[92m   Compiling[0m icu_provider v2.4.0
+[1m[92m   Compiling[0m icu_properties v2.3.0
+[1m[92m   Compiling[0m icu_normalizer v2.3.0
+[1m[92m   Compiling[0m simd-adler32 v0.3.10
+[1m[92m   Compiling[0m idna_adapter v1.2.2
+[1m[92m   Compiling[0m lock_api v0.4.14
+[1m[92m   Compiling[0m idna v1.1.0
+[1m[92m   Compiling[0m url v2.5.9
+[1m[92m   Compiling[0m adler2 v2.0.1
+[1m[92m   Compiling[0m memchr v2.8.4
+[1m[92m   Compiling[0m aegis-core v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-core)
+[1m[92m   Compiling[0m crc32fast v1.5.6
+[1m[92m   Compiling[0m phf_shared v0.14.0
+[1m[92m   Compiling[0m ring v0.17.14
+[1m[92m   Compiling[0m mio v1.2.6
+[1m[92m   Compiling[0m socket2 v0.6.7
+[1m[92m   Compiling[0m zeroize v1.9.2
+[1m[92m   Compiling[0m fastrand v2.5.0
+[1m[92m   Compiling[0m semver v1.0.28
+[1m[92m   Compiling[0m phf_generator v0.14.0
+[1m[92m   Compiling[0m tokio v1.55.0
+[1m[92m   Compiling[0m rustc_version v0.4.1
+[1m[92m   Compiling[0m rustls-pki-types v1.16.0
+[1m[92m   Compiling[0m miniz_oxide v0.9.1
+[1m[92m   Compiling[0m http v1.6.0
+[1m[92m   Compiling[0m pastey v0.2.3
+[1m[92m   Compiling[0m static_assertions v1.1.0
+[1m[92m   Compiling[0m crossbeam-utils v0.8.23
+[1m[92m   Compiling[0m parking v2.2.1
+[1m[92m   Compiling[0m rustc-hash v2.1.5
+[1m[92m   Compiling[0m cow-utils v0.1.3
+[1m[92m   Compiling[0m fast-float2 v0.2.4
+[1m[92m   Compiling[0m winnow v1.0.5
+[1m[92m   Compiling[0m ryu-js v1.0.4
+[1m[92m   Compiling[0m boa_string v0.22.0
+[1m[92m   Compiling[0m toml_parser v1.1.7+spec-1.1.0
+[1m[92m   Compiling[0m boa_macros v0.22.0
+[1m[92m   Compiling[0m flate2 v1.1.11
+[1m[92m   Compiling[0m heapless v0.7.17
+[1m[92m   Compiling[0m phf_macros v0.14.0
+[1m[92m   Compiling[0m getrandom v0.2.17
+[1m[92m   Compiling[0m thin-vec v0.2.21
+[1m[92m   Compiling[0m heck v0.5.0
+[1m[92m   Compiling[0m rustix v1.1.7
+[1m[92m   Compiling[0m toml_datetime v1.1.3+spec-1.1.0
+[1m[92m   Compiling[0m untrusted v0.9.0
+[1m[92m   Compiling[0m rand_core v0.10.1
+[1m[92m   Compiling[0m futures-sink v0.3.34
+[1m[92m   Compiling[0m cpufeatures v0.3.2
+[1m[92m   Compiling[0m byteorder v1.5.1
+[1m[92m   Compiling[0m tracing-core v0.1.37
+[1m[92m   Compiling[0m getrandom v0.4.4
+[1m[92m   Compiling[0m httparse v1.10.1
+[1m[92m   Compiling[0m hash32 v0.2.1
+[1m[92m   Compiling[0m tokio-util v0.7.20
+[1m[92m   Compiling[0m tracing v0.1.45
+[1m[92m   Compiling[0m toml_edit v0.25.22+spec-1.1.0
+[1m[92m   Compiling[0m boa_gc v0.22.0
+[1m[92m   Compiling[0m strum_macros v0.28.0
+[1m[92m   Compiling[0m phf v0.14.0
+[1m[92m   Compiling[0m http-body v1.1.0
+[1m[92m   Compiling[0m num-integer v0.1.47
+[1m[92m   Compiling[0m spin v0.9.9
+[1m[92m   Compiling[0m font-types v0.12.7
+[1m[92m   Compiling[0m zmij v1.0.23
+[1m[92m   Compiling[0m float-cmp v0.9.0
+[1m[92m   Compiling[0m slab v0.4.12
+[1m[92m   Compiling[0m atomic-waker v1.1.2
+[1m[92m   Compiling[0m filtra_types v0.1.1
+[1m[92m   Compiling[0m pkg-config v0.3.34
+[1m[92m   Compiling[0m parking_lot_core v0.9.12
+[1m[92m   Compiling[0m fnv v1.0.7
+[1m[92m   Compiling[0m linux-raw-sys v0.12.1
+[1m[92m   Compiling[0m vcpkg v0.2.15
+[1m[92m   Compiling[0m rustls v0.23.49
+[1m[92m   Compiling[0m rustversion v1.0.23
+[1m[92m   Compiling[0m try-lock v0.2.5
+[1m[92m   Compiling[0m want v0.3.2
+[1m[92m   Compiling[0m libsqlite3-sys v0.39.1
+[1m[92m   Compiling[0m strum v0.28.0
+[1m[92m   Compiling[0m h2 v0.4.21
+[1m[92m   Compiling[0m strict-num v0.1.1
+[1m[92m   Compiling[0m read-fonts v0.47.0
+[1m[92m   Compiling[0m num-bigint v0.5.1
+[1m[92m   Compiling[0m rustls-webpki v0.103.17
+[1m[92m   Compiling[0m boa_interner v0.22.0
+[1m[92m   Compiling[0m proc-macro-crate v3.5.0
+[1m[92m   Compiling[0m event-listener v5.4.2
+[1m[92m   Compiling[0m miniz_oxide v0.8.9
+[1m[92m   Compiling[0m fdeflate v0.3.7
+[1m[92m   Compiling[0m cobs v0.3.0
+[1m[92m   Compiling[0m aegis-dom v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-dom)
+[1m[92m   Compiling[0m equator-macro v0.4.2
+[1m[92m   Compiling[0m pin-project-internal v1.2.0
+[1m[92m   Compiling[0m polycool v0.4.0
+[1m[92m   Compiling[0m futures-channel v0.3.34
+[1m[92m   Compiling[0m log v0.4.35
+[1m[92m   Compiling[0m arrayref v0.3.9
+[1m[92m   Compiling[0m time-core v0.1.9
+[1m[92m   Compiling[0m futures-task v0.3.34
+[1m[92m   Compiling[0m serde_json v1.0.157
+[1m[92m   Compiling[0m portable-atomic v1.15.0
+[1m[92m   Compiling[0m subtle v2.6.1
+[1m[92m   Compiling[0m futures-io v0.3.34
+[1m[92m   Compiling[0m num-conv v0.2.2
+[1m[92m   Compiling[0m futures-lite v2.7.0
+[1m[92m   Compiling[0m time-macros v0.2.32
+[1m[92m   Compiling[0m futures-util v0.3.34
+[1m[92m   Compiling[0m tiny-skia-path v0.12.0
+[1m[92m   Compiling[0m hyper v1.13.1
+[1m[92m   Compiling[0m pin-project v1.2.0
+[1m[92m   Compiling[0m kurbo v0.13.2
+[1m[92m   Compiling[0m equator v0.4.2
+[1m[92m   Compiling[0m postcard v1.2.0
+[1m[92m   Compiling[0m png v0.18.1
+[1m[92m   Compiling[0m event-listener-strategy v0.5.4
+[1m[92m   Compiling[0m chacha20 v0.10.2
+[1m[92m   Compiling[0m num_enum_derive v0.7.6
+[1m[92m   Compiling[0m boa_ast v0.22.0
+[1m[92m   Compiling[0m filtra_core v0.1.1
+[1m[92m   Compiling[0m concurrent-queue v2.5.0
+[1m[92m   Compiling[0m regress v0.12.0
+[1m[92m   Compiling[0m aegis-css v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-css)
+[1m[92m   Compiling[0m dynify-macros v0.1.2
+[1m[92m   Compiling[0m seccompiler v0.5.0
+[1m[92m   Compiling[0m either v1.19.0
+[1m[92m   Compiling[0m fearless_simd v1.4.0
+[1m[92m   Compiling[0m fixedbitset v0.5.9
+[1m[92m   Compiling[0m tower-service v0.3.3
+[1m[92m   Compiling[0m sync_wrapper v1.0.3
+[1m[92m   Compiling[0m deranged v0.5.9
+[1m[92m   Compiling[0m num_threads v0.1.8
+[1m[92m   Compiling[0m openssl-probe v0.2.2
+[1m[92m   Compiling[0m hashbrown v0.14.5
+[1m[92m   Compiling[0m powerfmt v0.2.1
+[1m[92m   Compiling[0m time v0.3.55
+[1m[92m   Compiling[0m dashmap v6.2.1
+[1m[92m   Compiling[0m rustls-native-certs v0.8.5
+[1m[92m   Compiling[0m hyper-util v0.1.22
+[1m[92m   Compiling[0m futures-concurrency v7.7.1
+[1m[92m   Compiling[0m itertools v0.15.0
+[1m[92m   Compiling[0m dynify v0.1.2
+[1m[92m   Compiling[0m aegis-style v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-style)
+[1m[92m   Compiling[0m filtra_kernels v0.1.1
+[1m[92m   Compiling[0m boa_parser v0.22.0
+[1m[92m   Compiling[0m async-channel v2.5.0
+[1m[92m   Compiling[0m num_enum v0.7.6
+[1m[92m   Compiling[0m skrifa v0.50.0
+[1m[92m   Compiling[0m harfrust v0.16.2
+[1m[92m   Compiling[0m rand v0.10.5
+[1m[92m   Compiling[0m aegis-ipc v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-ipc)
+[1m[92m   Compiling[0m aligned-vec v0.6.4
+[1m[92m   Compiling[0m tokio-rustls v0.26.6
+[1m[92m   Compiling[0m svgtypes v0.16.2
+[1m[92m   Compiling[0m simplecss v0.2.2
+[1m[92m   Compiling[0m webpki-roots v1.0.12
+[1m[92m   Compiling[0m roxmltree v0.21.3
+[1m[92m   Compiling[0m small_btree v0.1.0
+[1m[92m   Compiling[0m hashlink v0.12.3
+[1m[92m   Compiling[0m oneshot v0.2.1
+[1m[92m   Compiling[0m imagesize v0.15.0
+[1m[92m   Compiling[0m zune-core v0.5.5
+[1m[92m   Compiling[0m pico-args v0.5.0
+[1m[92m   Compiling[0m byteorder-lite v0.1.0
+[1m[92m   Compiling[0m weezl v0.1.12
+[1m[92m   Compiling[0m color_quant v1.1.0
+[1m[92m   Compiling[0m tag_ptr v0.1.0
+[1m[92m   Compiling[0m pxfm v0.2.3
+[1m[92m   Compiling[0m data-url v0.3.2
+[1m[92m   Compiling[0m ab_glyph_rasterizer v0.1.10
+[1m[92m   Compiling[0m tap v1.0.1
+[1m[92m   Compiling[0m quick-error v2.0.1
+[1m[92m   Compiling[0m fallible-iterator v0.3.0
+[1m[92m   Compiling[0m intrusive-collections v0.10.3
+[1m[92m   Compiling[0m fallible-streaming-iterator v0.1.9
+[1m[92m   Compiling[0m boa_engine v0.22.0
+[1m[92m   Compiling[0m moxcms v0.8.2
+[1m[92m   Compiling[0m image-webp v0.2.5
+[1m[92m   Compiling[0m aegis-text v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-text)
+[1m[92m   Compiling[0m usvg v0.51.0
+[1m[92m   Compiling[0m gif v0.14.2
+[1m[92m   Compiling[0m zune-jpeg v0.5.17
+[1m[92m   Compiling[0m hyper-rustls v0.27.11
+[1m[92m   Compiling[0m filtra v0.1.1
+[1m[92m   Compiling[0m aegis-security v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-security)
+[1m[92m   Compiling[0m tiny-skia v0.12.0
+[1m[92m   Compiling[0m aegis-html v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-html)
+[1m[92m   Compiling[0m http-body-util v0.1.5
+[1m[92m   Compiling[0m rgb v0.8.53
+[1m[92m   Compiling[0m unicode-bidi v0.3.18
+[1m[92m   Compiling[0m aegis-layout v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-layout)
+[1m[92m   Compiling[0m resvg v0.51.0
+[1m[92m   Compiling[0m aegis-network v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-network)
+[1m[92m   Compiling[0m image v0.25.10
+[1m[92m   Compiling[0m aegis-compositor v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-compositor)
+[1m[92m   Compiling[0m aegis-privacy v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-privacy)
+[1m[92m   Compiling[0m aegis-renderer v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-renderer)
+[1m[92m   Compiling[0m rusqlite v0.41.1
+[1m[92m   Compiling[0m aegis-storage v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-storage)
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m aegis-browser v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-browser)
+[1m[92m   Compiling[0m aegis-js v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-js)
+[1m[92m   Compiling[0m aegis-webapi v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-webapi)
+[1m[92m   Compiling[0m aegis-page v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/crates/aegis-page)
+[1m[92m   Compiling[0m aegis-snapshot v0.1.0 (/home/runner/work/Aegis-Browser/Aegis-Browser/apps/aegis-snapshot)
+[1m[33mwarning[0m[1m: unused dependency `aegis-core`[0m
+  [1m[94m--> [0mcrates/aegis-security/Cargo.toml:10:1
+   [1m[94m|[0m
+[1m[94m10[0m [1m[94m|[0m aegis-core.workspace = true
+   [1m[94m|[0m [1m[33m^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_dependencies` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the dependency on `aegis-core`
+[1m[33mwarning[0m: `aegis-security` (manifest) generated 1 warning
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 4m 23s
+[1m[92m     Running[0m unittests src/lib.rs (target/release/build/aegis-page/97e26d578c1022a0/out/aegis_page-97e26d578c1022a0)
+
+running 16 tests
+test browser::tests::hostile_pages_without_scripts_load_none ... ok
+test browser::tests::hostile_pages_get_no_files_and_no_trackers ... ok
+test browser::tests::stopped_pages_do_not_start ... ok
+test data_url::tests::decodes_text_and_base64 ... ok
+test data_url::tests::rejects_malformed_data ... ok
+test site_data::tests::data_belongs_to_the_origin_and_versions_never_come_twice ... ok
+test tests::forms_have_the_types_of_forms ... ok
+test tests::permission_grants_flow_into_the_page_snapshot ... ok
+test browser::tests::pages_cannot_load_files_without_end ... ok
+test tests::sessions_accept_custom_filter_text ... ok
+test typing::tests::inserted_text_fits_the_control ... ok
+test typing::tests::steps_keep_characters_whole ... ok
+test typing::tests::steps_over_words_stop_at_their_start ... ok
+test tests::sessions_load_the_bundled_filter_list_by_default ... ok
+test browser::tests::hostile_pages_cannot_break_the_protocol ... ok
+test browser::tests::output_of_pages_is_limited ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+[1m[92m     Running[0m tests/hostile.rs (target/release/build/aegis-page/64f4c55bc2c07927/out/hostile-64f4c55bc2c07927)
+
+running 7 tests
+test open_pages_cannot_stay_at_the_old_size ... ok
+test open_pages_cannot_choose_their_size ... ok
+test open_pages_cannot_pretend_to_be_others ... ok
+test open_pages_cannot_use_the_clipboard_or_send_anything ... ok
+test open_pages_must_answer_the_question ... ok
+test open_pages_cannot_paint_outside_of_the_picture ... ok
+test revoking_a_permission_reaches_the_open_page ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/release/build/aegis-security/68e4dea3e94ebcd4/out/aegis_security-68e4dea3e94ebcd4)
+
+running 4 tests
+test limits::tests::defaults_are_non_zero_and_valid ... ok
+test limits::tests::zero_limits_are_invalid ... ok
+test linux::tests::invalid_limits_are_refused ... ok
+test linux::tests::profiles_without_a_filter_are_refused ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/sandbox.rs (target/release/build/aegis-security/0a839557c4b969e6/out/sandbox-0a839557c4b969e6)
+
+running 3 tests
+
+running 1 test
+
+running 1 test
+test memory_is_limited ... test what_a_renderer_needs_still_works ... 
+running 1 test
+test everything_outside_is_denied ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+test memory_is_limited ... ok
+test everything_outside_is_denied ... ok
+output
+error
+
+thread 'what_a_renderer_needs_still_works' (10842) panicked at crates/aegis-security/tests/sandbox.rs:129:41:
+expected
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.07s
+
+test what_a_renderer_needs_still_works ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/release/build/aegis-snapshot/acccb9dbc1fc6b2a/out/aegis_snapshot-acccb9dbc1fc6b2a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/main.rs (target/release/build/aegis-snapshot/cad03a554d98fe28/out/aegis_snapshot-cad03a554d98fe28)
+
+running 3 tests
+test tests::parses_options_around_positionals ... ok
+test tests::rejects_bad_arguments ... ok
+test tests::printable_removes_terminal_escapes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/snapshot.rs (target/release/build/aegis-snapshot/c4cc64392528b6b3/out/snapshot-c4cc64392528b6b3)
+
+running 35 tests
+test clicks_change_open_pages ... ok
+http://127.0.0.1:36143/ -> /tmp/.tmp1X98Yq/sandbox.png (1024x768)
+error: there is no sandbox for the page: release builds do not run without it
+test command_writes_an_image_and_only_debug_builds_can_leave_out_the_sandbox ... ok
+test answers_to_forms_are_pages ... ok
+test elements_tell_when_they_are_scrolled ... ok
+test external_and_embedded_styles_keep_document_order ... ok
+test blocked_tracker_is_never_contacted ... ok
+test files_load_at_the_same_time_and_scripts_keep_their_order ... ok
+test forms_can_be_filled_in_and_sent ... ok
+test filter_rules_block_page_subresources_before_the_network ... ok
+test images_load_once_and_obey_the_tracker_policy ... ok
+test full_page_grows_the_image ... ok
+test data_of_sites_stays_in_the_profile ... ok
+test nothing_is_loaded_without_a_page_process ... ok
+test modules_load_from_servers_that_agree ... ok
+test links_are_found_and_can_be_followed ... ok
+test observers_tell_sizes_and_what_is_visible ... ok
+test open_pages_scroll_and_resize ... ok
+test pages_can_be_stopped_while_a_server_does_not_answer ... ok
+test pages_ask_for_other_tabs ... ok
+test rejects_unsupported_input ... ok
+test images_move_while_they_are_visible ... ok
+test renders_page_with_external_css_scripts_and_timers ... ok
+test scripts_ask_for_places_sizes_and_styles ... ok
+test scripts_can_be_turned_off_for_a_site ... ok
+test scripts_can_react_to_the_view ... ok
+test open_pages_stay_alive ... ok
+test scripts_fetch_data_but_not_from_servers_that_do_not_agree ... ok
+test pages_of_a_session_share_cookies ... ok
+test skips_stylesheets_that_do_not_apply_and_reports_missing_ones ... ok
+test stopped_pages_do_not_answer ... ok
+test sites_can_be_kept_from_storing_anything ... ok
+test style_images_are_loaded_relative_to_their_stylesheet ... ok
+test svg_files_and_elements_are_drawn_without_loading_anything ... ok
+test trackers_can_be_allowed_for_a_site ... ok
+test scripts_cannot_ask_for_sizes_without_end ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.93s
+
+[1m[92m   Doc-tests[0m aegis_page
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m aegis_security
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m aegis_snapshot
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
