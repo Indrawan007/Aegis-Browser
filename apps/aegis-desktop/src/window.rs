@@ -678,6 +678,20 @@ fn show_tab(
     (is_closed, is_hovered)
 }
 
+/// The interface looks the same on every computer, like the pages.
+fn use_own_fonts(context: &Context) {
+    let mut fonts = FontDefinitions::empty();
+    for (name, data) in aegis_text::interface_fonts() {
+        let data = Arc::new(FontData::from_static(data));
+        fonts.font_data.insert(name.to_owned(), data);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            let names = fonts.families.entry(family).or_default();
+            names.push(name.to_owned());
+        }
+    }
+    context.set_fonts(fonts);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,18 +708,4 @@ mod tests {
         // A plain tab never shows it.
         assert!(!close_mark_visible(false, false, 220.0));
     }
-}
-
-/// The interface looks the same on every computer, like the pages.
-fn use_own_fonts(context: &Context) {
-    let mut fonts = FontDefinitions::empty();
-    for (name, data) in aegis_text::interface_fonts() {
-        let data = Arc::new(FontData::from_static(data));
-        fonts.font_data.insert(name.to_owned(), data);
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            let names = fonts.families.entry(family).or_default();
-            names.push(name.to_owned());
-        }
-    }
-    context.set_fonts(fonts);
 }

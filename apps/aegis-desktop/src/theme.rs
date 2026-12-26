@@ -248,7 +248,7 @@ pub fn filled_button(ui: &mut Ui, label: &str, base: Color32, is_enabled: bool) 
         // A keyboard focus ring just inside the fill, in the text
         // color, so it stays visible on any fill.
         stroke_rounded_rect(
-            &painter,
+            painter,
             rect.shrink(1.0),
             (RADIUS_CONTROL - 1) as f32,
             Stroke::new(1.5, on),
