@@ -1429,3 +1429,190 @@ async fn script_preflights_from_public_pages_cannot_reach_local_servers() {
     );
     let _ = shutdown.send(());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preflights_from_local_pages_can_reach_local_servers() {
+    // The other direction of the same contract, stated explicitly: a page
+    // that is already on the local network may preflight (and the
+    // preflighted request may follow) against a local server.
+    let methods = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::clone(&methods);
+    let (addr, shutdown) = spawn_http_server(move |req| {
+        let recorded = Arc::clone(&recorded);
+        let method = req.method().to_string();
+        recorded.lock().unwrap().push(method.clone());
+        async move {
+            let mut builder = Response::builder().header("access-control-allow-origin", "*");
+            if method == "OPTIONS" {
+                builder = builder
+                    .header("access-control-allow-headers", "X-Key")
+                    .header("access-control-allow-methods", "GET");
+            }
+            builder.body(Full::new(Bytes::from_static(b"ok"))).unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser =
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage).unwrap();
+    let page = Origin::parse("http://localhost").unwrap();
+    let site = Site::parse("http://localhost").unwrap();
+    let request = FetchRequest {
+        headers: vec![("x-key".into(), "1".into())],
+        ..script_request(&format!("http://127.0.0.1:{}/any", addr.port()))
+    };
+    let response = browser
+        .fetch_for_script(&site, &page, ResourceType::Fetch, request)
+        .await
+        .expect("local page may preflight local servers");
+    assert_eq!(response.body, b"ok");
+    assert_eq!(
+        *methods.lock().unwrap(),
+        vec!["OPTIONS".to_owned(), "GET".to_owned()]
+    );
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_redirects_from_local_pages_can_reach_local_servers() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        async move {
+            *counted.lock().unwrap() += 1;
+            Response::builder()
+                .header("access-control-allow-origin", "*")
+                .body(Full::new(Bytes::from_static(b"secret")))
+                .unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser = BrowserNetwork::new_with_interceptor(
+        PrivacyConfig::default(),
+        NetworkConfig::default(),
+        storage,
+        Some(Arc::new(RedirectOnce {
+            status: 302,
+            location: format!("http://127.0.0.1:{}/secret", addr.port()),
+            fired: std::sync::atomic::AtomicBool::new(false),
+        })),
+    )
+    .unwrap();
+    // The public server's redirect to loopback keeps the trust of the
+    // page that started the fetch: a local page may follow it.
+    let page = Origin::parse("http://localhost").unwrap();
+    let site = Site::parse("http://localhost").unwrap();
+    let response = browser
+        .fetch_for_script(
+            &site,
+            &page,
+            ResourceType::Fetch,
+            script_request("http://public.example/any"),
+        )
+        .await
+        .expect("local page may follow a redirect to a local server");
+    assert!(response.is_redirected);
+    assert_eq!(response.body, b"secret");
+    assert_eq!(*hits.lock().unwrap(), 1);
+    let _ = shutdown.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_in_flight_when_a_site_is_cleared_are_not_cached() {
+    let hits = Arc::new(Mutex::new(0_u32));
+    let (arrived_tx, arrived_rx) = oneshot::channel::<()>();
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let arrived_slot = Arc::new(Mutex::new(Some(arrived_tx)));
+    let release_slot = Arc::new(Mutex::new(Some(release_rx)));
+    let counted = Arc::clone(&hits);
+    let (addr, shutdown) = spawn_http_server(move |_req| {
+        let counted = Arc::clone(&counted);
+        let arrived_slot = Arc::clone(&arrived_slot);
+        let release_slot = Arc::clone(&release_slot);
+        async move {
+            let is_first = {
+                let mut hits = counted.lock().unwrap();
+                *hits += 1;
+                *hits == 1
+            };
+            if is_first {
+                if let Some(arrived) = arrived_slot.lock().unwrap().take() {
+                    let _ = arrived.send(());
+                }
+                if let Some(release) = release_slot.lock().unwrap().take() {
+                    let _ = release.await;
+                }
+            }
+            Response::builder()
+                .header("cache-control", "max-age=3600")
+                .header("access-control-allow-origin", "*")
+                .body(Full::new(Bytes::from_static(b"ok")))
+                .unwrap()
+        }
+    })
+    .await;
+    let storage = Arc::new(Mutex::new(
+        StorageService::open(StorageConfig::new(":memory:")).expect("storage"),
+    ));
+    let browser = Arc::new(
+        BrowserNetwork::new(PrivacyConfig::default(), NetworkConfig::default(), storage)
+            .unwrap(),
+    );
+    let page_url = Url::parse(&format!("http://localhost:{}/page", addr.port())).unwrap();
+    let page = Origin::from_url(&page_url);
+    let top = Site::from_url(&page_url).unwrap();
+    let target_url = Url::parse(&format!("http://127.0.0.1:{}/any", addr.port())).unwrap();
+    let site_b = Site::from_url(&target_url).unwrap();
+    let target = target_url.as_str().to_owned();
+
+    // Start a fetch whose response is held at the server, clear the
+    // target site while it is in flight, then let the response land.
+    let in_flight = {
+        let browser = Arc::clone(&browser);
+        let top = top.clone();
+        let page = page.clone();
+        let target = target.clone();
+        tokio::spawn(async move {
+            browser
+                .fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target))
+                .await
+        })
+    };
+    arrived_rx.await.expect("the server saw the request");
+    browser.clear_cache_site(&site_b);
+    release_tx.send(()).expect("release the response");
+    let response = in_flight
+        .await
+        .expect("the request task")
+        .expect("the in-flight fetch still completes for its caller");
+    assert_eq!(response.body, b"ok");
+    assert_eq!(*hits.lock().unwrap(), 1);
+
+    // The landed response must not have been stored: the next fetch goes
+    // to the network again, and that (post-clear) one may cache.
+    browser
+        .fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target))
+        .await
+        .expect("second fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        2,
+        "the in-flight response was cached despite the clear"
+    );
+    browser
+        .fetch_for_script(&top, &page, ResourceType::Fetch, script_request(&target))
+        .await
+        .expect("third fetch");
+    assert_eq!(
+        *hits.lock().unwrap(),
+        2,
+        "a response to a post-clear request should be cached again"
+    );
+    let _ = shutdown.send(());
+}

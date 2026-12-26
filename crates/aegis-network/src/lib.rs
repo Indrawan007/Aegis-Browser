@@ -415,9 +415,15 @@ impl NetworkClient {
             ));
         }
         let method_is_get = method == RequestMethod::Get;
+        // Snapshot the cache's clear generations before the request goes
+        // out. If the site (or partition, or everything) is cleared while
+        // this request is in flight, the response must not be stored when
+        // it lands: the clear already meant to forget it.
+        let mut generation = None;
         if method_is_get && self.config.cache_enabled && !request_bypasses_cache(&headers) {
             let partition = &authorization.cache_key;
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            generation = Some(cache.generation(partition, url.as_str()));
             if let Some(response) = cache.lookup(partition, url.as_str(), &headers) {
                 return Ok(response);
             }
@@ -521,15 +527,20 @@ impl NetworkClient {
             && !request_bypasses_cache(&headers)
         {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.store(
-                &authorization.cache_key,
-                url.as_str(),
-                &headers,
-                response.status,
-                response.http_version,
-                &response.headers,
-                &response.body,
-            );
+            let still_current = generation
+                .as_ref()
+                .is_some_and(|generation| cache.is_current(generation, &authorization.cache_key));
+            if still_current {
+                cache.store(
+                    &authorization.cache_key,
+                    url.as_str(),
+                    &headers,
+                    response.status,
+                    response.http_version,
+                    &response.headers,
+                    &response.body,
+                );
+            }
         }
         Ok(response)
     }
@@ -618,6 +629,11 @@ impl NetworkClient {
     /// top-level site of a partition, as the initiating origin of
     /// third-party responses cached under another site's partition, or
     /// as the site of the cached response's target URL.
+    ///
+    /// A response that is still in flight for the site when this runs is
+    /// not stored when it arrives, so it cannot resurrect the entry the
+    /// clear just removed. Requests that start afterwards may cache
+    /// again, as with any later visit to the site.
     pub fn clear_cache_site(&self, site: &aegis_core::Site) {
         self.cache
             .lock()
