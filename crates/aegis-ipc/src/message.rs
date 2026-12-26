@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Version of the IPC contract. Processes from the same build must match.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Errors produced while framing, encoding, or validating IPC messages.
 #[derive(Debug, Error)]
@@ -167,6 +167,29 @@ pub enum PermissionState {
     Ask,
     Granted,
     Denied,
+}
+
+impl PermissionState {
+    /// The name the storage layer uses for this state.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Granted => "granted",
+            Self::Denied => "denied",
+        }
+    }
+
+    /// The state a stored name stands for. Unknown names count as
+    /// undecided, so a future or corrupt value never grants anything.
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "granted" => Self::Granted,
+            "denied" => Self::Denied,
+            _ => Self::Ask,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

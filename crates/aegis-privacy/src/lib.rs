@@ -13,7 +13,7 @@ pub use trackers::TrackerList;
 
 use aegis_core::{
     BlockReason, CachePartitionKey, CredentialMode, HeaderPolicy, PolicyDecision, ReferrerPolicy,
-    RequestAuthorization, RequestContext, ResourceType, Site, StoragePartitionKey, UnixMillis,
+    RequestAuthorization, RequestContext, ResourceType, Site, StoragePartitionKey, UnixMillis, Url,
 };
 
 /// Third-party cookie/credential policy.
@@ -176,13 +176,22 @@ impl PrivacyEngine {
         }
         let is_navigation = context.resource_type == ResourceType::Document
             && Site::from_url(&context.target).is_some_and(|site| site == context.top_level_site);
-        !is_navigation
-            && self.config.filters.matches(
-                &context.target,
-                context.is_third_party,
-                &context.top_level_site,
-                context.resource_type,
-            )
+        if is_navigation {
+            return false;
+        }
+        // `$domain=` is about the page that starts the request: its
+        // actual host, from the initiator origin (the top-level site is
+        // only its registrable domain).
+        let page_host = Url::parse(&context.initiator.ascii_serialization())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        self.config.filters.matches(
+            &context.target,
+            context.is_third_party,
+            &page_host,
+            context.resource_type,
+        )
     }
 
     /// A tracker only follows people on the sites of others. Its own site keeps

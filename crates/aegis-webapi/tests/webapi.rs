@@ -1731,6 +1731,21 @@ fn granted_permissions_are_unavailable_not_denied() {
 }
 
 #[test]
+fn revoking_permissions_changes_what_an_open_page_is_told() {
+    let mut ctx = WebContext::new(document("<p>")).unwrap();
+    ctx.set_page(&Url::parse("https://a.example/").unwrap(), 100.0, 100.0);
+    ctx.set_granted_permissions(vec![PermissionType::Notifications]);
+    let granted = ctx.eval("Notification.permission").expect("script");
+    assert_eq!(granted.value, HostValue::String("granted".into()));
+    // The user revokes while the page is open; the browser re-reads the
+    // grants before the page continues, so the same page now sees denied.
+    ctx.set_granted_permissions(vec![]);
+    let denied = ctx.eval("Notification.permission").expect("script");
+    assert_eq!(denied.value, HostValue::String("denied".into()));
+    assert!(ctx.take_refused().is_empty());
+}
+
+#[test]
 fn fingerprint_surface_is_uniform() {
     let mut ctx = WebContext::new(document("<p>")).unwrap();
     ctx.set_page(&Url::parse("https://a.example/").unwrap(), 100.0, 100.0);

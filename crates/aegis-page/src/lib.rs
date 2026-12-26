@@ -29,14 +29,14 @@ use aegis_browser::{BrowserError, BrowserNetwork};
 use aegis_compositor::{MAX_RASTER_DIMENSION, RasterImage};
 use aegis_core::{Origin, Site, SiteSettings, UnixMillis, Url};
 use aegis_ipc::IpcError;
-pub use aegis_ipc::PermissionType;
+pub use aegis_ipc::{PermissionState, PermissionType};
 use aegis_ipc::page::{Action, BrowserToPage, PageToBrowser, PageWishes, RenderPage};
 pub use aegis_ipc::page::{
     Area, Choice, Choices, ClickKind, Key, KeyPress, Navigation, PageView, TextField, ViewChange,
 };
 pub use aegis_network::RequestInterceptor;
 use aegis_network::{NetworkConfig, NetworkError, NetworkResponse};
-use aegis_privacy::PrivacyConfig;
+use aegis_privacy::{FilterList, PrivacyConfig};
 pub use aegis_storage::{HistoryEntry, SiteUsage, StorageError};
 use aegis_storage::{StorageConfig, StorageService};
 
@@ -80,6 +80,10 @@ pub struct SessionOptions {
     /// Directory for cookies, what sites store, and the history. Without one, nothing is written
     /// to the disk, and everything ends with the session.
     pub profile: Option<PathBuf>,
+    /// Filter list text (EasyList/uBlock network rules) for blocking ad
+    /// requests. `None` uses the small list bundled with Aegis;
+    /// `Some(String::new())` turns filter-based blocking off.
+    pub filters: Option<String>,
 }
 
 impl Default for SessionOptions {
@@ -92,6 +96,7 @@ impl Default for SessionOptions {
             page_program: "/proc/self/exe".into(),
             sandbox: true,
             profile: None,
+            filters: None,
         }
     }
 }
@@ -196,6 +201,27 @@ impl FormData {
     }
 }
 
+/// Permissions the user granted this origin, unexpired, for the page
+/// process. Used for the snapshot at load time and re-read before every
+/// interaction, so granting and revoking apply to open pages too.
+fn granted_permissions_of(storage: &StorageService, url: &Url) -> Vec<PermissionType> {
+    let Some(site) = Site::from_url(url) else {
+        return Vec::new();
+    };
+    let origin = Origin::from_url(url);
+    let now = UnixMillis::now();
+    PermissionType::ALL
+        .into_iter()
+        .filter(|permission| {
+            storage
+                .get_permission(&site, &origin, permission.name(), now)
+                .is_ok_and(|decision| {
+                    decision.is_some_and(|(state, _)| state == PermissionState::Granted.name())
+                })
+        })
+        .collect()
+}
+
 impl Session {
     pub fn new(options: SessionOptions) -> Result<Self, PageError> {
         Self::new_with_interceptor(options, None)
@@ -207,6 +233,12 @@ impl Session {
     /// after the privacy policy has allowed it, and may replace the
     /// answer. This is the embedder's place in the request lifecycle;
     /// withholding it leaves the privacy policy as the only gate.
+    ///
+    /// The hook is trusted embedder code: it may rewrite a request
+    /// (including its address) after the policy ran, so tracker and
+    /// filter decisions are not re-evaluated for the rewritten request.
+    /// The private-network check still runs in the network layer for
+    /// whatever the hook sends.
     pub fn new_with_interceptor(
         options: SessionOptions,
         interceptor: Option<Arc<dyn RequestInterceptor>>,
@@ -221,7 +253,12 @@ impl Session {
             None => StorageService::open(StorageConfig::new(":memory:"))?,
         };
         let storage = Arc::new(Mutex::new(storage));
+        let filters = match &options.filters {
+            Some(text) => FilterList::parse(text).0,
+            None => FilterList::bundled(),
+        };
         let privacy = PrivacyConfig::default()
+            .with_filters(filters)
             .with_tracker_domains(&options.blocked_domains)
             .with_allowed_domains(&options.allowed_domains);
         // A session serves user-typed navigations, including local ones,
@@ -288,19 +325,19 @@ impl Session {
     }
 
     /// What the user decided about one permission of one origin of a
-    /// site ("granted" or "denied"); `None` when nothing was decided.
-    /// Expired decisions count as absent, and a page gets no permission
-    /// without an unexpired grant.
+    /// site; `None` when nothing was decided. Expired decisions count
+    /// as absent, and a page gets no permission without an unexpired
+    /// grant.
     pub fn permission_state(
         &self,
         site: &Site,
         origin: &Origin,
         permission: PermissionType,
-    ) -> Result<Option<String>, PageError> {
+    ) -> Result<Option<PermissionState>, PageError> {
         Ok(self
             .storage()
             .get_permission(site, origin, permission.name(), UnixMillis::now())?
-            .map(|(state, _)| state))
+            .map(|(state, _)| PermissionState::from_name(&state)))
     }
 
     /// Let the origin of the site use a permission, until `expires_at`
@@ -314,9 +351,13 @@ impl Session {
         permission: PermissionType,
         expires_at: Option<UnixMillis>,
     ) -> Result<(), PageError> {
-        Ok(self
-            .storage()
-            .set_permission(site, origin, permission.name(), "granted", expires_at)?)
+        Ok(self.storage().set_permission(
+            site,
+            origin,
+            permission.name(),
+            PermissionState::Granted.name(),
+            expires_at,
+        )?)
     }
 
     /// Take a permission back. The refusal is recorded, so the origin
@@ -327,29 +368,20 @@ impl Session {
         origin: &Origin,
         permission: PermissionType,
     ) -> Result<(), PageError> {
-        Ok(self
-            .storage()
-            .set_permission(site, origin, permission.name(), "denied", None)?)
+        Ok(self.storage().set_permission(
+            site,
+            origin,
+            permission.name(),
+            PermissionState::Denied.name(),
+            None,
+        )?)
     }
 
     /// Permissions the user granted this origin, for the page process.
-    /// This is a snapshot at load time: revoking a permission while the
-    /// page is open takes effect on the next load.
+    /// Re-read on every interaction, so revoking a permission while the
+    /// page is open takes effect at the next one, without a reload.
     fn granted_permissions(&self, url: &Url) -> Vec<PermissionType> {
-        let Some(site) = Site::from_url(url) else {
-            return Vec::new();
-        };
-        let origin = Origin::from_url(url);
-        let now = UnixMillis::now();
-        let storage = self.storage();
-        PermissionType::ALL
-            .into_iter()
-            .filter(|permission| {
-                storage
-                    .get_permission(&site, &origin, permission.name(), now)
-                    .is_ok_and(|decision| decision.is_some_and(|(state, _)| state == "granted"))
-            })
-            .collect()
+        granted_permissions_of(&self.storage(), url)
     }
 
     /// What one site stores.
@@ -461,6 +493,7 @@ impl Session {
             next_frame_ms: None,
             clock: now,
             rest_end: now,
+            storage: Arc::clone(&self.storage),
         };
         if !size.full_page {
             page.check_image()?;
@@ -496,6 +529,9 @@ pub struct Page {
     /// The time that the page knows.
     clock: Instant,
     rest_end: Instant,
+    /// Shared with the session, so interactions can re-read what the
+    /// user granted this origin (see `granted_permissions_of`).
+    storage: Arc<Mutex<StorageService>>,
 }
 
 impl Page {
@@ -638,10 +674,15 @@ impl Page {
         // Parts of a millisecond count the next time.
         self.clock += Duration::from_millis(elapsed_ms.into());
         let is_copy = matches!(action, Action::Copy { .. });
+        let granted = granted_permissions_of(
+            &self.storage.lock().unwrap_or_else(PoisonError::into_inner),
+            &self.url,
+        );
         let message = BrowserToPage::Continue {
             action,
             elapsed_ms,
             finished: self.loader.take_finished(),
+            granted,
         };
         let channel = &mut self.process.channel;
         channel.send(&message, &[])?;
@@ -780,5 +821,96 @@ mod tests {
         ] {
             assert_eq!(FormData::is_allowed(content_type), is_allowed);
         }
+    }
+
+    #[test]
+    fn sessions_load_the_bundled_filter_list_by_default() {
+        use aegis_core::ResourceType;
+
+        let session = Session::new(SessionOptions::default()).expect("session");
+        let filters = &session.network.privacy().config().filters;
+        assert!(!filters.is_empty());
+        let url = Url::parse("https://www.googlesyndication.com/ads.js").expect("url");
+        assert!(filters.matches(&url, true, "example.com", ResourceType::Script));
+    }
+
+    #[test]
+    fn sessions_accept_custom_filter_text() {
+        use aegis_core::ResourceType;
+
+        let session = Session::new(SessionOptions {
+            filters: Some("||ads.example^".to_owned()),
+            ..SessionOptions::default()
+        })
+        .expect("session");
+        let filters = &session.network.privacy().config().filters;
+        let url = Url::parse("https://ads.example/x.js").expect("url");
+        assert!(filters.matches(&url, true, "app.example", ResourceType::Script));
+        let bundled = Url::parse("https://www.googlesyndication.com/ads.js").expect("url");
+        assert!(!filters.matches(&bundled, true, "app.example", ResourceType::Script));
+
+        let off = Session::new(SessionOptions {
+            filters: Some(String::new()),
+            ..SessionOptions::default()
+        })
+        .expect("session");
+        assert!(off.network.privacy().config().filters.is_empty());
+    }
+
+    #[test]
+    fn permission_grants_flow_into_the_page_snapshot() {
+        let session = Session::new(SessionOptions::default()).expect("session");
+        let url = Url::parse("https://www.example.com/page").expect("url");
+        let site = Site::from_url(&url).expect("site");
+        let origin = Origin::from_url(&url);
+        assert!(session.granted_permissions(&url).is_empty());
+        assert_eq!(
+            session
+                .permission_state(&site, &origin, PermissionType::Camera)
+                .expect("state"),
+            None
+        );
+
+        session
+            .grant_permission(&site, &origin, PermissionType::Camera, None)
+            .expect("grant");
+        assert_eq!(
+            session
+                .permission_state(&site, &origin, PermissionType::Camera)
+                .expect("state"),
+            Some(PermissionState::Granted)
+        );
+        assert_eq!(
+            session.granted_permissions(&url),
+            vec![PermissionType::Camera]
+        );
+
+        // An expired grant does not reach the page.
+        session
+            .grant_permission(
+                &site,
+                &origin,
+                PermissionType::Microphone,
+                Some(UnixMillis(1)),
+            )
+            .expect("grant");
+        assert!(
+            !session
+                .granted_permissions(&url)
+                .contains(&PermissionType::Microphone)
+        );
+
+        // Revoking takes effect for the next snapshot, which an open
+        // page re-reads before its next interaction.
+        session
+            .revoke_permission(&site, &origin, PermissionType::Camera)
+            .expect("revoke");
+        assert!(session.granted_permissions(&url).is_empty());
+        assert_eq!(
+            session
+                .permission_state(&site, &origin, PermissionType::Camera)
+                .expect("state"),
+            Some(PermissionState::Denied)
+        );
     }
 }

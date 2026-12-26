@@ -105,7 +105,11 @@ fn serve_browser(sandbox: bool) -> Result<(), IpcError> {
                 action,
                 elapsed_ms,
                 finished,
+                granted,
             } => {
+                // What the user grants now: a revocation (or grant)
+                // applies before the page reacts to this interaction.
+                page.context.set_granted_permissions(granted);
                 // Some can be files of the page.
                 if !finished.is_empty() {
                     page.surface.expect_files();
